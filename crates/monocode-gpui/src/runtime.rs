@@ -19,6 +19,7 @@ mod handoff;
 #[cfg(all(test, unix))]
 mod handoff_tests;
 mod persistence;
+pub(crate) mod recovery;
 pub(crate) mod remote;
 #[cfg(test)]
 mod stop_tests;
@@ -109,6 +110,10 @@ pub(crate) struct Update {
     pub(crate) handoff: Option<Option<monocode_core::agent::Handoff>>,
     pub(crate) status: String,
     pub(crate) finished: bool,
+    /// A completed provider turn whose final reply still needs to be written.
+    pub(crate) reply_pending: bool,
+    /// A preflight check rejected this submission before it was saved or sent.
+    pub(crate) unaccepted: Option<Box<monocode_core::follow_up::Message>>,
 }
 fn publish(
     tx: &async_channel::Sender<Update>,
@@ -154,6 +159,31 @@ fn cloud_target(store: &Database, local: i64) -> Result<Option<(Session, i64)>, 
     }
     let (_, remote) = store.cloud_host_record(local)?;
     Ok(Some((remote.summary, local)))
+}
+
+fn rejected_submission(prompt: String, settings: Settings, status: String) -> Update {
+    let mut update = remote::failed(status);
+    let mode = if settings.orchestrator {
+        Some("orchestrator")
+    } else if settings.plan {
+        Some("plan")
+    } else if settings.operator {
+        Some("operator")
+    } else {
+        None
+    };
+    update.unaccepted = Some(Box::new(monocode_core::follow_up::Message {
+        id: settings
+            .mono_message_id
+            .unwrap_or_else(monocode_core::mono::new_id),
+        text: prompt,
+        prepared_prompt: settings.prepared_prompt,
+        attachments: settings.attachments,
+        mode: mode.map(str::to_owned),
+        error: Some(update.status.clone()),
+        ..Default::default()
+    }));
+    update
 }
 
 /// Tests start a turn here; the view claims the lease itself (`run_leased_turn`).
@@ -213,7 +243,7 @@ pub(crate) fn run_leased_turn(
         Ok(None) => {}
         Err(error) => {
             // Durable, so the notice with Reset to local shows without a successful append.
-            if let Ok(store) = locked(&store) {
+            if let Ok(store) = lease.lock(&store) {
                 let message = if error == monocode_core::store::UNREADABLE_LOCATION_TEXT {
                     monocode_core::store::UNREADABLE_NOTICE
                 } else {
@@ -221,8 +251,10 @@ pub(crate) fn run_leased_turn(
                 };
                 let _ = store.record_cloud_sync_error(summary.id, message);
             }
-            lease.record(Phase::TurnEnded(Outcome::Failed));
-            let _ = tx.send_blocking(remote::failed(error));
+            if lease.current() {
+                lease.record(Phase::TurnEnded(Outcome::Failed));
+                let _ = tx.send_blocking(rejected_submission(prompt, settings, error));
+            }
             return;
         }
     }
@@ -330,13 +362,19 @@ fn run_leased_turn_using(
     // Single writer (design 4.9 R2): a session that lives in the cloud never runs the local
     // provider. Refused before anything is configured or written, so the user sees this
     // message and not a late row-write failure.
-    if let Err(error) = lease
+    let preflight = lease
         .lock(&store)
-        .and_then(|store| store.require_local_run(summary.id))
-    {
+        .and_then(|db| db.require_local_run(summary.id));
+    // Recovery takes its own store lock and may replay a previous turn's journal.
+    let preflight = preflight.and_then(|()| {
+        recovery::save_pending(&store, summary.id).map_err(|error| {
+            format!("The last reply isn't saved yet. Wait for the save and try again. {error}")
+        })
+    });
+    if let Err(error) = preflight {
         if lease.current() {
             lease.record(Phase::TurnEnded(Outcome::Failed));
-            let _ = tx.send_blocking(remote::failed(error));
+            let _ = tx.send_blocking(rejected_submission(prompt, settings, error));
         }
         return;
     }
@@ -361,6 +399,7 @@ fn run_leased_turn_using(
     let mut accepted_messages = Vec::new();
     let mut follow_up_issues = std::collections::BTreeMap::new();
     let mut stop_timeout = None;
+    let mut completion_save_failed = false;
     let mut provider_id = summary.provider_id.clone();
     let mut turn_start = 0;
     let mut turn_receipt: Option<(usize, monocode_core::agent::TurnInfo)> = None;
@@ -459,7 +498,7 @@ fn run_leased_turn_using(
             .iter()
             .rposition(Row::is_prompt)
             .map_or(0, |at| at + 1);
-        persistence::save_turn_receipt(&store, &lease, summary.id, turn, info.clone())?;
+        pending.save_turn_receipt(&store, summary.id, turn, info.clone())?;
         turn_receipt = Some((turn, info));
         lease.record(Phase::PromptSaved);
         initial_delivery = settings.mono_message_id.clone();
@@ -505,6 +544,8 @@ fn run_leased_turn_using(
                 }
                 .into(),
                 finished: false,
+                reply_pending: false,
+                unaccepted: None,
             },
         )?;
         if creating_worktree {
@@ -555,6 +596,8 @@ fn run_leased_turn_using(
                     handoff: None,
                     status: "Connecting…".into(),
                     finished: false,
+                    reply_pending: false,
+                    unaccepted: None,
                 },
             )?;
         }
@@ -605,6 +648,8 @@ fn run_leased_turn_using(
                     handoff: None,
                     status: "Preparing handoff…".into(),
                     finished: false,
+                    reply_pending: false,
+                    unaccepted: None,
                 },
             )?;
             let root = lease
@@ -670,6 +715,8 @@ fn run_leased_turn_using(
                     handoff: Some(Some(prepared)),
                     status: "Connecting…".into(),
                     finished: false,
+                    reply_pending: false,
+                    unaccepted: None,
                 },
             )?;
         }
@@ -713,12 +760,13 @@ fn run_leased_turn_using(
             let mut echo = command_echo_row(&draft);
             echo.sent_at = sent_at;
             transcript.rows[start] = echo;
-            pending.changed(start);
-            lease.lock(&store)?.write_rows_with_message(
+            pending.accept(
+                &store,
                 summary.id,
                 start,
-                &transcript.rows[start..],
+                &transcript,
                 settings.mono_message_id.as_deref(),
+                std::time::Instant::now(),
             )?;
         }
         let prompt = if raw_native_command {
@@ -1060,6 +1108,7 @@ fn run_leased_turn_using(
                 let mut follow_up_delivered = Vec::new();
                 let mut follow_up_errors = Vec::new();
                 let mut boundary = false;
+                let mut provider_done = false;
                 let mut commands = None;
                 let mut provider_turn_id = None;
                 for event in events {
@@ -1131,9 +1180,7 @@ fn run_leased_turn_using(
                                     provider_turn_id: root.provider_turn_id.clone(),
                                     ..Default::default()
                                 };
-                                persistence::save_turn_receipt(
-                                    &store, &lease, summary.id, turn, steer,
-                                )?;
+                                pending.save_turn_receipt(&store, summary.id, turn, steer)?;
                             }
                         }
                         Event::FollowUpFailed { id, error } => {
@@ -1329,6 +1376,7 @@ fn run_leased_turn_using(
                         }
                         Event::UsageLimited(limit) => usage_limit = Some(limit),
                         Event::Done => {
+                            provider_done = true;
                             status = "Ready".into();
                             boundary = true;
                         }
@@ -1380,6 +1428,8 @@ fn run_leased_turn_using(
                                 handoff,
                                 status,
                                 finished: false,
+                                reply_pending: false,
+                                unaccepted: None,
                             },
                         )
                     };
@@ -1426,6 +1476,7 @@ fn run_leased_turn_using(
                     }).map_err(Clone::clone);
                     let _ = publication.reply.send(result);
                 }
+                completion_save_failed |= provider_done && publication_result.is_err();
                 publication_result
             };
             provider::run_with_checkpoint(
@@ -1538,6 +1589,7 @@ fn run_leased_turn_using(
         );
         lease.record(Phase::CheckpointFinishEnd);
     }
+    let mut reply_pending = false;
     let (start, rows, mut status) = if !history_loaded {
         // A rejected preflight has no row baseline. Writing an error at row 0
         // would replace a real conversation's first saved message.
@@ -1554,18 +1606,15 @@ fn run_leased_turn_using(
         )
     } else if let Err(error) = result
         && !cancelled
+        && !completion_save_failed
     {
         let start = final_start.min(transcript.begin("error"));
         transcript.append(&error);
         pending.changed(start);
-        let error = match pending.flush(
-            &store,
-            summary.id,
-            &transcript,
-            &context,
-            SaveReason::Final,
-            std::time::Instant::now(),
-        ) {
+        let error = match pending
+            .flush_final(&store, summary.id, &transcript, &context)
+            .0
+        {
             Ok(()) => error,
             Err(storage) => format!("{error} · Saving failed: {storage}"),
         };
@@ -1574,15 +1623,9 @@ fn run_leased_turn_using(
         if final_start < transcript.rows.len() {
             pending.changed(final_start);
         }
-        let status = pending
-            .flush(
-                &store,
-                summary.id,
-                &transcript,
-                &context,
-                SaveReason::Final,
-                std::time::Instant::now(),
-            )
+        let (saved, retained) = pending.flush_final(&store, summary.id, &transcript, &context);
+        reply_pending = retained && !cancelled;
+        let status = saved
             .map(|_| "Ready".into())
             .unwrap_or_else(|error| format!("Saving failed: {error}"));
         (final_start, transcript.rows[final_start..].to_vec(), status)
@@ -1595,7 +1638,7 @@ fn run_leased_turn_using(
         info.duration_known = true;
         info.completed_at = info.started_at.map(|_| completed);
         info.stopped = cancelled;
-        if let Err(error) = persistence::save_turn_receipt(&store, &lease, summary.id, turn, info) {
+        if let Err(error) = pending.save_turn_receipt(&store, summary.id, turn, info) {
             status = format!("{status} · Saving turn metadata failed: {error}");
         }
     }
@@ -1617,7 +1660,7 @@ fn run_leased_turn_using(
     // the receiver, so the worker never keeps a closed viewport alive.
     let outcome = if cancelled {
         Outcome::Interrupted
-    } else if completed && status == "Ready" {
+    } else if (completed && status == "Ready") || reply_pending {
         Outcome::Completed
     } else {
         Outcome::Failed
@@ -1652,6 +1695,8 @@ fn run_leased_turn_using(
         handoff,
         status,
         finished: true,
+        reply_pending,
+        unaccepted: None,
     });
     lease.record(Phase::TurnEnded(outcome));
 }

@@ -550,6 +550,7 @@ fn main() {
             Default::default()
         });
     let db = Arc::new(Mutex::new(db));
+    runtime::recovery::recover_journals(&db);
     native_log::install(&database.with_file_name("gpui-hangs"));
     // Preserve the upstream GPUI warning log alongside the typed turn diagnostics.
     #[cfg(not(target_os = "macos"))]

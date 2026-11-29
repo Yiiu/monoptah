@@ -243,33 +243,35 @@ impl Conversation {
             if let Some(delay) = delay {
                 delay.await;
             }
-            let (history, before, delivery, binding, settings) = {
-                let mut store = locked(&store)?;
-                let mut history = store.load(id)?;
-                let before = store.history_before(id)?;
-                let binding = store.local_provider_binding(id)?;
-                let settings = store.agent_settings(id)?.unwrap_or_default();
-                if before == cursor {
+            let (history, before, delivery, binding, settings, recovery) = {
+                let mut db = locked(&store)?;
+                let mut history = db.load(id)?;
+                let before = db.history_before(id)?;
+                let binding = db.local_provider_binding(id)?;
+                let settings = db.agent_settings(id)?.unwrap_or_default();
+                // The retained final reply already owns this baseline. Its
+                // transaction will persist the overlay once the store can write.
+                let recovery = crate::runtime::recovery::overlay(&store, id, &mut history.rows);
+                if recovery.is_none() && before == cursor {
                     let merged = reconcile_stopped_rows(&mut history.rows, start, &shown);
                     let cancelled =
                         cancel_stopped_tools(&mut history.rows, start, &shown, &settings.turns);
                     if let Some(changed) = merged.into_iter().chain(cancelled).min() {
-                        store.write_rows(id, changed, &history.rows[changed..])?;
+                        db.write_rows(id, changed, &history.rows[changed..])?;
                     }
                 }
                 // The view's stopped receipt is saved only after the confirmed
                 // provider binding is recovered. Apply its timestamps to this read too.
-                if !store.uses_monocode_schema() {
+                if !db.uses_monocode_schema() {
                     history.restore_prompt_times(&stopped_turns);
                 }
                 let delivery = sending
                     .map(|message| {
-                        store
-                            .message_delivered(id, &message)
+                        db.message_delivered(id, &message)
                             .map(|accepted| (message, accepted))
                     })
                     .transpose()?;
-                (history, before, delivery, binding, settings)
+                (history, before, delivery, binding, settings, recovery)
             };
             Ok::<_, String>((
                 crate::transcript::PreparedHistory::at(history.rows, mono, anchor),
@@ -277,6 +279,7 @@ impl Conversation {
                 delivery,
                 binding,
                 settings,
+                recovery,
             ))
         });
         cx.spawn(async move |this, cx| {
@@ -284,7 +287,14 @@ impl Conversation {
             let _ = this.update(cx, |this, cx| {
                 this.loading = false;
                 match result {
-                    Ok((history, before, delivery, (provider, provider_id), settings)) => {
+                    Ok((
+                        history,
+                        before,
+                        delivery,
+                        (provider, provider_id),
+                        settings,
+                        recovery,
+                    )) => {
                         // An incoming turn can have completed its handoff on disk before
                         // the view saw the update. Replaying that handoff would reset its
                         // newly captured session ID. A newer user selection owns its switch.
@@ -321,6 +331,7 @@ impl Conversation {
                         this.recovering_stop = false;
                         this.history_unloaded = false;
                         this.status = FORCED_STOP_STATUS.into();
+                        this.show_recovery_status(recovery, cx);
                         this.sync_review(cx);
                         if let Some((row, query)) = this.pending_search.take() {
                             this.reveal_search(row, query, cx);
@@ -368,10 +379,10 @@ impl Conversation {
         let preview = self.load_history_preview(cx);
         let work = cx.background_executor().spawn(async move {
             preview.await;
-            let (history, turns, before) = {
+            let (history, recovery) = crate::runtime::recovery::load_history(&store, id)?;
+            let (turns, before) = {
                 let store = locked(&store)?;
                 (
-                    store.load(id)?,
                     store.agent_settings(id)?.unwrap_or_default().turns,
                     store.history_before(id)?,
                 )
@@ -380,18 +391,19 @@ impl Conversation {
                 crate::transcript::PreparedHistory::at(history.rows, mono, anchor),
                 turns,
                 before,
+                recovery,
             ))
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.finish_history_preview(
-                    result.as_ref().ok().map(|(history, _, _)| history),
+                    result.as_ref().ok().map(|(history, _, _, _)| history),
                     cx,
                 );
                 this.loading = false;
                 match result {
-                    Ok((history, turns, before)) => {
+                    Ok((history, turns, before, recovery)) => {
                         this.settings.turns = turns.clone();
                         let pager = this.history_pager();
                         this.transcript.update(cx, |view, cx| {
@@ -401,7 +413,7 @@ impl Conversation {
                         });
                         this.history_unloaded = false;
                         this.sync_review(cx);
-                        this.status = "Ready".into();
+                        this.show_recovery_status(recovery, cx);
                         if let Some((row, query)) = this.pending_search.take() {
                             this.reveal_search(row, query, cx);
                         }
@@ -413,6 +425,49 @@ impl Conversation {
                 }
                 cx.emit(SessionChanged);
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+    pub(super) fn show_recovery_status(
+        &mut self,
+        notice: Option<crate::runtime::recovery::PendingNotice>,
+        cx: &mut Context<Self>,
+    ) {
+        self.status = match (self.status.starts_with(FORCED_STOP_STATUS), &notice) {
+            (true, Some(n)) => format!("{FORCED_STOP_STATUS} · {}", n.status),
+            (true, None) => FORCED_STOP_STATUS.into(),
+            (false, Some(n)) => n.status.into(),
+            (false, None) => "Ready".into(),
+        };
+        if let Some(notice) = notice {
+            self.watch_reply_save(Some(notice), cx);
+        }
+    }
+
+    // A settled journal can have been saved or superseded by a newer
+    // history. Read the durable rows again before dismissing its warning.
+    pub(super) fn watch_reply_save(
+        &self,
+        notice: Option<crate::runtime::recovery::PendingNotice>,
+        cx: &mut Context<Self>,
+    ) {
+        let generation = self.submission_generation;
+        let warning = self.status.clone();
+        cx.spawn(async move |this, cx| {
+            if let Some(notice) = notice {
+                let _ = notice.settled.recv().await;
+            }
+            let _ = this.update(cx, |this, cx| {
+                if this.submission_generation == generation
+                    && !this.busy
+                    && !this.loading
+                    && this.status == warning
+                    && crate::runtime::recovery::is_retained_status(&this.status)
+                {
+                    this.history_unloaded = true;
+                    this.reload_history(cx);
+                }
             });
         })
         .detach();
@@ -501,6 +556,49 @@ mod tests {
     use gpui::TestAppContext;
     use monocode_core::{store::Store, transcript::Row};
     use std::sync::Mutex;
+
+    #[gpui::test]
+    fn saving_a_retained_reply_clears_only_the_warning_for_its_turn(cx: &mut TestAppContext) {
+        use crate::runtime::recovery::{PendingNotice, REPLY_IN_MEMORY};
+        let mut store = Store::open(Path::new(":memory:")).unwrap();
+        let session = store.create("claude", "/project").unwrap();
+        let row = Row {
+            role: "assistant".into(),
+            text: "Recovered reply".into(),
+            first: true,
+            sent_at: None,
+        };
+        store
+            .write_rows(session.id, 0, std::slice::from_ref(&row))
+            .unwrap();
+        let chat = cx.new(|cx| Conversation::new(session, Arc::new(Mutex::new(store)), cx));
+        let watch = |cx: &mut TestAppContext| {
+            let (saved, settled) = async_channel::bounded(1);
+            chat.update(cx, |chat, cx| {
+                chat.loaded = true;
+                chat.show_recovery_status(
+                    Some(PendingNotice {
+                        status: REPLY_IN_MEMORY,
+                        settled,
+                    }),
+                    cx,
+                );
+            });
+            saved
+        };
+        let saved = watch(cx);
+        drop(saved);
+        cx.run_until_parked();
+        chat.read_with(cx, |chat, cx| {
+            assert_eq!(chat.status, "Ready");
+            assert_eq!(chat.transcript.read(cx).source_rows(), &[row]);
+        });
+        let old_save = watch(cx);
+        chat.update(cx, |chat, _| chat.submission_generation += 1);
+        drop(old_save);
+        cx.run_until_parked();
+        chat.read_with(cx, |chat, _| assert_eq!(chat.status, REPLY_IN_MEMORY));
+    }
 
     #[gpui::test]
     fn history_eviction_keeps_live_state_and_pins_drafts_running_and_failed_saves(

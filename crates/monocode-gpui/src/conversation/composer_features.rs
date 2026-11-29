@@ -103,7 +103,10 @@ impl Conversation {
         self.settings.orchestrator = false;
         self.input
             .update(cx, |input, cx| input.selected_command(None, cx));
-        self.save_settings(cx);
+        // Stop recovery saves these settings after restoring the provider binding.
+        if !self.recovering_stop {
+            self.save_settings(cx);
+        }
         cx.notify();
     }
     pub(crate) fn toggle_mode(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -398,7 +401,9 @@ impl Conversation {
         let start = rows.iter().rposition(|row| row.role == "user").unwrap_or(0);
         let text = monocode_core::response::prose(&rows[start..]);
         (
-            self.status == "Ready",
+            self.status == "Ready"
+                || (self.agent_outcome == Some(monocode_core::agent_status::Outcome::Completed)
+                    && crate::runtime::recovery::is_retained_status(&self.status)),
             monocode_core::response::limit(&format!("{}\n{}", self.status, text), 12_000),
         )
     }
