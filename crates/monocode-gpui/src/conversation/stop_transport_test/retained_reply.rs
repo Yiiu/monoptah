@@ -4,6 +4,8 @@ use super::*;
 fn forced_stop_recovers_the_retained_reply_and_sends_once_in_the_original_claude_session(
     cx: &mut TestAppContext,
 ) {
+    // The real recovery retry thread may settle the journal and wake the view.
+    cx.executor().allow_parking();
     let project = Project::new();
     let binary = project.install_transport();
     let _restore = crate::shell::surface_tests::NoClis::new();

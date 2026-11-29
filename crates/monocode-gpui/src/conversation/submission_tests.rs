@@ -150,6 +150,7 @@ fn unsaved_reply_rejection_keeps_one_retry_with_attachments_and_the_new_draft(
 #[gpui::test]
 fn stopping_a_send_before_reply_replay_finishes_keeps_one_explicit_retry(cx: &mut TestAppContext) {
     use crate::runtime::recovery;
+    cx.executor().allow_parking();
     let (_root, window, _, blocker) = blocked_final_reply(cx);
     let _no_clis = crate::shell::surface_tests::NoClis::new();
     window
