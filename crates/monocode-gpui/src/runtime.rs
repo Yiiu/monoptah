@@ -827,13 +827,13 @@ fn run_leased_turn_using(
             );
             // A skipped baseline owns no final capture. In particular, a gate
             // that never opened at startup cannot block delivery of the reply.
-            match result {
-                Ok(false) => skipped_checkpoint = Some((store, id)),
-                Ok(true) => checkpoint = Some((cwd.to_owned(), id)),
-                Err(_) if !cancel.load(Ordering::Relaxed) => {
+            match result? {
+                monocode_core::checkpoint::CheckpointStart::Skipped => {
+                    skipped_checkpoint = Some((store, id))
+                }
+                monocode_core::checkpoint::CheckpointStart::FinishAfterTurn => {
                     checkpoint = Some((cwd.to_owned(), id))
                 }
-                Err(_) => {}
             }
             stop_requested(&cancel)?;
         }

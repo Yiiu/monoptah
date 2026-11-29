@@ -202,7 +202,7 @@ fn forced_stop_then_send_reaches_claude_and_the_other_chat_still_replies(cx: &mu
             );
             std::thread::spawn(move || {
                 let (_control, controls) = std::sync::mpsc::channel();
-                let (updates, _unpublished) = async_channel::unbounded();
+                let (updates, unpublished) = async_channel::unbounded();
                 crate::runtime::with_test_checkpoint(
                     worker_checkpoints,
                     Duration::from_secs(45),
@@ -219,16 +219,25 @@ fn forced_stop_then_send_reaches_claude_and_the_other_chat_still_replies(cx: &mu
                         );
                     },
                 );
+                std::iter::from_fn(|| unpublished.try_recv().ok())
+                    .last()
+                    .map(|update| update.status)
             })
         })
         .unwrap();
     let attempts = affected_project.0.join(".git/attempts");
     let deadline = Instant::now() + Duration::from_secs(30);
     while !attempts.exists() {
-        assert!(
-            !worker.is_finished() && Instant::now() < deadline,
-            "first turn did not reach Git"
-        );
+        if worker.is_finished() {
+            let status = worker.join().unwrap();
+            let review = stuck
+                .read_with(cx, |v, _| {
+                    checkpoints.status(&v.summary.id.to_string(), &v.summary.cwd)
+                })
+                .unwrap();
+            panic!("first turn exited before its Git filter: {status:?}, {review:?}");
+        }
+        assert!(Instant::now() < deadline, "first turn did not reach Git");
         std::thread::sleep(Duration::from_millis(20));
     }
 
@@ -241,7 +250,17 @@ fn forced_stop_then_send_reaches_claude_and_the_other_chat_still_replies(cx: &mu
         .unwrap();
     cx.executor().advance_clock(STOP_GRACE);
     cx.run_until_parked();
+    // Real Git cleanup races the view's virtual clock. If the worker entered
+    // finalization before the first timer fired, Stop grants its finish grace.
+    cx.executor().advance_clock(STOP_FINISH_GRACE);
+    cx.run_until_parked();
     worker.join().unwrap();
+    stuck
+        .read_with(cx, |v, _| {
+            assert_eq!(v.retired_sessions, [v.summary.id]);
+            assert!(!v.stopping && !v.busy, "{}", v.status);
+        })
+        .unwrap();
     // Leave the broken filter installed. A second capture must time out and
     // the normal worker must still send the replacement prompt to the CLI.
     crate::runtime::with_test_checkpoint(checkpoints.clone(), Duration::from_secs(4), || {

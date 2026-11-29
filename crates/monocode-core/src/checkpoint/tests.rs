@@ -65,6 +65,114 @@ fn interrupted_final_checkpoint_keeps_the_baseline_for_the_next_turn() {
     assert!(files.iter().any(|f| f.relative == "a.txt"));
 }
 
+#[test]
+fn restarting_after_a_skipped_owner_exits_preserves_the_neighbors_undo() {
+    let f = Fixture::new();
+    // A real child waits for stdin. Closing the pipe also cleans it up on panic.
+    let mut owner = Command::new("git")
+        .args(["hash-object", "--stdin"])
+        .current_dir(&f.repo)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = owner.id();
+    let crate::process::owner::Owner::Alive(started) = crate::process::owner::process_owner(pid)
+    else {
+        panic!("the owner must be waiting for stdin");
+    };
+    let owner_id = TurnOwner {
+        pid,
+        launch: "a-different-launch".into(),
+        started,
+    };
+    assert!(owner_id.running());
+    #[cfg(windows)]
+    {
+        assert!(owner_id.started.is_some());
+        let reused = TurnOwner {
+            started: Some("earlier process".into()),
+            ..owner_id.clone()
+        };
+        assert!(
+            !reused.running(),
+            "a reused Windows PID is a different owner"
+        );
+    }
+    write_json(
+        &f.store.skipped_path("old-session"),
+        &SkippedBaseline {
+            turn: "old-turn".into(),
+            cwd: path_to_js(&std::fs::canonicalize(&f.repo).unwrap()),
+            owner: Some(owner_id.clone()),
+        },
+    )
+    .unwrap();
+    drop(owner.stdin.take());
+    assert!(owner.wait().unwrap().success());
+    assert!(!owner_id.running());
+
+    let reopened = Store::new(f.store.root.clone());
+    reopened.begin_turn("neighbor", f.cwd(), "new").unwrap();
+    f.write("a.txt", "neighbor edit\n");
+    reopened.finish_turn("neighbor", f.cwd(), "new").unwrap();
+    let status = reopened.status("neighbor", f.cwd()).unwrap();
+    assert!(status
+        .files
+        .iter()
+        .any(|file| file.relative == "a.txt" && file.undoable));
+    reopened.undo("neighbor", f.cwd(), Some("a.txt")).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(f.repo.join("a.txt")).unwrap(),
+        "original\n"
+    );
+}
+
+#[test]
+fn skipped_startup_refuses_unsafe_undo_overlap_or_a_marker_it_cannot_publish() {
+    let f = Fixture::new();
+    let other = Fixture::new();
+    let start = |session: &str, cwd: &str, turn: &str| {
+        f.store
+            .begin_turn_with_budget(session, cwd, turn, Duration::ZERO, || false, Vec::new)
+    };
+    let _gate = f.store.gate.lock().unwrap();
+    let reservation = f.store.reserve_undo(f.cwd()).unwrap();
+    let nested = f.repo.join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    assert!(start("same", nested.to_str().unwrap(), "conflict")
+        .unwrap_err()
+        .contains("Undo"));
+    assert!(!f.store.skipped_path("same").exists());
+    assert_eq!(
+        start("other", other.cwd(), "independent"),
+        Ok(CheckpointStart::Skipped)
+    );
+    drop(reservation);
+    std::fs::create_dir_all(f.store.skipped_path("broken")).unwrap();
+    assert!(start("broken", f.cwd(), "cannot-record").is_err());
+    assert!(
+        f.store.reserve_undo(f.cwd()).is_ok(),
+        "failed publication cannot own a running provider"
+    );
+    std::fs::remove_dir(f.store.skipped_path("broken")).unwrap();
+    assert_eq!(start("same", f.cwd(), "new"), Ok(CheckpointStart::Skipped));
+    assert!(f.store.reserve_undo(f.cwd()).is_err());
+    // A stale capture that observed another generation must leave the new
+    // provider's undo protection in place.
+    f.store.clear_skipped_if_current("same", "old").unwrap();
+    assert_eq!(
+        read_skipped(&f.store.skipped_path("same"))
+            .unwrap()
+            .unwrap()
+            .turn,
+        "new"
+    );
+    assert!(f.store.reserve_undo(f.cwd()).is_err());
+    f.store.finish_skipped_turn("same", "new").unwrap();
+    assert!(f.store.reserve_undo(f.cwd()).is_ok());
+}
+
 /// Git invokes this test binary as a clean filter in an isolated repository.
 /// Its file lock proves the descendant is gone after Stop, on Windows as well
 /// as Unix. The deadline also lets a broken implementation unwind in CI.
@@ -174,8 +282,9 @@ fn stopping_a_blocked_git_checkpoint_releases_its_helper_and_gate_for_the_next_t
             Vec::new,
         )
         .unwrap();
-    assert!(
-        !retry,
+    assert_eq!(
+        retry,
+        CheckpointStart::Skipped,
         "the unchanged, permanently blocked clean filter must not block the send"
     );
     assert!(
@@ -199,16 +308,19 @@ fn stopping_a_blocked_git_checkpoint_releases_its_helper_and_gate_for_the_next_t
         .unwrap();
     {
         let _gate = store.gate.lock().unwrap();
-        assert!(!store
-            .begin_turn_with_budget(
-                "other",
-                other.cwd(),
-                "gate-timeout",
-                Duration::from_millis(30),
-                || false,
-                Vec::new,
-            )
-            .unwrap());
+        assert_eq!(
+            store
+                .begin_turn_with_budget(
+                    "other",
+                    other.cwd(),
+                    "gate-timeout",
+                    Duration::from_millis(30),
+                    || false,
+                    Vec::new,
+                )
+                .unwrap(),
+            CheckpointStart::Skipped
+        );
     }
     assert!(store
         .status("other", other.cwd())
@@ -226,16 +338,19 @@ fn stopping_a_blocked_git_checkpoint_releases_its_helper_and_gate_for_the_next_t
     // projects can record complete, independent turns.
     std::fs::remove_file(f.repo.join(".gitattributes")).unwrap();
     for (session, cwd) in [("session", f.cwd()), ("other", other.cwd())] {
-        assert!(store
-            .begin_turn_with_budget(
-                session,
-                cwd,
-                "next",
-                Duration::from_secs(30),
-                || false,
-                Vec::new,
-            )
-            .unwrap());
+        assert_eq!(
+            store
+                .begin_turn_with_budget(
+                    session,
+                    cwd,
+                    "next",
+                    Duration::from_secs(30),
+                    || false,
+                    Vec::new,
+                )
+                .unwrap(),
+            CheckpointStart::FinishAfterTurn
+        );
         store.finish_turn(session, cwd, "next").unwrap();
         assert!(store.status(session, cwd).is_ok());
         let review = read_review(&store.session_dir(session)).unwrap().unwrap();

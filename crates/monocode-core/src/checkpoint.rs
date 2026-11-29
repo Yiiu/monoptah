@@ -59,10 +59,41 @@ pub struct Store {
     gate: Arc<Mutex<()>>,
     // A timeout can occur before acquiring the Git gate. Serialize the small
     // availability marker independently, never holding this lock across Git.
-    skipped: Arc<Mutex<HashMap<String, RunningSkip>>>,
+    availability: Arc<Mutex<Availability>>,
+}
+
+#[derive(Default)]
+struct Availability {
+    skipped: HashMap<String, RunningSkip>,
+    undo_roots: Vec<PathBuf>,
+}
+
+struct UndoReservation<'a> {
+    store: &'a Store,
+    root: PathBuf,
+}
+
+impl Drop for UndoReservation<'_> {
+    fn drop(&mut self) {
+        let mut state = self
+            .store
+            .availability
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(index) = state.undo_roots.iter().position(|root| *root == self.root) {
+            state.undo_roots.swap_remove(index);
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum CheckpointStart {
+    FinishAfterTurn,
+    Skipped,
 }
 
 struct RunningSkip {
+    root: PathBuf,
     turn: String,
     stopped: Arc<dyn Fn() -> bool + Send + Sync>,
 }
@@ -90,7 +121,7 @@ impl Store {
         Self {
             root,
             gate: Arc::new(Mutex::new(())),
-            skipped: Arc::default(),
+            availability: Arc::default(),
         }
     }
 
@@ -136,8 +167,8 @@ impl Store {
     }
 
     /// A chat send has a single budget across gate contention and every Git
-    /// subprocess. False means the deadline expired and the provider can run
-    /// without a baseline. Its finalization must not wait on the gate again.
+    /// subprocess. Skipped allows the provider to run without a baseline. An
+    /// error leaves the provider stopped when we cannot guarantee a safe review.
     pub fn begin_turn_with_budget(
         &self,
         session: &str,
@@ -146,7 +177,7 @@ impl Store {
         budget: Duration,
         stopped: impl Fn() -> bool + Send + Sync + 'static,
         edits: impl FnOnce() -> Vec<String>,
-    ) -> Result<bool, String> {
+    ) -> Result<CheckpointStart, String> {
         validate_id(session, "session")?;
         validate_id(turn, "turn")?;
         let deadline = Instant::now() + budget;
@@ -169,9 +200,19 @@ impl Store {
         if matches!(&result, Err(error) if error == cancellation::EXPIRED) {
             let root = std::fs::canonicalize(project_root(cwd)?).map_err(|e| e.to_string())?;
             {
-                let mut running = self.skipped.lock().unwrap_or_else(|e| e.into_inner());
+                let mut state = self.availability.lock().unwrap_or_else(|e| e.into_inner());
                 if stopped() {
                     return Err("Stopped".into());
+                }
+                let root_key = review_comparison_path(&root);
+                if state
+                    .undo_roots
+                    .iter()
+                    .any(|undo| overlaps(undo, &root_key))
+                {
+                    return Err(
+                        "Undo is restoring files in this checkout. Retry after it finishes.".into(),
+                    );
                 }
                 // A gate holder can still be writing turn-review.json. The
                 // marker takes precedence over that stale review after restart too.
@@ -181,9 +222,10 @@ impl Store {
                     owner: Some(TurnOwner::current()),
                 };
                 write_json(&self.skipped_path(session), &skipped)?;
-                running.insert(
+                state.skipped.insert(
                     session.to_owned(),
                     RunningSkip {
+                        root: root_key,
                         turn: turn.to_owned(),
                         stopped,
                     },
@@ -191,21 +233,50 @@ impl Store {
             }
             // We may have timed out waiting for the Git gate. Publish the overlap
             // by exact peer turn ID without overwriting its in-flight review.
-            for (dir, peer) in self.active_turns(&root, session)? {
-                if let Some(peer) = peer.and_then(|p| p.active).filter(|p| !p.shared) {
-                    std::fs::File::create(dir.join(format!("{}.shared", peer.id)))
-                        .map_err(|e| e.to_string())?;
+            let mark_peers = || -> Result<(), String> {
+                for (dir, peer) in self.active_turns(&root, session)? {
+                    if let Some(peer) = peer.and_then(|p| p.active).filter(|p| !p.shared) {
+                        std::fs::File::create(dir.join(format!("{}.shared", peer.id)))
+                            .and_then(|file| file.sync_all())
+                            .map_err(|e| e.to_string())?;
+                        #[cfg(unix)]
+                        std::fs::File::open(&dir)
+                            .and_then(|dir| dir.sync_all())
+                            .map_err(|e| e.to_string())?;
+                    }
                 }
+                Ok(())
+            };
+            if let Err(error) = mark_peers() {
+                self.finish_skipped_turn(session, turn)?;
+                return Err(error);
             }
-            return Ok(false);
+            return Ok(CheckpointStart::Skipped);
         }
-        result.map(|()| true)
+        if let Err(error) = result {
+            // Only a failure already recorded for this exact turn is safe to
+            // present alongside an ordinary reply. Publication failures abort.
+            if stopped()
+                || !read_review(&self.session_dir(session))?
+                    .and_then(|review| review.active)
+                    .is_some_and(|active| {
+                        active.id == turn && active.error.as_ref() == Some(&error)
+                    })
+            {
+                return Err(error);
+            }
+        }
+        Ok(CheckpointStart::FinishAfterTurn)
     }
 
     pub fn finish_skipped_turn(&self, session: &str, turn: &str) -> Result<(), String> {
         validate_id(session, "session")?;
-        let mut running = self.skipped.lock().unwrap_or_else(|e| e.into_inner());
-        if running.get(session).is_some_and(|entry| entry.turn == turn) {
+        let mut state = self.availability.lock().unwrap_or_else(|e| e.into_inner());
+        if state
+            .skipped
+            .get(session)
+            .is_some_and(|entry| entry.turn == turn)
+        {
             let path = self.skipped_path(session);
             if let Some(mut skipped) = read_skipped(&path)? {
                 if skipped.turn == turn {
@@ -213,9 +284,35 @@ impl Store {
                     write_json(&path, &skipped)?;
                 }
             }
-            running.remove(session);
+            state.skipped.remove(session);
         }
         Ok(())
+    }
+
+    fn clear_skipped_if_current(&self, session: &str, expected: &str) -> Result<(), String> {
+        let mut state = self.availability.lock().unwrap_or_else(|e| e.into_inner());
+        cancellation::check()?;
+        let path = self.skipped_path(session);
+        if read_skipped(&path)?.is_some_and(|skip| skip.turn == expected) {
+            std::fs::remove_file(path).map_err(|e| e.to_string())?;
+            state.skipped.remove(session);
+        }
+        Ok(())
+    }
+
+    fn reserve_undo(&self, cwd: &str) -> Result<UndoReservation<'_>, String> {
+        let root = std::fs::canonicalize(project_root(cwd)?).map_err(|e| e.to_string())?;
+        let root = review_comparison_path(&root);
+        let mut state = self.availability.lock().unwrap_or_else(|e| e.into_inner());
+        if state
+            .skipped
+            .values()
+            .any(|skip| overlaps(&skip.root, &root) && !(skip.stopped)())
+        {
+            return Err("Another turn is running in this checkout".into());
+        }
+        state.undo_roots.push(root.clone());
+        Ok(UndoReservation { store: self, root })
     }
 
     fn skipped_path(&self, session: &str) -> PathBuf {
@@ -311,6 +408,14 @@ impl Store {
         relative: Option<&str>,
     ) -> Result<CheckpointStatus, String> {
         validate_id(session_id, "session")?;
+        if self
+            .skipped_path(session_id)
+            .try_exists()
+            .map_err(|e| e.to_string())?
+        {
+            return Err(cancellation::EXPIRED.into());
+        }
+        let _reservation = self.reserve_undo(cwd)?;
         Ok(self
             .undo_turn(session_id, cwd, relative)?
             .unwrap_or_default())
@@ -352,11 +457,12 @@ impl Store {
             }
         }
         let dir = self.session_dir(session_id);
-        let skipped = self
-            .skipped_path(session_id)
-            .try_exists()
-            .map_err(|e| e.to_string())?;
-        let previous_review = if skipped { None } else { read_review(&dir)? };
+        let skipped = read_skipped(&self.skipped_path(session_id))?;
+        let previous_review = if skipped.is_some() {
+            None
+        } else {
+            read_review(&dir)?
+        };
         let mut review = previous_review
             .filter(|saved| saved.cwd == path_to_js(&root))
             .unwrap_or(TurnReview {
@@ -452,10 +558,8 @@ impl Store {
         }
         review.active = Some(turn.clone());
         write_review(&dir, &review)?;
-        if skipped && turn.before.is_some() && turn.error.is_none() {
-            let mut running = self.skipped.lock().unwrap_or_else(|e| e.into_inner());
-            std::fs::remove_file(self.skipped_path(session_id)).map_err(|e| e.to_string())?;
-            running.remove(session_id);
+        if let Some(skipped) = skipped.filter(|_| turn.before.is_some() && turn.error.is_none()) {
+            self.clear_skipped_if_current(session_id, &skipped.turn)?;
         }
         match turn.error {
             Some(error) => Err(error),
@@ -696,14 +800,12 @@ impl Store {
                 let other = review_comparison_path(Path::new(&skipped.cwd));
                 let owner_running = skipped.owner.as_ref().is_some_and(TurnOwner::running);
                 let session = entry.file_name();
-                let running = self.skipped.lock().unwrap_or_else(|e| e.into_inner());
-                let stopped_here = running
+                let state = self.availability.lock().unwrap_or_else(|e| e.into_inner());
+                let stopped_here = state
+                    .skipped
                     .get(session.to_string_lossy().as_ref())
                     .is_some_and(|entry| entry.turn == skipped.turn && (entry.stopped)());
-                if owner_running
-                    && !stopped_here
-                    && (root.starts_with(&other) || other.starts_with(&root))
-                {
+                if owner_running && !stopped_here && overlaps(&root, &other) {
                     active.push((entry.path(), None));
                 }
                 continue;
@@ -716,7 +818,7 @@ impl Store {
                     .active
                     .as_ref()
                     .is_some_and(|turn| turn.owner.as_ref().is_some_and(TurnOwner::running));
-                if running && (root.starts_with(&other) || other.starts_with(&root)) {
+                if running && overlaps(&root, &other) {
                     active.push((entry.path(), Some(review)));
                 }
             }
@@ -940,6 +1042,10 @@ impl Store {
     }
 }
 
+fn overlaps(left: &Path, right: &Path) -> bool {
+    left.starts_with(right) || right.starts_with(left)
+}
+
 fn review_comparison_path(path: &Path) -> PathBuf {
     // path_to_js replaces Windows separators, including in canonical verbatim
     // paths. Restore native separators before comparing path components.
@@ -994,6 +1100,8 @@ struct TurnOwner {
     pid: u32,
     /// Tells this launch apart from an earlier process that had the same pid.
     launch: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    started: Option<String>,
 }
 
 impl TurnOwner {
@@ -1001,6 +1109,17 @@ impl TurnOwner {
         Self {
             pid: std::process::id(),
             launch: launch_id().to_owned(),
+            started: {
+                static STAMP: OnceLock<Option<String>> = OnceLock::new();
+                STAMP
+                    .get_or_init(
+                        || match crate::process::owner::process_owner(std::process::id()) {
+                            crate::process::owner::Owner::Alive(stamp) => stamp,
+                            crate::process::owner::Owner::Gone => None,
+                        },
+                    )
+                    .clone()
+            },
         }
     }
 
@@ -1008,29 +1127,13 @@ impl TurnOwner {
         if self.pid == std::process::id() {
             return self.launch == launch_id();
         }
-        process_running(self.pid)
+        crate::process::owner::process_owner(self.pid).matches(self.started.as_deref())
     }
 }
 
 fn launch_id() -> &'static str {
     static LAUNCH: OnceLock<String> = OnceLock::new();
     LAUNCH.get_or_init(new_turn_id)
-}
-
-#[cfg(unix)]
-fn process_running(pid: u32) -> bool {
-    let Ok(pid) = libc::pid_t::try_from(pid) else {
-        return false;
-    };
-    // Signal 0 only checks that the process exists.
-    let found = unsafe { libc::kill(pid, 0) } == 0;
-    found || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-}
-
-/// Without a cheap check, another process's turn stays shared.
-#[cfg(not(unix))]
-fn process_running(_pid: u32) -> bool {
-    true
 }
 
 #[derive(Serialize, Deserialize)]

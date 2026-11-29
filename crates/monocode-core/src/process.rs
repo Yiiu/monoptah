@@ -2,6 +2,7 @@
 use std::process::Command;
 
 pub mod guard;
+pub(crate) mod owner;
 #[cfg(windows)]
 mod windows_tree;
 
