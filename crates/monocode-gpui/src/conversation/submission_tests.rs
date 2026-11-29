@@ -243,6 +243,31 @@ fn stopping_a_send_before_reply_replay_finishes_keeps_one_explicit_retry(cx: &mu
 }
 
 #[gpui::test]
+fn deferred_coordinator_report_precedes_an_operator_report_after_stop(cx: &mut TestAppContext) {
+    let window = conversation(cx);
+    window
+        .update(cx, |chat, _, cx| {
+            chat.stopping = true;
+            chat.send_coordinator_report("Earlier report".into(), cx);
+            assert!(chat.launched.is_empty());
+            chat.stopping = false;
+            assert!(!chat.ready_for_coordinator_report(cx));
+            chat.run_history_actions(cx);
+            assert_eq!(chat.launched, ["Earlier report"]);
+            assert!(!chat.ready_for_coordinator_report(cx));
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |chat, _, cx| {
+            assert!(chat.ready_for_coordinator_report(cx));
+            chat.send_operator_report("later-id".into(), "Later report".into(), cx);
+            assert_eq!(chat.launched, ["Earlier report", "Later report"]);
+        })
+        .unwrap();
+}
+
+#[gpui::test]
 fn compact_clears_the_submitted_command_as_soon_as_it_starts(cx: &mut TestAppContext) {
     let window = conversation(cx);
     window

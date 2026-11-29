@@ -334,6 +334,9 @@ impl Conversation {
             let _ = this.update(cx, |this, cx| {
                 if !crate::saving_for_shutdown(cx) && ix < this.attachments.len() {
                     this.attachments.remove(ix);
+                    if this.attachments.is_empty() {
+                        cx.emit(SessionChanged);
+                    }
                     cx.notify();
                 }
             });
@@ -396,16 +399,42 @@ impl Conversation {
         }
         cx.notify();
     }
+    fn completed_successfully(&self) -> bool {
+        self.status == "Ready"
+            || (self.agent_outcome == Some(monocode_core::agent_status::Outcome::Completed)
+                && crate::runtime::recovery::is_retained_status(&self.status))
+    }
     pub(crate) fn external_outcome(&self, cx: &gpui::App) -> (bool, String) {
         let rows = self.transcript.read(cx).source_rows();
         let start = rows.iter().rposition(|row| row.role == "user").unwrap_or(0);
         let text = monocode_core::response::prose(&rows[start..]);
         (
-            self.status == "Ready"
-                || (self.agent_outcome == Some(monocode_core::agent_status::Outcome::Completed)
-                    && crate::runtime::recovery::is_retained_status(&self.status)),
+            self.completed_successfully(),
             monocode_core::response::limit(&format!("{}\n{}", self.status, text), 12_000),
         )
+    }
+    pub(crate) fn worker_outcome(&self) -> Option<monocode_core::store::WorkerOutcome> {
+        use monocode_core::store::WorkerOutcome;
+        if self.busy || !self.history_loaded() {
+            return None;
+        }
+        if self.notification_cancelled {
+            return Some(WorkerOutcome::Stopped);
+        }
+        // A saved app launch can be idle briefly before its queue starts the turn.
+        if self.external_submission_pending()
+            || self.follow_ups.requested.is_some()
+            || self.follow_ups.sending.is_some()
+        {
+            return None;
+        }
+        if !self.completed_successfully() {
+            Some(WorkerOutcome::Failed)
+        } else if self.summary.has_messages {
+            Some(WorkerOutcome::Completed)
+        } else {
+            None
+        }
     }
     pub(crate) fn ready_for_external(&self, cx: &gpui::App) -> bool {
         !crate::saving_for_shutdown(cx)
@@ -446,6 +475,36 @@ impl Conversation {
             && self.follow_ups.state.messages.is_empty()
             && self.follow_ups.state.draft.is_none()
             && !self.settings.worktree_removed
+    }
+    pub(crate) fn ready_for_coordinator_report(&self, cx: &gpui::App) -> bool {
+        !self.is_remote()
+            && self.cloud_location.located.is_none()
+            && !self.move_locked
+            && !self.cloud_locked
+            && !self.auto_stopping
+            && !self.external_submission_pending()
+            && !self.reset_in_progress()
+            && self.ready_for_external(cx)
+            && self.available_for_managed_run(cx)
+            && (self.settings.account.id == monocode_core::accounts::DEFAULT
+                || crate::accounts::get(cx).is_none_or(|center| {
+                    center.read(cx).book.exists(
+                        Kind::from_id(&self.summary.provider),
+                        &self.settings.account.id,
+                    )
+                }))
+    }
+    /// The runtime commits this message ID with the report's first transcript rows.
+    pub(crate) fn send_operator_report(
+        &mut self,
+        id: String,
+        prompt: String,
+        cx: &mut Context<Self>,
+    ) {
+        debug_assert!(self.ready_for_coordinator_report(cx));
+        let previous = self.settings.mono_message_id.replace(id);
+        self.send_coordinator_report(prompt, cx);
+        self.settings.mono_message_id = previous;
     }
     pub(crate) fn send_coordinator_report(&mut self, prompt: String, cx: &mut Context<Self>) {
         if !self.history_ready() || self.stopping {
