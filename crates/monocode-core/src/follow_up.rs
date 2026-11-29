@@ -126,6 +126,13 @@ impl State {
 }
 
 impl crate::store::Store {
+    /// Acceptance is committed with the user rows, even if the running view misses its ack.
+    pub fn message_delivered(&self, session: i64, id: &str) -> Result<bool, String> {
+        Ok(self
+            .setting(&format!("mono-delivered:{session}:{id}"))?
+            .is_some())
+    }
+
     pub fn follow_ups(&self, session: i64) -> Result<State, String> {
         let mut state: State = if self.uses_monocode_schema() && session >= 0 {
             self.shared_follow_ups(session)?
@@ -137,19 +144,13 @@ impl crate::store::Store {
         };
         let mut remaining = Vec::new();
         for message in state.messages {
-            if self
-                .setting(&format!("mono-delivered:{session}:{}", message.id))?
-                .is_none()
-            {
+            if !self.message_delivered(session, &message.id)? {
                 remaining.push(message);
             }
         }
         state.messages = remaining;
         if let Some(draft) = &state.draft {
-            if self
-                .setting(&format!("mono-delivered:{session}:{}", draft.id))?
-                .is_some()
-            {
+            if self.message_delivered(session, &draft.id)? {
                 state.draft = None;
             }
         }

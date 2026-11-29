@@ -14,6 +14,9 @@ pub(super) struct FollowUps {
     pub motion: super::composer_shelf::Motion,
     pub persisted: u64,
     pub sending: Option<String>,
+    // A new turn commits its initial prompt before contacting the provider.
+    // A steer can reach the provider before its receipt is committed.
+    sending_as_turn: bool,
     pub requested: Option<String>,
     pub continuations: std::collections::VecDeque<String>,
     pub resuming: bool,
@@ -343,6 +346,14 @@ impl Conversation {
             self.save_follow_ups(cx);
         }
     }
+    pub(super) fn stopped_before_receipt(&mut self, id: &str, cx: &mut Context<Self>) {
+        let error = if self.follow_ups.sending_as_turn {
+            "The turn ended before this message was accepted"
+        } else {
+            monocode_core::follow_up::DELIVERY_UNCONFIRMED
+        };
+        self.fail_follow_up(id, error.into(), cx);
+    }
     pub(super) fn pump_follow_ups(&mut self, cx: &mut Context<Self>) {
         if self.editing_last_turn.pending() || self.stopping || self.move_locked {
             return;
@@ -428,6 +439,7 @@ impl Conversation {
                     .is_ok()
             }) {
                 trace(self.summary.id, &id, "dispatched-to-runner");
+                self.follow_ups.sending_as_turn = false;
                 self.follow_ups.sending = Some(id);
             } else {
                 self.fail_follow_up(
@@ -452,6 +464,7 @@ impl Conversation {
                 self.prepare_worktree(Some(message.id), cx);
                 return;
             }
+            self.follow_ups.sending_as_turn = true;
             self.follow_ups.sending = Some(message.id.clone());
             let message_id = message.id.clone();
             self.settings.mono_message_id = Some(message.id.clone());
@@ -494,7 +507,7 @@ impl Conversation {
         ) = previous;
     }
     pub(super) fn resume_queue(&mut self, cx: &mut Context<Self>) {
-        if self.stopping {
+        if self.stopping || self.recovering_stop {
             self.defer_history_action(|this, cx| this.resume_queue(cx), cx);
             return;
         }
@@ -1130,6 +1143,52 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_forced_stop_without_a_steer_receipt_blocks_resend_after_reopen(cx: &mut TestAppContext) {
+        let window = conversation(cx);
+        let (controls, received) = std::sync::mpsc::channel();
+        window
+            .update(cx, |view, _, cx| {
+                view.hold_turn_worker = true;
+                view.input
+                    .update(cx, |i, cx| i.set_text("First turn".into(), cx));
+                view.send(cx);
+                view.controls = Some(controls);
+                view.follow_ups.ready = true;
+                view.enqueue_follow_up_inverted("Only once".into(), None, true, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let submitted = received.try_recv().unwrap().id;
+        let (summary, store) = window
+            .update(cx, |view, _, cx| {
+                assert_eq!(view.follow_ups.sending.as_ref(), Some(&submitted));
+                view.stop(cx);
+                view.force_stop(cx);
+                (view.summary.clone(), view.store.clone())
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let reopened = cx.new(|cx| Conversation::new(summary, store, cx));
+        reopened.update(cx, |view, cx| {
+            view.hold_turn_worker = true;
+            view.load(cx);
+        });
+        cx.run_until_parked();
+        reopened.update(cx, |view, cx| {
+            let queue = &view.follow_ups.state.messages;
+            assert_eq!(queue.len(), 1);
+            assert_eq!(queue[0].id, submitted);
+            assert!(queue[0].delivery_unconfirmed());
+            view.request_steer(&submitted, cx);
+            view.resume_queue(cx);
+            view.pump_follow_ups(cx);
+            assert!(view.follow_ups.requested.is_none());
+            assert!(view.held_workers.is_empty());
+        });
+        assert!(received.try_recv().is_err());
+    }
+
+    #[gpui::test]
     fn an_unconfirmed_steer_cannot_dispatch_again(cx: &mut TestAppContext) {
         let window = conversation(cx);
         let (controls, received) = std::sync::mpsc::channel();
@@ -1396,6 +1455,67 @@ mod tests {
                 assert!(!locked(&view.store).unwrap().sessions().unwrap()[0].has_messages);
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn unsent_composer_draft_survives_reopening_without_changing_manual_drafts(
+        cx: &mut TestAppContext,
+    ) {
+        let file = std::env::current_exe().unwrap();
+        let window = conversation(cx);
+        let (summary, store) = window
+            .update(cx, |view, _, cx| {
+                view.input
+                    .update(cx, |input, cx| input.set_text("first version".into(), cx));
+                view.attachments.push(file.clone());
+                cx.notify();
+                (view.summary.clone(), view.store.clone())
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let stored = || {
+            locked(&store)
+                .unwrap()
+                .read_composer_draft(summary.id)
+                .unwrap()
+        };
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_millis(100));
+        cx.run_until_parked();
+        assert!(stored().is_none());
+        window
+            .update(cx, |view, _, cx| {
+                view.input
+                    .update(cx, |input, cx| input.set_text("unsent text".into(), cx));
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_millis(100));
+        cx.run_until_parked();
+        assert!(
+            stored().is_none(),
+            "the pause is measured from the latest edit"
+        );
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_millis(100));
+        cx.run_until_parked();
+        assert!(stored().is_some());
+        let restored = cx.new(|cx| Conversation::new(summary.clone(), store.clone(), cx));
+        cx.run_until_parked();
+        restored.update(cx, |view, cx| {
+            assert_eq!(view.input.read(cx).content, "unsent text");
+            assert_eq!(view.attachments.as_slice(), std::slice::from_ref(&file));
+            assert!(view.follow_ups.state.draft.is_none());
+            view.attachments.clear();
+            view.input
+                .update(cx, |input, cx| input.set_text(String::new(), cx));
+        });
+        cx.run_until_parked();
+        cx.background_executor
+            .advance_clock(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+        assert!(stored().is_none());
     }
 
     #[gpui::test]

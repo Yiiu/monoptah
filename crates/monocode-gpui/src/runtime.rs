@@ -1,4 +1,5 @@
 use monocode_core::agent::{Approval, Control, Settings};
+use monocode_core::{agent_status::Outcome, turn_log::Phase};
 use monocode_core::{
     provider::{self, Event, Kind, Request},
     store::{SaveReason, Session, Store},
@@ -20,6 +21,55 @@ mod handoff_tests;
 mod persistence;
 pub(crate) mod recovery;
 pub(crate) mod remote;
+#[cfg(test)]
+mod stop_tests;
+mod turn_lease;
+pub(crate) use turn_lease::{TurnLease, supersede_turn};
+#[cfg(test)]
+thread_local! {
+    /// Provider runs this thread's turn workers started, for tests that a stopped
+    /// turn never reaches its provider.
+    static PROVIDER_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+const CHECKPOINT_START_BUDGET: Duration = Duration::from_secs(30);
+
+#[cfg(test)]
+thread_local! {
+    static TEST_CHECKPOINT: std::cell::RefCell<Option<(monocode_core::checkpoint::Store, Duration)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn with_test_checkpoint<T>(
+    store: monocode_core::checkpoint::Store,
+    budget: Duration,
+    operation: impl FnOnce() -> T,
+) -> T {
+    struct Restore(Option<(monocode_core::checkpoint::Store, Duration)>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEST_CHECKPOINT.replace(self.0.take());
+        }
+    }
+    let _restore = Restore(TEST_CHECKPOINT.replace(Some((store, budget))));
+    operation()
+}
+
+fn turn_checkpoint() -> Option<(monocode_core::checkpoint::Store, Duration)> {
+    #[cfg(test)]
+    if let Some(overridden) = TEST_CHECKPOINT.with_borrow(Clone::clone) {
+        return Some(overridden);
+    }
+    monocode_core::checkpoint::store()
+        .cloned()
+        .map(|store| (store, CHECKPOINT_START_BUDGET))
+}
+
+/// A worker's final update with only a status, for view tests.
+#[cfg(test)]
+pub(crate) fn final_update_for_test(status: &str) -> Update {
+    remote::failed(status)
+}
 mod visual_discovery;
 #[cfg(all(test, unix))]
 mod visual_tests;
@@ -136,7 +186,30 @@ fn rejected_submission(prompt: String, settings: Settings, status: String) -> Up
     update
 }
 
+/// Tests start a turn here; the view claims the lease itself (`run_leased_turn`).
+#[cfg(test)]
 pub(crate) fn run_turn(
+    summary: Session,
+    prompt: String,
+    settings: Settings,
+    controls: std::sync::mpsc::Receiver<Control>,
+    store: Database,
+    cancel: Arc<AtomicBool>,
+    tx: async_channel::Sender<Update>,
+) {
+    let lease = TurnLease::claim(&store, summary.id, Kind::parse(&summary.provider));
+    run_leased_turn(
+        lease, summary, prompt, settings, controls, store, cancel, tx,
+    );
+}
+
+/// `run_turn` for a turn whose lease the caller claimed before spawning the worker.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The turn worker inputs plus the lease the view claimed before spawning it"
+)]
+pub(crate) fn run_leased_turn(
+    lease: TurnLease,
     summary: Session,
     prompt: String,
     settings: Settings,
@@ -151,8 +224,10 @@ pub(crate) fn run_turn(
     }
     // A local session that lives in the cloud runs on its linked Host session, and the Host
     // rows are appended to this local session (design 4.2.1). Never the local provider.
+    lease.record(Phase::StoreRouteStart);
     match cloud_target(&store, summary.id) {
         Ok(Some((remote_summary, mirror))) => {
+            lease.record(Phase::RoutedToHost);
             remote::run_mirrored(
                 remote_summary,
                 mirror,
@@ -168,7 +243,7 @@ pub(crate) fn run_turn(
         Ok(None) => {}
         Err(error) => {
             // Durable, so the notice with Reset to local shows without a successful append.
-            if let Ok(store) = locked(&store) {
+            if let Ok(store) = lease.lock(&store) {
                 let message = if error == monocode_core::store::UNREADABLE_LOCATION_TEXT {
                     monocode_core::store::UNREADABLE_NOTICE
                 } else {
@@ -176,11 +251,15 @@ pub(crate) fn run_turn(
                 };
                 let _ = store.record_cloud_sync_error(summary.id, message);
             }
-            let _ = tx.send_blocking(rejected_submission(prompt, settings, error));
+            if lease.current() {
+                lease.record(Phase::TurnEnded(Outcome::Failed));
+                let _ = tx.send_blocking(rejected_submission(prompt, settings, error));
+            }
             return;
         }
     }
-    run_turn_using(
+    run_leased_turn_using(
+        lease,
         TurnInput {
             summary,
             prompt,
@@ -237,7 +316,37 @@ pub(crate) fn restored_context(
     }))
 }
 
+#[cfg(test)]
 fn run_turn_using(
+    input: TurnInput,
+    controls: std::sync::mpsc::Receiver<Control>,
+    store: Database,
+    cancel: Arc<AtomicBool>,
+    tx: async_channel::Sender<Update>,
+    resolve_binary: impl FnOnce(Kind) -> Option<std::path::PathBuf>,
+) {
+    let lease = TurnLease::claim(
+        &store,
+        input.summary.id,
+        Kind::parse(&input.summary.provider),
+    );
+    run_leased_turn_using(lease, input, controls, store, cancel, tx, resolve_binary);
+}
+
+/// The cancel check between preparation steps that can block: a stopped turn
+/// must not go on to start its provider.
+fn stop_requested(cancel: &AtomicBool) -> Result<(), String> {
+    if cancel.load(Ordering::Relaxed) {
+        Err("Stopped".into())
+    } else {
+        Ok(())
+    }
+}
+
+/// Every store access goes through `lease.lock`: once a forced stop superseded this
+/// worker it writes nothing more, and it never sends its final update.
+fn run_leased_turn_using(
+    lease: TurnLease,
     input: TurnInput,
     controls: std::sync::mpsc::Receiver<Control>,
     store: Database,
@@ -253,18 +362,25 @@ fn run_turn_using(
     // Single writer (design 4.9 R2): a session that lives in the cloud never runs the local
     // provider. Refused before anything is configured or written, so the user sees this
     // message and not a late row-write failure.
-    if let Err(error) = locked(&store).and_then(|store| store.require_local_run(summary.id)) {
-        let _ = tx.send_blocking(rejected_submission(prompt, settings, error));
-        return;
-    }
-    if let Err(error) = recovery::save_pending(&store, summary.id) {
-        let status =
-            format!("The last reply isn't saved yet. Wait for the save and try again. {error}");
-        let _ = tx.send_blocking(rejected_submission(prompt, settings, status));
+    let preflight = lease
+        .lock(&store)
+        .and_then(|db| db.require_local_run(summary.id));
+    // Recovery takes its own store lock and may replay a previous turn's journal.
+    let preflight = preflight.and_then(|()| {
+        recovery::save_pending(&store, summary.id).map_err(|error| {
+            format!("The last reply isn't saved yet. Wait for the save and try again. {error}")
+        })
+    });
+    if let Err(error) = preflight {
+        if lease.current() {
+            lease.record(Phase::TurnEnded(Outcome::Failed));
+            let _ = tx.send_blocking(rejected_submission(prompt, settings, error));
+        }
         return;
     }
     if settings.account.root.is_none() && settings.account.id != monocode_core::accounts::DEFAULT {
-        settings.account.root = locked(&store)
+        settings.account.root = lease
+            .lock(&store)
             .ok()
             .and_then(|s| s.data_dir().map(std::path::Path::to_path_buf));
     }
@@ -272,11 +388,12 @@ fn run_turn_using(
     let user_request = prompt.clone();
     let mut transcript = Transcript::default();
     let mut history_loaded = false;
-    let shared = locked(&store)
+    let shared = lease
+        .lock(&store)
         .map(|s| s.uses_monocode_schema())
         .unwrap_or(false);
     let save_clock = std::time::Instant::now();
-    let mut pending = PendingSave::new(shared, save_clock);
+    let mut pending = PendingSave::new(shared, save_clock).fenced_by(lease.clone());
     pending.own_context(&summary.provider, &source_account);
     let mut initial_delivery = None;
     let mut accepted_messages = Vec::new();
@@ -293,20 +410,24 @@ fn run_turn_using(
     // SessionReview's recorded turn: its project and id, once the baseline is taken.
     let mut checkpoint: Option<(String, String)> = None;
     let mut created_worktree = None;
+    lease.record(Phase::RestoreContextStart);
     let mut context = restored_context(&store, &summary, Some(&settings))
         .ok()
         .flatten()
         .unwrap_or_default();
+    lease.record(Phase::RestoreContextEnd);
     let mut usage_limit = None;
     let result = (|| {
-        if let Some(reason) = locked(&store)?.edit_recovery_reason(summary.id)? {
+        lease.record(Phase::StoreLoadStart);
+        if let Some(reason) = lease.lock(&store)?.edit_recovery_reason(summary.id)? {
             return Err(reason);
         }
         if settings.worktree_removed {
             return Err("Select a branch or worktree to continue this conversation.".into());
         }
         if settings.account.id != monocode_core::accounts::DEFAULT
-            && !locked(&store)?
+            && !lease
+                .lock(&store)?
                 .provider_accounts()?
                 .exists(Kind::from_id(&summary.provider), &settings.account.id)
         {
@@ -314,7 +435,8 @@ fn run_turn_using(
                 "This provider account was removed. Choose another account to continue.".into(),
             );
         }
-        transcript = locked(&store)?.load(summary.id)?;
+        transcript = lease.lock(&store)?.load(summary.id)?;
+        lease.record(Phase::StoreLoadEnd);
         history_loaded = true;
         turn_start = transcript.rows.len();
         settings.operator_enabled |= settings.operator;
@@ -348,7 +470,9 @@ fn run_turn_using(
         transcript.begin("assistant");
         // Keep the already painted prompt in the failure replay even if saving
         // the turn's configuration fails before its first transcript write.
-        locked(&store)?.configure_agent(summary.id, &summary.provider, &persisted)?;
+        lease
+            .lock(&store)?
+            .configure_agent(summary.id, &summary.provider, &persisted)?;
         pending.accept(
             &store,
             summary.id,
@@ -376,7 +500,11 @@ fn run_turn_using(
             .map_or(0, |at| at + 1);
         pending.save_turn_receipt(&store, summary.id, turn, info.clone())?;
         turn_receipt = Some((turn, info));
+        lease.record(Phase::PromptSaved);
         initial_delivery = settings.mono_message_id.clone();
+        // The prompt is saved, as on any stop. A Stop that came while this worker
+        // waited for its restored context or the transcript ends the turn here.
+        stop_requested(&cancel)?;
         let creating_worktree = settings.new_worktree && settings.worktree_cwd.is_none();
         publish(
             &tx,
@@ -431,7 +559,7 @@ fn run_turn_using(
             settings.worktree_cwd = Some(cwd.clone());
             settings.new_worktree = false;
             {
-                let store = locked(&store)?;
+                let store = lease.lock(&store)?;
                 let mut persisted = store.agent_settings(summary.id)?.unwrap_or_default();
                 persisted.worktree_cwd = Some(cwd.clone());
                 persisted.new_worktree = false;
@@ -524,7 +652,10 @@ fn run_turn_using(
                     unaccepted: None,
                 },
             )?;
-            let root = locked(&store)?.data_dir().map(std::path::Path::to_path_buf);
+            let root = lease
+                .lock(&store)?
+                .data_dir()
+                .map(std::path::Path::to_path_buf);
             let prepared = handoff::prepare(
                 summary.id,
                 &source,
@@ -546,7 +677,7 @@ fn run_turn_using(
             prepared_handoff = Some(prepared.clone());
             provider_id = None;
             {
-                let store = locked(&store)?;
+                let store = lease.lock(&store)?;
                 store.reset_provider_id(summary.id)?;
                 let mut persisted = store.agent_settings(summary.id)?.unwrap_or_default();
                 persisted.pending_provider_switch = None;
@@ -591,7 +722,10 @@ fn run_turn_using(
         }
         let kind = Kind::parse(&summary.provider)
             .ok_or_else(|| format!("Unknown provider: {}", summary.provider))?;
-        let binary = resolve_binary(kind).ok_or_else(|| {
+        lease.record(Phase::ProviderResolveStart);
+        let resolved = resolve_binary(kind);
+        lease.record(Phase::ProviderResolveEnd);
+        let binary = resolved.ok_or_else(|| {
             format!(
                 "{} Set MONOCODE_{}_BINARY to choose a different path.",
                 kind.unavailable_hint(),
@@ -609,7 +743,7 @@ fn run_turn_using(
             // would push the slash out of the message start and kill it.
             Kind::Claude => {
                 let names = {
-                    let guard = locked(&store)?;
+                    let guard = lease.lock(&store)?;
                     persisted_command_names(&guard, kind)
                 };
                 let names: std::collections::BTreeSet<&str> =
@@ -643,7 +777,7 @@ fn run_turn_using(
             if rotated {
                 // The replaced session keeps its files; remember it for a later reset.
                 let old = provider_id.take().unwrap_or_default();
-                let db = locked(&store)?;
+                let db = lease.lock(&store)?;
                 if let Some(problem) = monocode_core::mono::provider_files::rotate(
                     &db,
                     summary.id,
@@ -653,7 +787,9 @@ fn run_turn_using(
                     eprintln!("Could not record the rotated provider session: {problem}");
                 }
             }
-            let receipt = locked(&store)?.setting(&format!("mono-context:{}", summary.id))?;
+            let receipt = lease
+                .lock(&store)?
+                .setting(&format!("mono-context:{}", summary.id))?;
             let rules = monocode_core::mono::files::content_hash(
                 &monocode_core::mono::instructions(&mono.mono, &mono.executable),
             );
@@ -733,23 +869,53 @@ fn run_turn_using(
             prompt
         };
         let cwd = settings.worktree_cwd.as_deref().unwrap_or(&summary.cwd);
+        let mut skipped_checkpoint = None;
         if settings.mono.is_none()
             && cwd != "~"
-            && let Some(store) = monocode_core::checkpoint::store()
+            && let Some((store, budget)) = turn_checkpoint()
         {
+            // The capture runs Git under the app-wide checkpoint lock: seconds on a
+            // large repository, longer while another session holds the lock.
+            stop_requested(&cancel)?;
             let id = monocode_core::checkpoint::new_turn_id();
             let session = summary.id.to_string();
             // Capture errors are persisted and shown in the review.
-            let _ = store.exclusive(|store| {
-                // An interrupted turn continues with this session's edit evidence.
-                store.capture(&session, cwd, &edited_paths(&transcript.rows[..turn_start]))?;
-                store.begin_turn(&session, cwd, &id)
-            });
-            checkpoint = Some((cwd.to_owned(), id));
+            let stop = cancel.clone();
+            let baseline_lease = lease.clone();
+            let result = lease
+                .trace_scope(|| {
+                    store.begin_turn_with_budget(
+                        &session,
+                        cwd,
+                        &id,
+                        budget,
+                        move || stop.load(Ordering::Relaxed) || !baseline_lease.current(),
+                        || edited_paths(&transcript.rows[..turn_start]),
+                    )
+                })
+                .inspect_err(|_| {
+                    lease.record(if cancel.load(Ordering::Relaxed) || !lease.current() {
+                        Phase::CheckpointCancelled
+                    } else {
+                        Phase::CheckpointFailed
+                    });
+                });
+            // A skipped baseline owns no final capture. In particular, a gate
+            // that never opened at startup cannot block delivery of the reply.
+            match result? {
+                monocode_core::checkpoint::CheckpointStart::Skipped(guard) => {
+                    skipped_checkpoint = Some(guard)
+                }
+                monocode_core::checkpoint::CheckpointStart::FinishAfterTurn => {
+                    checkpoint = Some((cwd.to_owned(), id))
+                }
+            }
+            stop_requested(&cancel)?;
         }
+        lease.record(Phase::PromptPrepareStart);
         let mut prompt = provider::prepare_prompt(kind, &prompt, cwd, &settings.attachments)?;
         if !raw_native_command && prompt.contains("@note:") {
-            let notes = locked(&store)?.notes()?;
+            let notes = lease.lock(&store)?.notes()?;
             for note in notes {
                 let token = format!("@note:{}", note.id);
                 if prompt
@@ -804,7 +970,7 @@ fn run_turn_using(
         if !raw_native_command
             && settings.mono.is_none()
             && let Some(task) = {
-                let guard = locked(&store)?;
+                let guard = lease.lock(&store)?;
                 // A failed lookup only skips the preamble; it must not fail the turn.
                 guard
                     .today_session_task(summary.id)
@@ -836,7 +1002,7 @@ fn run_turn_using(
                 .environment
                 .extend(visual_bridge.environment(&executable));
             visual_introduction = visual_discovery::Discovery::prepare(
-                &*locked(&store)?,
+                &*lease.lock(&store)?,
                 summary.id,
                 kind,
                 &settings.account.id,
@@ -872,13 +1038,18 @@ fn run_turn_using(
         // keeps the save to that block instead of a suffix of the window. A
         // row past the extents (or a blob session) keeps the suffix path.
         let block_extents = {
-            let store = locked(&store)?;
+            let store = lease.lock(&store)?;
             store.block_extents(summary.id).unwrap_or_default()
         };
+        // Last check before the provider is spawned (the spawn checks once more).
+        stop_requested(&cancel)?;
+        #[cfg(test)]
+        PROVIDER_RUNS.set(PROVIDER_RUNS.get() + 1);
         // The running-work list attributes the provider and its tools to this session.
-        let result = monocode_core::process::owned_by(summary.id, || {
+        lease.record(Phase::ProviderRunStart);
+        let run = || {
             let mut phase_status = "Streaming…";
-            provider::run_with_controls(request, cancel.clone(), Some(controls), |mut events| {
+            let emit = |mut events: Vec<Event>| {
                 // Freeze streaming after Stop, while still committing any delivery
                 // evidence the retiring provider can supply.
                 let stopping = cancel.load(Ordering::Relaxed);
@@ -886,7 +1057,8 @@ fn run_turn_using(
                     events.retain(|event| {
                         matches!(
                             event,
-                            Event::FollowUp(_)
+                            Event::SessionId(_)
+                                | Event::FollowUp(_)
                                 | Event::FollowUpFailed { .. }
                                 | Event::FollowUpUnknown { .. }
                                 | Event::StopTimedOut { .. }
@@ -943,7 +1115,7 @@ fn run_turn_using(
                     match event {
                         Event::Commands(discovered) => {
                             if kind == Kind::Claude {
-                                let store = locked(&store)?;
+                                let store = lease.lock(&store)?;
                                 if let Err(problem) =
                                     persist_command_catalog(&store, kind, &discovered)
                                 {
@@ -964,7 +1136,7 @@ fn run_turn_using(
                             if prepared_handoff.is_some() && !handoff_accepted {
                                 handoff_accepted = true;
                                 handoff = Some(None);
-                                let store = locked(&store)?;
+                                let store = lease.lock(&store)?;
                                 let mut persisted =
                                     store.agent_settings(summary.id)?.unwrap_or_default();
                                 persisted.handoff = None;
@@ -1073,11 +1245,13 @@ fn run_turn_using(
                             } else {
                                 pending.changed(ix);
                             }
-                            contributions::record(&store, summary.id, &summary.cwd, &tool);
+                            if lease.current() {
+                                contributions::record(&store, summary.id, &summary.cwd, &tool);
+                            }
                         }
                         Event::SessionId(id) => {
                             if provider_id.as_ref() != Some(&id) {
-                                let store = locked(&store)?;
+                                let store = lease.lock(&store)?;
                                 let mut settings =
                                     store.agent_settings(summary.id)?.unwrap_or_default();
                                 if let Some(pending) = settings.pending_provider_switch.as_mut()
@@ -1087,10 +1261,8 @@ fn run_turn_using(
                                     pending.provider_id = Some(id.clone());
                                     store.save_agent_settings(summary.id, &settings)?;
                                 } else if settings.account.id == source_account
-                                    && store.sessions()?.iter().any(|session| {
-                                        session.id == summary.id
-                                            && session.provider == summary.provider
-                                    })
+                                    && store.local_provider_binding(summary.id)?.0
+                                        == summary.provider
                                 {
                                     store.provider_id(summary.id, &id)?;
                                 }
@@ -1103,7 +1275,7 @@ fn run_turn_using(
                             model: changed_model,
                             model_settings,
                         } => {
-                            let store = locked(&store)?;
+                            let store = lease.lock(&store)?;
                             let mut settings =
                                 store.agent_settings(summary.id)?.unwrap_or_default();
                             if let Some(pending) = settings.pending_provider_switch.as_mut()
@@ -1306,12 +1478,20 @@ fn run_turn_using(
                 }
                 completion_save_failed |= provider_done && publication_result.is_err();
                 publication_result
-            })
-        });
+            };
+            provider::run_with_checkpoint(
+                request,
+                cancel.clone(),
+                Some(controls),
+                skipped_checkpoint,
+                emit,
+            )
+        };
+        let result = lease.trace_scope(|| monocode_core::process::owned_by(summary.id, run));
         if result.is_ok()
             && let Some((fingerprint, rules)) = &mono_fingerprint
         {
-            locked(&store)?.save_setting(
+            lease.lock(&store)?.save_setting(
                 &format!("mono-context:{}", summary.id),
                 &serde_json::json!({"provider":provider_id,"hash":fingerprint,"rules":rules})
                     .to_string(),
@@ -1321,12 +1501,16 @@ fn run_turn_using(
             && !cancel.load(Ordering::Relaxed)
             && let Some(discovery) = &visual_introduction
         {
-            discovery.remember(&*locked(&store)?, provider_id.as_deref())?;
+            discovery.remember(&*lease.lock(&store)?, provider_id.as_deref())?;
         }
         result
     })();
+    // The provider is done; only bounded settling is left (see `Conversation::stop`).
+    lease.mark_finishing();
+    lease.record(Phase::FinalizeStart);
     let cancelled =
         cancel.load(Ordering::Relaxed) || result.as_ref().is_err_and(|error| error == "Stopped");
+    let completed = result.is_ok();
     let handoff = prepared_handoff.map(|mut ready| {
         if handoff_accepted {
             None
@@ -1343,7 +1527,7 @@ fn run_turn_using(
         }
     });
     let handoff_save = if let Some(ready) = &handoff {
-        locked(&store).and_then(|store| {
+        lease.lock(&store).and_then(|store| {
             let mut persisted = store.agent_settings(summary.id)?.unwrap_or_default();
             persisted.pending_provider_switch = None;
             persisted.handoff = ready.clone();
@@ -1386,14 +1570,24 @@ fn run_turn_using(
         }
     }
     if let Some((cwd, id)) = &checkpoint
-        && let Some(store) = monocode_core::checkpoint::store()
+        && let Some((store, _)) = turn_checkpoint()
     {
         // The provider has exited, so this snapshot is the turn's settled result.
         let session = summary.id.to_string();
-        let _ = store.exclusive(|store| {
-            store.capture(&session, cwd, &edited_paths(&transcript.rows[turn_start..]))?;
-            store.finish_turn(&session, cwd, id)
-        });
+        let finish_lease = lease.clone();
+        lease.record(Phase::CheckpointFinishStart);
+        let _ = store.exclusive_cancellable(
+            move || !finish_lease.current(),
+            |store| {
+                // A superseded turn's evidence would land after the next turn began.
+                if !lease.current() {
+                    return Ok(());
+                }
+                store.capture(&session, cwd, &edited_paths(&transcript.rows[turn_start..]))?;
+                store.finish_turn(&session, cwd, id)
+            },
+        );
+        lease.record(Phase::CheckpointFinishEnd);
     }
     let mut reply_pending = false;
     let (start, rows, mut status) = if !history_loaded {
@@ -1458,8 +1652,19 @@ fn run_turn_using(
             _ => {}
         }
     }
+    // A forced stop already settled the view; the next turn may be streaming.
+    if !lease.current() {
+        return;
+    }
     // Final status must still arrive after cancellation. Dropping a window closes
     // the receiver, so the worker never keeps a closed viewport alive.
+    let outcome = if cancelled {
+        Outcome::Interrupted
+    } else if (completed && status == "Ready") || reply_pending {
+        Outcome::Completed
+    } else {
+        Outcome::Failed
+    };
     let _ = tx.send_blocking(Update {
         // A stop can make the UI skip intermediate updates. Keep the created
         // checkout in the final receipt so the next Send cannot create it twice.
@@ -1493,6 +1698,7 @@ fn run_turn_using(
         reply_pending,
         unaccepted: None,
     });
+    lease.record(Phase::TurnEnded(outcome));
 }
 
 /// checkpointEdits.ts's sessionEditPaths: files named by successful edit tools.

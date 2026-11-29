@@ -151,11 +151,21 @@ impl Protocol {
         if !self.probe && !self.command_probe && !self.request.settings.text_only {
             self.claude_goal = goal::TranscriptCursor::before_prompt(&self.request);
         }
-        write_json(
-            stdin,
-            json!({"type":"user","session_id":"","parent_tool_use_id":null,
-                "message":{"role":"user","content":self.request.claude_content(&prompt)?}}),
-        )?;
+        let frame = json!({"type":"user","session_id":"","parent_tool_use_id":null,
+            "message":{"role":"user","content":self.request.claude_content(&prompt)?}});
+        let trace = TurnTrace::current();
+        if let Some(trace) = &trace {
+            trace.record(Phase::PromptWriteStart);
+        }
+        let written = write_json(stdin, frame);
+        if let Some(trace) = trace {
+            trace.record(if written.is_ok() {
+                Phase::PromptWritten
+            } else {
+                Phase::PromptWriteFailed
+            });
+        }
+        written?;
         self.claude_prompt_sent = true;
         self.follow_up_ready = true;
         Ok(())

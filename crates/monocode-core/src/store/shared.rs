@@ -446,6 +446,37 @@ impl Store {
             .any(|s| s.id == id)
             .then_some(id)
     }
+    /// Recovery and resume must also see chats deliberately hidden from the sidebar.
+    pub fn local_session_identity(
+        &self,
+        id: i64,
+    ) -> Result<Option<super::LocalSessionIdentity>, String> {
+        let (query, key) = if let Some(shared) = &self.shared {
+            let Some(key) = shared.ids.borrow().get(&id).cloned() else {
+                return Ok(None);
+            };
+            (
+                "SELECT harness,provider_session_id,cwd FROM sessions WHERE id=?1",
+                key,
+            )
+        } else {
+            (
+                "SELECT provider,provider_id,cwd FROM native_sessions WHERE id=?1",
+                id.to_string(),
+            )
+        };
+        sql(self
+            .conn
+            .query_row(query, [&key], |row| {
+                Ok(super::LocalSessionIdentity {
+                    id: key.clone(),
+                    provider: row.get(0)?,
+                    provider_id: row.get(1)?,
+                    cwd: row.get(2)?,
+                })
+            })
+            .optional())
+    }
     /// UI handles are stable hashes; the database always retains its original IDs.
     pub fn persisted_session_id(&self, id: i64) -> Result<String, String> {
         if id < 0 {
@@ -2576,6 +2607,16 @@ impl Store {
             .filter_map(|(key, value)| Some((key.strip_prefix(prefix)?.to_string(), value.clone())))
             .collect())
     }
+    pub(super) fn shared_composer_draft_sessions(&self, prefix: &str) -> HashSet<i64> {
+        self.shared
+            .as_ref()
+            .unwrap()
+            .extras
+            .borrow()
+            .keys()
+            .filter_map(|key| key.strip_prefix(prefix)?.parse().ok())
+            .collect()
+    }
     pub(super) fn shared_drafts(&self) -> Result<HashSet<i64>, String> {
         let mut query = sql(self.conn.prepare(&format!(
             "SELECT id FROM sessions WHERE {}!=0",
@@ -2755,6 +2796,7 @@ impl Store {
             .execute("DELETE FROM sessions WHERE id=?1", [original]))?;
         self.shared_delete_setting(&format!("context:{id}"))?;
         self.shared_delete_setting(&format!("agent:{id}"))?;
+        self.shared_delete_setting(&super::composer_draft::key(id))?;
         sql(tx.commit())?;
         self.shared
             .as_ref()

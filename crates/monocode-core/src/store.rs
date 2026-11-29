@@ -23,7 +23,9 @@ pub use remote::{
     RemoteUpload, CONVERTED, MISSING_HOST, SANDBOX_STOPPED_DELETE,
 };
 pub(crate) use shared::handle as desktop_session_handle;
+mod composer_draft;
 mod session_activity;
+pub use composer_draft::ComposerDraft;
 pub use session_activity::SessionActivity;
 mod session_metadata;
 pub use session_metadata::{MobileSessionMetadata, SessionSidebarMetadata};
@@ -107,6 +109,14 @@ pub struct Session {
     /// App chat, or the provider's own CLI in a terminal. Fixed at creation.
     #[serde(default)]
     pub surface: crate::surface::Surface,
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LocalSessionIdentity {
+    pub id: String,
+    pub provider: String,
+    pub provider_id: Option<String>,
+    pub cwd: String,
 }
 
 /// A session's pending or delivered reminder.
@@ -1161,30 +1171,16 @@ impl Store {
                 })
             })
             .map_err(|e| e.to_string())?;
-        let mut rows = rows
+        let rows = rows
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
+        let mut transcript = Transcript { rows };
         // Pre-timestamp histories recorded completion and duration per run.
         // Recover their start time where known, leaving undated history undated.
         if let Ok(Some(settings)) = self.agent_settings(session) {
-            for (turn, info) in settings.turns {
-                if turn > rows.len() {
-                    continue;
-                }
-                let mut prompt = turn;
-                while prompt > 0 && rows[prompt - 1].is_prompt() {
-                    prompt -= 1;
-                }
-                if let Some(row) = rows.get_mut(prompt) {
-                    if row.sent_at.is_none() {
-                        row.sent_at = info
-                            .completed_at
-                            .and_then(|at| at.checked_sub(info.duration_ms));
-                    }
-                }
-            }
+            transcript.restore_prompt_times(&settings.turns);
         }
-        Ok(Transcript { rows })
+        Ok(transcript)
     }
     pub fn write_rows(&mut self, session: i64, start: usize, rows: &[Row]) -> Result<(), String> {
         self.write_rows_with_message(session, start, rows, None)
@@ -1656,7 +1652,7 @@ impl Store {
         tx.execute("DELETE FROM native_reminders WHERE session_id=?1", [id])
             .map_err(|e| e.to_string())?;
         tx.execute(
-            "DELETE FROM native_settings WHERE key IN (?1,?2,?3,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21) OR key LIKE ?4",
+            "DELETE FROM native_settings WHERE key IN (?1,?2,?3,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22) OR key LIKE ?4",
             params![
                 format!("agent:{id}"),
                 format!("context:{id}"),
@@ -1678,13 +1674,20 @@ impl Store {
                 format!("cloud-continue:{id}"),
                 format!("cloud-move-point:{id}"),
                 format!("cloud-continue-broken:{id}"),
-                format!("gate-before-row:{id}")
+                format!("gate-before-row:{id}"),
+                composer_draft::key(id)
             ],
         )
         .map_err(|e| e.to_string())?;
         tx.execute("DELETE FROM native_sessions WHERE id=?1", [id])
             .map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())
+    }
+    /// The current local provider and its resume ID, including sessions hidden from the sidebar.
+    pub fn local_provider_binding(&self, id: i64) -> Result<(String, Option<String>), String> {
+        self.local_session_identity(id)?
+            .map(|session| (session.provider, session.provider_id))
+            .ok_or_else(|| "Session no longer exists".into())
     }
     pub fn provider_id(&self, id: i64, provider_id: &str) -> Result<(), String> {
         if self.shared.is_some() {

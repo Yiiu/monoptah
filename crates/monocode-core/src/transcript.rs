@@ -56,6 +56,26 @@ impl Row {
     pub fn is_prompt(&self) -> bool {
         matches!(self.role.as_str(), "user" | "mono-system")
     }
+
+    /// Close an outstanding tool on Stop, preserving partial output and any
+    /// provider fields a newer build may have written into its JSON.
+    pub fn cancel_running_tool(&mut self) -> bool {
+        if self.role != "tool" {
+            return false;
+        }
+        let Ok(mut call) = serde_json::from_str::<serde_json::Value>(&self.text) else {
+            return false;
+        };
+        if call["state"] != "running" {
+            return false;
+        }
+        call["state"] = "cancelled".into();
+        if call["output"] == "" {
+            call["output"] = "Cancelled".into();
+        }
+        self.text = call.to_string();
+        true
+    }
 }
 
 /// Whole messages, newest first. A paged transcript may start in the middle
@@ -148,6 +168,29 @@ pub struct Transcript {
 }
 
 impl Transcript {
+    /// Older local rows may only have a timestamp in their turn's receipt.
+    pub fn restore_prompt_times(
+        &mut self,
+        turns: &std::collections::HashMap<usize, crate::agent::TurnInfo>,
+    ) {
+        for (&turn, info) in turns {
+            if turn > self.rows.len() {
+                continue;
+            }
+            let mut prompt = turn;
+            while prompt > 0 && self.rows[prompt - 1].is_prompt() {
+                prompt -= 1;
+            }
+            if let Some(row) = self.rows.get_mut(prompt) {
+                if row.sent_at.is_none() {
+                    row.sent_at = info
+                        .completed_at
+                        .and_then(|at| at.checked_sub(info.duration_ms));
+                }
+            }
+        }
+    }
+
     pub fn begin(&mut self, role: &str) -> usize {
         let ix = self.rows.len();
         self.rows.push(Row {

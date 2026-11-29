@@ -21,6 +21,8 @@ pub(super) struct PendingSave {
     interval: Duration,
     context_owner: Option<(String, String)>,
     recovery_revision: Option<ReplyRecoveryRevision>,
+    /// The turn these saves belong to: none of them lands once it is superseded.
+    lease: Option<TurnLease>,
 }
 
 impl PendingSave {
@@ -37,6 +39,23 @@ impl PendingSave {
             },
             context_owner: None,
             recovery_revision: None,
+            lease: None,
+        }
+    }
+
+    /// Refuse every save once `lease` is superseded (a forced stop or a newer turn).
+    pub(super) fn fenced_by(mut self, lease: TurnLease) -> Self {
+        self.lease = Some(lease);
+        self
+    }
+
+    fn lock<'a>(
+        &self,
+        store: &'a Database,
+    ) -> Result<std::sync::MutexGuard<'a, monocode_core::store::Store>, String> {
+        match &self.lease {
+            Some(lease) => lease.lock(store),
+            None => locked(store),
         }
     }
 
@@ -133,7 +152,7 @@ impl PendingSave {
             return Ok(());
         }
         let wait = Instant::now();
-        let mut store = locked(store)?;
+        let mut store = self.lock(store)?;
         let acquired = Instant::now();
         let _ = store.take_save_sample();
         let ranges = self.pending_ranges(transcript);
@@ -226,7 +245,10 @@ impl PendingSave {
         let Some(revision) = self.recovery_revision else {
             return (Err(error), false);
         };
-        match recovery::retain(store, session, revision, &transcript.rows, &ranges) {
+        let retained = self.lock(store).and_then(|db| {
+            recovery::retain_locked(store, db, session, revision, &transcript.rows, &ranges)
+        });
+        match retained {
             Ok(Some(true)) => (Err(format!("{error} · {}", recovery::REPLY_RETAINED)), true),
             Ok(Some(false)) => (
                 Err(format!("{error} · {}", recovery::REPLY_IN_MEMORY)),
@@ -253,7 +275,7 @@ impl PendingSave {
     ) -> Result<(), String> {
         let from = self.pending_from().map_or(from, |old| old.min(from));
         let wait = Instant::now();
-        let mut store = locked(store)?;
+        let mut store = self.lock(store)?;
         let acquired = Instant::now();
         let previous = store.reply_recovery_revision(session);
         let result =
@@ -284,7 +306,7 @@ impl PendingSave {
         turn: usize,
         info: monocode_core::agent::TurnInfo,
     ) -> Result<(), String> {
-        let store = locked(store)?;
+        let store = self.lock(store)?;
         let previous = store.reply_recovery_revision(session);
         // The picker may have changed during the run. Update only its turn
         // receipts, which can also update the stored prompt block.
@@ -658,6 +680,30 @@ mod tests {
         transcript.begin("assistant");
         store.write_rows(session.id, 0, &transcript.rows).unwrap();
         (Arc::new(Mutex::new(store)), session.id, transcript)
+    }
+
+    #[test]
+    fn superseded_final_save_cannot_register_a_reply_for_the_next_turn() {
+        let (store, id, mut transcript) = conversation();
+        let now = Instant::now();
+        let lease = TurnLease::claim(&store, id, None);
+        let mut pending = PendingSave::new(true, now).fenced_by(lease);
+        pending
+            .accept(&store, id, 0, &transcript, None, now)
+            .unwrap();
+        assert!(pending.recovery_revision.is_some());
+        pending.changed(transcript.append("Late reply"));
+
+        supersede_turn(&store, id);
+        let (save, retained) = pending.flush_final(&store, id, &transcript, &Default::default());
+        assert!(save.is_err());
+        assert!(!retained);
+        assert!(recovery::watch_pending(&store, id).is_none());
+        assert!(
+            locked(&store).unwrap().load(id).unwrap().rows[1]
+                .text
+                .is_empty()
+        );
     }
 
     #[test]

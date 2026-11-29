@@ -63,6 +63,9 @@ pub fn prepare_prompt(
 ) -> Result<String, String> {
     let text = native_prompt(kind, text);
     if matches!(kind, Kind::Omp | Kind::Devin) && text.trim_start().starts_with('/') {
+        if attachments.iter().any(|path| path.is_dir()) {
+            return Err("Use the folder path as an argument to the slash command.".into());
+        }
         crate::composer::validate_attachments(attachments)?;
         return Ok(text);
     }
@@ -165,7 +168,7 @@ pub fn compact(
     }
     request.prompt = "/compact".into();
     request.settings.attachments.clear();
-    run_operation(request, cancel, None, false, true, false, emit).map(|_| ())
+    run_operation(request, cancel, None, Operation::Compact, emit).map(|_| ())
 }
 
 /// Pi-family command discovery is an isolated no-session RPC, matching
@@ -181,7 +184,7 @@ pub fn discover_commands(
     request.prompt.clear();
     request.settings.attachments.clear();
     let mut commands = Vec::new();
-    run_operation(request, cancel, None, false, false, true, |events| {
+    run_operation(request, cancel, None, Operation::Commands, |events| {
         for event in events {
             if let Event::Commands(discovered) = event {
                 commands = discovered;
@@ -275,6 +278,18 @@ mod tests {
             .unwrap(),
             "/custom @missing-file"
         );
+    }
+
+    #[test]
+    fn raw_provider_commands_reject_folder_references_before_sending() {
+        let folder = tempfile::tempdir().unwrap();
+        let attachments = [folder.path().to_path_buf()];
+        for (kind, command) in [(Kind::Omp, "/omp:plan"), (Kind::Devin, "/custom")] {
+            assert_eq!(
+                prepare_prompt(kind, command, "/missing-project", &attachments).unwrap_err(),
+                "Use the folder path as an argument to the slash command."
+            );
+        }
     }
     #[test]
     fn pi_command_probe_never_starts_or_resumes_a_user_prompt() {

@@ -14,6 +14,16 @@ fn unreadable_location_keeps_the_same_journal_for_retry_but_a_missing_session_se
     fs::create_dir_all(&dir.0).unwrap();
     let db = Store::open_monocode(&dir.0.join("sessions.db")).unwrap();
     let session = db.create("claude", dir.0.to_str().unwrap()).unwrap().id;
+    // A hidden worker still owns its original local transcript.
+    let writer = rusqlite::Connection::open(dir.0.join("sessions.db")).unwrap();
+    writer
+        .execute(
+            "UPDATE sessions SET sidebar_hidden=1 WHERE id=?1",
+            [db.persisted_session_id(session).unwrap()],
+        )
+        .unwrap();
+    assert!(!db.sessions().unwrap().iter().any(|s| s.id == session));
+    assert!(owner(&db, session).unwrap().is_some());
     let loc = format!("cloud-location:{session}");
     let mut after = Transcript::default();
     after.begin("assistant");

@@ -16,27 +16,16 @@ use std::{
     time::Duration,
 };
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct Owner {
-    id: String,
-    provider: String,
-    provider_id: Option<String>,
-    cwd: String,
-}
+use monocode_core::store::LocalSessionIdentity as Owner;
 
 fn owner(db: &Store, id: i64) -> Result<Option<Owner>, String> {
-    let Some(summary) = db.sessions()?.into_iter().find(|summary| summary.id == id) else {
+    let Some(owner) = db.local_session_identity(id)? else {
         return Ok(None);
     };
     if db.cloud_location(id)?.is_cloud() {
         return Ok(None);
     }
-    Ok(Some(Owner {
-        id: db.persisted_session_id(id)?,
-        provider: summary.provider,
-        provider_id: summary.provider_id,
-        cwd: summary.cwd,
-    }))
+    Ok(Some(owner))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -122,6 +111,7 @@ fn apply(rows: &mut Vec<Row>, ranges: &[(usize, Vec<Row>)]) -> bool {
 
 /// Keep the exact pending row ranges. Confirm that the saved user turns and
 /// unaffected rows still belong to this run before taking a recovery baseline.
+#[cfg(test)]
 pub(crate) fn retain(
     store: &Database,
     session: i64,
@@ -129,8 +119,25 @@ pub(crate) fn retain(
     finished_rows: &[Row],
     ranges: &[(usize, &[Row])],
 ) -> Result<Option<bool>, String> {
+    retain_locked(
+        store,
+        locked(store)?,
+        session,
+        expected,
+        finished_rows,
+        ranges,
+    )
+}
+
+pub(super) fn retain_locked(
+    store: &Database,
+    db: std::sync::MutexGuard<'_, Store>,
+    session: i64,
+    expected: monocode_core::store::ReplyRecoveryRevision,
+    finished_rows: &[Row],
+    ranges: &[(usize, &[Row])],
+) -> Result<Option<bool>, String> {
     let (reply, journal) = {
-        let db = locked(store)?;
         let Some(owner) = owner(&db, session)? else {
             return Ok(None);
         };
@@ -181,23 +188,31 @@ pub(crate) fn retain(
         )
     };
     let entry = Pending::new(reply, journal, false);
+    // Publish under the same lease-checked store guard as the baseline read.
+    // A replacement turn can now find this reply before accepting its prompt.
+    // Serialize first-time journal creation with replay without keeping the
+    // store locked across the filesystem sync.
+    let writer = entry.writer.lock().unwrap_or_else(|e| e.into_inner());
+    let first = entry.enqueue(store, session);
+    drop(db);
     entry.write_journal();
     let journaled = entry.journaled.load(Ordering::Acquire);
-    if entry.enqueue(store, session) {
+    drop(writer);
+    if first {
         retry_later(store.clone(), session);
     }
     Ok(Some(journaled))
 }
 
 impl Pending {
-    fn new(reply: Reply, journal: Option<PathBuf>, journaled: bool) -> Self {
-        Self {
+    fn new(reply: Reply, journal: Option<PathBuf>, journaled: bool) -> Arc<Self> {
+        Arc::new(Self {
             reply,
             journal,
             journaled: AtomicBool::new(journaled),
             writer: Mutex::new(()),
             settled: async_channel::bounded(1),
-        }
+        })
     }
     fn notice(&self) -> PendingNotice {
         PendingNotice {
@@ -209,14 +224,14 @@ impl Pending {
             settled: self.settled.1.clone(),
         }
     }
-    fn enqueue(self, store: &Database, session: i64) -> bool {
+    fn enqueue(self: &Arc<Self>, store: &Database, session: i64) -> bool {
         let mut registry = pending();
         let queue = registry.entry(key(store, session)).or_default();
         if self.journal.is_some() && queue.iter().any(|entry| entry.journal == self.journal) {
             return false;
         }
         let first = queue.is_empty();
-        queue.push_back(Arc::new(self));
+        queue.push_back(self.clone());
         first
     }
     fn write_journal(&self) {
@@ -376,7 +391,12 @@ pub(crate) fn load_history(
     Ok((transcript, notice))
 }
 
-fn overlay(store: &Database, session: i64, rows: &mut Vec<Row>) -> Option<PendingNotice> {
+/// Call while holding the same store guard used to read the durable rows.
+pub(crate) fn overlay(
+    store: &Database,
+    session: i64,
+    rows: &mut Vec<Row>,
+) -> Option<PendingNotice> {
     let entry = first(store, session)?;
     if revision(rows).is_ok_and(|before| before == entry.reply.before) {
         let mut restored = rows.clone();
