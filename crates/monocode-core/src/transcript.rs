@@ -168,6 +168,29 @@ pub struct Transcript {
 }
 
 impl Transcript {
+    /// Older local rows may only have a timestamp in their turn's receipt.
+    pub fn restore_prompt_times(
+        &mut self,
+        turns: &std::collections::HashMap<usize, crate::agent::TurnInfo>,
+    ) {
+        for (&turn, info) in turns {
+            if turn > self.rows.len() {
+                continue;
+            }
+            let mut prompt = turn;
+            while prompt > 0 && self.rows[prompt - 1].is_prompt() {
+                prompt -= 1;
+            }
+            if let Some(row) = self.rows.get_mut(prompt) {
+                if row.sent_at.is_none() {
+                    row.sent_at = info
+                        .completed_at
+                        .and_then(|at| at.checked_sub(info.duration_ms));
+                }
+            }
+        }
+    }
+
     pub fn begin(&mut self, role: &str) -> usize {
         let ix = self.rows.len();
         self.rows.push(Row {

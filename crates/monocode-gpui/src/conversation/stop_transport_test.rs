@@ -45,6 +45,13 @@ for line in sys.stdin:
         marker = re.search(r"check-[a-e]\b", json.dumps(msg["message"]["content"])).group()
         with (here / "wire-receipts").open("a", encoding="utf-8") as receipts:
             receipts.write(f"{marker} {mode} {session} {os.getpid()}\n")
+        if marker == "check-a" and (here / "hold-neighbour").exists():
+            (here / "neighbour-reading").write_text(str(os.getpid()))
+            deadline = time.monotonic() + 30
+            while not (here / "release-neighbour").exists():
+                if time.monotonic() >= deadline:
+                    sys.exit(2)
+                time.sleep(0.02)
         if marker == "check-d":
             assert "--no-session-persistence" not in sys.argv
             (here / "original-session").write_text(session)
@@ -66,8 +73,7 @@ for line in sys.stdin:
         answer = "received " + marker
         emit({"type":"assistant","session_id":session,"message":{"role":"assistant","content":[{"type":"text","text":answer}]}})
         emit({"type":"result","subtype":"success","session_id":session,"result":answer})
-        if marker != "check-a" or "--no-session-persistence" in sys.argv:
-            break
+        break
 "#,
         )
         .unwrap();
@@ -79,8 +85,33 @@ for line in sys.stdin:
         }
         #[cfg(windows)]
         {
-            let wrapper = self.0.join("claude-test.cmd");
-            fs::write(&wrapper, "@python -u \"%~dp0reply.py\" %*\r\n").unwrap();
+            // Full Claude chat passes a multiline system prompt. Windows rejects
+            // that argument for a .cmd launcher; use a real argv boundary.
+            let wrapper = self.0.join("claude-test.exe");
+            let source = self.0.join("launcher.rs");
+            fs::write(
+                &source,
+                r#"
+fn main() {
+    let script = std::env::current_exe().unwrap().with_file_name("reply.py");
+    let status = std::process::Command::new("python").arg("-u").arg(script)
+        .args(std::env::args_os().skip(1)).status().unwrap();
+    std::process::exit(status.code().unwrap_or(1));
+}
+"#,
+            )
+            .unwrap();
+            let built = Command::new("rustc")
+                .arg(&source)
+                .arg("-o")
+                .arg(&wrapper)
+                .output()
+                .unwrap();
+            assert!(
+                built.status.success(),
+                "{}",
+                String::from_utf8_lossy(&built.stderr)
+            );
             wrapper
         }
     }
@@ -255,11 +286,12 @@ fn phases<'a>(text: &'a str, turn: &str) -> Vec<&'a str> {
 
 // Withhold worker updates to exercise the race between saving the provider's
 // identity and the view consuming it. The worker, store, and CLI are real.
-fn unpublished_worker(
+fn background_worker(
     window: &WindowHandle<Conversation>,
     cx: &mut TestAppContext,
     checkpoints: monocode_core::checkpoint::Store,
     prompt: &'static str,
+    live: Option<async_channel::Sender<crate::runtime::Update>>,
 ) -> std::thread::JoinHandle<Option<String>> {
     window
         .read_with(cx, |v, _| {
@@ -282,7 +314,7 @@ fn unpublished_worker(
                         controls,
                         store,
                         cancel,
-                        updates,
+                        live.unwrap_or(updates),
                     );
                 });
                 std::iter::from_fn(|| unpublished.try_recv().ok())
@@ -311,15 +343,6 @@ fn stop_unpublished_worker(window: &WindowHandle<Conversation>, cx: &mut TestApp
 fn forced_stop_resumes_the_live_claude_session_and_delivers_the_next_prompt_once(
     cx: &mut TestAppContext,
 ) {
-    // Keep the neighbour's CLI alive between turns so an overbroad Stop is observable.
-    struct ResetIdleLimit;
-    impl Drop for ResetIdleLimit {
-        fn drop(&mut self) {
-            monocode_core::provider::configure_idle_agents(0);
-        }
-    }
-    let _reset = ResetIdleLimit;
-    monocode_core::provider::configure_idle_agents(2);
     let project = Project::new();
     let transport = project.install_transport();
     let _restore = crate::shell::surface_tests::NoClis::new();
@@ -331,7 +354,10 @@ fn forced_stop_resumes_the_live_claude_session_and_delivers_the_next_prompt_once
     let stuck = chat(cx, &store, &project);
     let neighbour = chat(cx, &store, &project);
     neighbour
-        .update(cx, |v, _, _| v.settings.text_only = false)
+        .update(cx, |v, _, _| {
+            v.settings.text_only = false;
+            v.hold_turn_worker = true;
+        })
         .unwrap();
     let session = stuck
         .update(cx, |v, _, _| {
@@ -342,11 +368,12 @@ fn forced_stop_resumes_the_live_claude_session_and_delivers_the_next_prompt_once
         })
         .unwrap();
     send(&stuck, "check-d", cx);
-    let worker = unpublished_worker(
+    let worker = background_worker(
         &stuck,
         cx,
         monocode_core::checkpoint::Store::new(project.0.join("checkpoints")),
         "check-d",
+        None,
     );
     let deadline = Instant::now() + Duration::from_secs(25);
     let original = loop {
@@ -360,8 +387,15 @@ fn forced_stop_resumes_the_live_claude_session_and_delivers_the_next_prompt_once
         {
             break id;
         }
+        if worker.is_finished() {
+            let receipts = fs::read_to_string(project.0.join("wire-receipts"));
+            panic!(
+                "Claude exited before recording its session: {:?}; {receipts:?}",
+                worker.join().unwrap()
+            );
+        }
         assert!(
-            Instant::now() < deadline && !worker.is_finished(),
+            Instant::now() < deadline,
             "Claude session ID was never saved"
         );
         std::thread::sleep(Duration::from_millis(20));
@@ -371,10 +405,40 @@ fn forced_stop_resumes_the_live_claude_session_and_delivers_the_next_prompt_once
             .read_with(cx, |v, _| v.summary.provider_id.is_none())
             .unwrap()
     );
+    fs::write(project.0.join("hold-neighbour"), []).unwrap();
     send(&neighbour, "check-a", cx);
-    expect_reply(&neighbour, "check-a", cx);
+    let publish = neighbour
+        .read_with(cx, |v, _| v.held_workers.last().unwrap().clone())
+        .unwrap();
+    let (from_worker, to_view) = async_channel::unbounded();
+    let peer = background_worker(
+        &neighbour,
+        cx,
+        monocode_core::checkpoint::Store::new(project.0.join("peer-checkpoints")),
+        "check-a",
+        Some(from_worker),
+    );
+    let deadline = Instant::now() + Duration::from_secs(25);
+    while !project.0.join("neighbour-reading").exists() {
+        assert!(
+            Instant::now() < deadline && !peer.is_finished(),
+            "neighbour failed to start"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
     stop_unpublished_worker(&stuck, cx);
     worker.join().unwrap();
+    fs::write(project.0.join("release-neighbour"), []).unwrap();
+    peer.join().unwrap();
+    // The deterministic GPUI test scheduler must be woken on its own thread.
+    while let Ok(update) = to_view.try_recv() {
+        publish.try_send(update).unwrap();
+        cx.run_until_parked();
+    }
+    expect_reply(&neighbour, "check-a", cx);
+    neighbour
+        .update(cx, |v, _, _| v.hold_turn_worker = false)
+        .unwrap();
     send(&stuck, "check-e", cx);
     expect_reply(&stuck, "check-e", cx);
     send(&neighbour, "check-c", cx);
@@ -393,8 +457,8 @@ fn forced_stop_resumes_the_live_claude_session_and_delivers_the_next_prompt_once
     assert_eq!(entries[3][0], "check-c");
     assert_eq!(entries[3][2], entries[1][2]);
     assert_eq!(
-        entries[3][3], entries[1][3],
-        "Stop replaced the neighbour's process"
+        entries[1][3],
+        fs::read_to_string(project.0.join("neighbour-reading")).unwrap()
     );
 }
 
@@ -427,7 +491,13 @@ fn exercise_stop_and_retry(cx: &mut TestAppContext, log: &Path) -> (String, Stri
 
     // Run the blocked worker on a real OS thread. Withhold its updates so Stop
     // must also take the UI deadline path, even when the Git cleanup succeeds.
-    let worker = unpublished_worker(&stuck, cx, checkpoints.clone(), "stopped before delivery");
+    let worker = background_worker(
+        &stuck,
+        cx,
+        checkpoints.clone(),
+        "stopped before delivery",
+        None,
+    );
     let attempts = affected_project.0.join(".git/attempts");
     let deadline = Instant::now() + Duration::from_secs(30);
     while !attempts.exists() {

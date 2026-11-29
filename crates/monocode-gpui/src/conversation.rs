@@ -3593,7 +3593,6 @@ impl Conversation {
         // the view takes them from the store before anything else may send.
         self.recovering_stop = true;
         self.history_unloaded = true;
-        self.reload_history(cx);
         self.settle_turn(
             SettledTurn {
                 stopping: true,
@@ -3602,6 +3601,7 @@ impl Conversation {
             },
             cx,
         );
+        self.reload_history(cx);
         if let Some(lease) = retired {
             lease.record(monocode_core::turn_log::Phase::TurnEnded(
                 monocode_core::agent_status::Outcome::Interrupted,

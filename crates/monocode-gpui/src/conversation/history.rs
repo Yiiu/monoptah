@@ -233,6 +233,7 @@ impl Conversation {
         let shown = shown.to_vec();
         let cursor = view.older_history_cursor();
         let sending = self.follow_ups.sending.clone();
+        let stopped_turns = self.settings.turns.clone();
         let anchor = self.history_preparation_anchor(cx);
         let delay = retry.then(|| {
             cx.background_executor()
@@ -255,6 +256,11 @@ impl Conversation {
                     if let Some(changed) = merged.into_iter().chain(cancelled).min() {
                         store.write_rows(id, changed, &history.rows[changed..])?;
                     }
+                }
+                // The view's stopped receipt is saved only after the confirmed
+                // provider binding is recovered. Apply its timestamps to this read too.
+                if !store.uses_monocode_schema() {
+                    history.restore_prompt_times(&stopped_turns);
                 }
                 let delivery = sending
                     .map(|message| {
