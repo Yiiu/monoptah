@@ -22,6 +22,7 @@ impl Default for SessionSidebarMetadata {
             worktrees: Default::default(),
             details: Default::default(),
             drafts: Default::default(),
+            composer_drafts: Default::default(),
             sidebar_hidden: Default::default(),
             operator_subscriptions: Ok(Default::default()),
             started_by: Default::default(),
