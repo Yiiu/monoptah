@@ -230,7 +230,7 @@ impl Shell {
                                         call.session,
                                         previous,
                                         cx,
-                                        move |this, saved, _, cx| {
+                                        move |this, saved, _, _| {
                                             this.retry_prepared_launch(
                                                 call,
                                                 saved.err().unwrap_or(error),

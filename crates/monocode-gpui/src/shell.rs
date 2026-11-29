@@ -2002,6 +2002,9 @@ impl Shell {
                 } else {
                     this.composer_draft_sessions.remove(&id)
                 };
+                if changed && !draft.0 && this.operator_subscriptions.contains_key(&id) {
+                    this.check_operator_completions(cx);
+                }
                 // Navigation already invalidates chrome. Editing the visible
                 // composer should keep the sidebar and tab surfaces cached.
                 if changed && this.workspace.active != Some(id) {

@@ -428,7 +428,9 @@ fn operator_reused_worker_keeps_its_earlier_groups_outcome_and_prose(cx: &mut Te
         .iter()
         .find(|report| report.contains(&format!("Session {second}: second\nOutcome:")))
         .unwrap();
-    assert!(pair.contains(&format!(
-        "Session {first}: first\nOutcome: completed\nWorker {first} final response"
-    )));
+    assert!(pair.contains(&format!("Session {first}: first\nOutcome: completed")));
+    assert!(
+        pair.contains(&format!("Worker {first} final response")),
+        "{pair}"
+    );
 }

@@ -438,7 +438,9 @@ impl Shell {
                     continue;
                 };
                 origin.update(cx, |v, cx| v.load(cx));
-                if !origin.read(cx).ready_for_coordinator_report(cx) {
+                if self.composer_draft_sessions.contains(&caller)
+                    || !origin.read(cx).ready_for_coordinator_report(cx)
+                {
                     continue;
                 }
                 let children: Vec<_> = self.operator_subscriptions[&caller]
@@ -550,7 +552,9 @@ impl Shell {
         let Some(origin) = self.sessions.get(&caller).cloned() else {
             return;
         };
-        if !origin.read(cx).ready_for_coordinator_report(cx) {
+        if self.composer_draft_sessions.contains(&caller)
+            || !origin.read(cx).ready_for_coordinator_report(cx)
+        {
             return;
         }
         let mut subscriptions = self.operator_subscriptions[&caller].clone();

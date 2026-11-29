@@ -314,14 +314,9 @@ fn operator_completion_preserves_drafts_and_loads_an_unopened_origin(cx: &mut Te
             .unwrap();
         finish_completion_worker(window, child, cx);
         assert!(completion_prompts(window, caller, cx).is_empty());
-        window
-            .update(cx, |shell, _, cx| {
-                shell.sessions[&caller].update(cx, |v, cx| {
-                    assert_eq!(v.input.read(cx).content, "My unsent text");
-                    v.input
-                        .update(cx, |input, cx| input.set_text(String::new(), cx));
-                });
-                if reopen {
+        if reopen {
+            window
+                .update(cx, |shell, _, cx| {
                     shell.sessions.remove(&caller);
                     shell.session_summaries.get_mut(&caller).unwrap().provider = "fixture".into();
                     let settings = Settings {
@@ -333,7 +328,19 @@ fn operator_completion_preserves_drafts_and_loads_an_unopened_origin(cx: &mut Te
                         .configure_agent(caller, "codex", &settings)
                         .unwrap();
                     shell.check_operator_completions(cx);
-                }
+                })
+                .unwrap();
+            cx.run_until_parked();
+            assert!(completion_prompts(window, caller, cx).is_empty());
+        }
+        // A reopened parent restores its saved draft before the report can claim the composer.
+        window
+            .update(cx, |shell, _, cx| {
+                shell.sessions[&caller].update(cx, |v, cx| {
+                    assert_eq!(v.input.read(cx).content, "My unsent text");
+                    v.input
+                        .update(cx, |input, cx| input.set_text(String::new(), cx));
+                });
             })
             .unwrap();
         cx.run_until_parked();
