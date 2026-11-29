@@ -175,8 +175,18 @@ pub fn retire(mut child: std::process::Child) {
 /// moved. `after` runs once the process is gone (to join pipe readers).
 #[cfg(unix)]
 pub(crate) fn retire_pid(pid: u32, after: impl FnOnce()) {
+    retire_pid_with_status(pid);
+    after();
+}
+
+/// Return the status from the existing reap. A diagnostic observer must never
+/// reap the PID on a separate thread before retirement has signalled its group.
+#[cfg(unix)]
+pub(crate) fn retire_pid_with_status(pid: u32) -> Option<std::process::ExitStatus> {
+    use std::os::unix::process::ExitStatusExt;
     let pid = pid as libc::pid_t;
-    let exited = |within: std::time::Duration| {
+    let mut exit_status = None;
+    let mut exited = |within: std::time::Duration| {
         let deadline = std::time::Instant::now() + within;
         loop {
             let mut status = 0;
@@ -185,7 +195,11 @@ pub(crate) fn retire_pid(pid: u32, after: impl FnOnce()) {
                     std::thread::sleep(std::time::Duration::from_millis(20))
                 }
                 0 => return false,
-                // Reaped now, or already reaped / not our child.
+                reaped if reaped == pid => {
+                    exit_status = Some(std::process::ExitStatus::from_raw(status));
+                    return true;
+                }
+                // Already reaped or not our child.
                 _ => return true,
             }
         }
@@ -195,12 +209,14 @@ pub(crate) fn retire_pid(pid: u32, after: impl FnOnce()) {
         if !exited(TERM_GRACE) {
             unsafe { libc::kill(-pid, libc::SIGKILL) };
             let mut status = 0;
-            unsafe { libc::waitpid(pid, &mut status, 0) };
+            if unsafe { libc::waitpid(pid, &mut status, 0) } == pid {
+                exit_status = Some(std::process::ExitStatus::from_raw(status));
+            }
         }
     }
     // The leader has finished its own writes. Clear any helpers it left behind.
     unsafe { libc::kill(-pid, libc::SIGKILL) };
-    after();
+    exit_status
 }
 
 use std::cell::Cell;

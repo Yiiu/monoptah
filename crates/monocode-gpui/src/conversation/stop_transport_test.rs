@@ -3,7 +3,7 @@ use gpui::{TestAppContext, WindowHandle};
 use monocode_core::{provider::Kind, store::Store};
 use std::{
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Command,
     sync::Mutex,
     time::{Duration, Instant},
@@ -31,7 +31,7 @@ impl Project {
         fs::write(
             &script,
             r#"#!/usr/bin/env python3
-import json, re, sys, uuid
+import json, pathlib, re, sys, time, uuid
 session = str(uuid.uuid4())
 def emit(frame):
     print(json.dumps(frame), flush=True)
@@ -41,6 +41,15 @@ for line in sys.stdin:
         emit({"type":"control_response","response":{"subtype":"success","request_id":msg["request_id"],"response":{}}})
     if msg["type"] == "user":
         marker = re.search(r"check-[abc]\b", json.dumps(msg["message"]["content"])).group()
+        if marker == "check-b":
+            here = pathlib.Path(__file__).parent
+            emit({"type":"system","subtype":"init","session_id":session})
+            (here / "prompt-read").touch()
+            deadline = time.monotonic() + 30
+            while not (here / "release-reply").exists():
+                if time.monotonic() >= deadline:
+                    sys.exit(2)
+                time.sleep(0.02)
         answer = "received " + marker
         emit({"type":"assistant","session_id":session,"message":{"role":"assistant","content":[{"type":"text","text":answer}]}})
         emit({"type":"result","subtype":"success","session_id":session,"result":answer})
@@ -163,6 +172,74 @@ fn expect_reply(window: &WindowHandle<Conversation>, marker: &str, cx: &mut Test
 
 #[gpui::test]
 fn forced_stop_then_send_reaches_claude_and_the_other_chat_still_replies(cx: &mut TestAppContext) {
+    let logs = Project::new();
+    let log = logs.0.join("native.log");
+    let (blocked, resumed) =
+        crate::native_log::with_test_log(&logs.0, || exercise_stop_and_retry(cx, &log));
+    let text = fs::read_to_string(log).unwrap();
+    for turn in [&blocked, &resumed] {
+        let events = phases(&text, turn);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| **event == "turn_ended")
+                .count(),
+            1,
+            "{events:?}"
+        );
+    }
+    assert!(
+        text.lines()
+            .any(|line| field(line, "turn") == Some(&blocked)
+                && field(line, "phase") == Some("forced_stop")
+                && field(line, "since_stop_ms").is_some())
+    );
+    for private in [
+        "stopped before delivery",
+        "check-a",
+        "check-b",
+        "check-c",
+        "received check",
+    ] {
+        assert!(!text.contains(private), "turn log disclosed message text");
+    }
+}
+
+fn field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    line.split_whitespace()
+        .filter_map(|field| field.split_once('='))
+        .find_map(|(name, value)| (name == key).then_some(value))
+}
+
+fn wait_for_phase(log: &Path, session: i64, phase: &str) -> (String, String) {
+    let session = session.to_string();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let text = fs::read_to_string(log).unwrap_or_default();
+        if let Some(turn) = text.lines().find_map(|line| {
+            (field(line, "session") == Some(session.as_str())
+                && field(line, "phase") == Some(phase))
+            .then(|| field(line, "turn"))
+            .flatten()
+        }) {
+            return (turn.to_owned(), text);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "session {session} did not log {phase}: {text}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn phases<'a>(text: &'a str, turn: &str) -> Vec<&'a str> {
+    text.lines()
+        .filter(|line| field(line, "turn") == Some(turn))
+        .filter_map(|line| field(line, "phase"))
+        .collect()
+}
+
+fn exercise_stop_and_retry(cx: &mut TestAppContext, log: &Path) -> (String, String) {
     let project = Project::new();
     let transport = project.install_transport();
     let _restore = crate::shell::surface_tests::NoClis::new();
@@ -181,6 +258,7 @@ fn forced_stop_then_send_reaches_claude_and_the_other_chat_still_replies(cx: &mu
     let checkpoints = monocode_core::checkpoint::Store::new(project.0.join("checkpoints"));
     let stuck = chat(cx, &store, &affected_project);
     let neighbour = chat(cx, &store, &project);
+    let session = stuck.read_with(cx, |v, _| v.summary.id).unwrap();
     stuck
         .update(cx, |v, _, _| v.hold_turn_worker = true)
         .unwrap();
@@ -240,6 +318,10 @@ fn forced_stop_then_send_reaches_claude_and_the_other_chat_still_replies(cx: &mu
         assert!(Instant::now() < deadline, "first turn did not reach Git");
         std::thread::sleep(Duration::from_millis(20));
     }
+    let (blocked_turn, text) = wait_for_phase(log, session, "checkpoint_acquired");
+    let blocked = phases(&text, &blocked_turn);
+    assert!(blocked.contains(&"checkpoint_start"));
+    assert!(!blocked.contains(&"prompt_written"));
 
     stuck
         .update(cx, |v, _, cx| {
@@ -263,9 +345,32 @@ fn forced_stop_then_send_reaches_claude_and_the_other_chat_still_replies(cx: &mu
         .unwrap();
     // Leave the broken filter installed. A second capture must time out and
     // the normal worker must still send the replacement prompt to the CLI.
-    crate::runtime::with_test_checkpoint(checkpoints.clone(), Duration::from_secs(4), || {
-        send(&stuck, "check-b", cx);
+    let (retry_turn, waiting) = std::thread::scope(|threads| {
+        let observer = threads.spawn(|| {
+            let deadline = Instant::now() + Duration::from_secs(25);
+            while !project.0.join("prompt-read").is_file() {
+                assert!(
+                    Instant::now() < deadline,
+                    "CLI never read the replacement prompt"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            wait_for_phase(log, session, "first_frame");
+            let observations = wait_for_phase(log, session, "prompt_written");
+            fs::write(project.0.join("release-reply"), []).unwrap();
+            observations
+        });
+        crate::runtime::with_test_checkpoint(checkpoints.clone(), Duration::from_secs(4), || {
+            send(&stuck, "check-b", cx);
+        });
+        observer.join().unwrap()
     });
+    assert_ne!(blocked_turn, retry_turn);
+    let waiting = phases(&waiting, &retry_turn);
+    assert!(waiting.contains(&"checkpoint_skipped"));
+    assert!(waiting.contains(&"process_ready"));
+    assert!(waiting.contains(&"prompt_written"));
+    assert!(!waiting.contains(&"first_response"));
     assert!(
         fs::read(attempts).unwrap().len() >= 2,
         "replacement did not retry the checkpoint"
@@ -289,4 +394,10 @@ fn forced_stop_then_send_reaches_claude_and_the_other_chat_still_replies(cx: &mu
         .unwrap();
     send(&neighbour, "check-c", cx);
     expect_reply(&neighbour, "check-c", cx);
+    let (responded, text) = wait_for_phase(log, session, "first_response");
+    assert_eq!(responded, retry_turn);
+    let stopped = phases(&text, &blocked_turn);
+    assert!(stopped.contains(&"stop_requested") && stopped.contains(&"forced_stop"));
+    assert!(!stopped.contains(&"prompt_written"));
+    (blocked_turn, retry_turn)
 }

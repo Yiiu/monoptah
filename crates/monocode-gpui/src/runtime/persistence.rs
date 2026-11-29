@@ -702,7 +702,7 @@ mod tests {
         let started_at = transcript.rows[0].sent_at.unwrap();
         save_turn_receipt(
             &store,
-            &TurnLease::claim(&store, id),
+            &TurnLease::claim(&store, id, None),
             id,
             1,
             monocode_core::agent::TurnInfo {

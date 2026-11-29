@@ -138,6 +138,19 @@ long-lived processes directly from a view; go through the core service that owns
   instead of starting a worker, and `retired_sessions` records forced retires) and
   `runtime::stop_tests`.
 
+### Local turn diagnostics
+
+Attach the diagnostic turn ID to the local lease before the worker can block, and keep it
+when Stop retires the worker. Emit the checkpoint and transport milestones where the
+operation takes place. Record the start before waiting and the completion after it returns.
+Only the successful write to the local Claude pipe establishes `prompt_written`.
+Protocol handshakes and assistant output have separate milestones.
+
+Turn events use the core typed metadata API. The native file writer handles filesystem I/O
+off the caller's thread. Keep message bodies, command arguments, raw errors, environment
+values and raw stderr out of these events. See the troubleshooting table in
+[`docs/native/README.md`](../../../docs/native/README.md#diagnosing-a-stalled-local-claude-turn-on-windows).
+
 ## Agent activity and turn receipts
 
 - Read `Shell::agent_status(id)` for user-facing activity, counts, filters and mobile

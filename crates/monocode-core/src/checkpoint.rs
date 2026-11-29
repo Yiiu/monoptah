@@ -178,6 +178,14 @@ impl Store {
         stopped: impl Fn() -> bool + Send + Sync + 'static,
         edits: impl FnOnce() -> Vec<String>,
     ) -> Result<CheckpointStart, String> {
+        use crate::turn_log::{Phase, TurnTrace};
+        let trace = TurnTrace::current();
+        let record = |phase| {
+            if let Some(trace) = &trace {
+                trace.record(phase);
+            }
+        };
+        record(Phase::CheckpointStart);
         validate_id(session, "session")?;
         validate_id(turn, "turn")?;
         let deadline = Instant::now() + budget;
@@ -187,6 +195,7 @@ impl Store {
             move || stop(),
             Some(deadline),
             |store| {
+                record(Phase::CheckpointAcquired);
                 if !store
                     .skipped_path(session)
                     .try_exists()
@@ -251,6 +260,7 @@ impl Store {
                 self.finish_skipped_turn(session, turn)?;
                 return Err(error);
             }
+            record(Phase::CheckpointSkipped);
             return Ok(CheckpointStart::Skipped);
         }
         if let Err(error) = result {
@@ -265,6 +275,10 @@ impl Store {
             {
                 return Err(error);
             }
+            // The capture error is durable and the turn can continue without a usable baseline.
+            record(Phase::CheckpointFailed);
+        } else {
+            record(Phase::CheckpointReady);
         }
         Ok(CheckpointStart::FinishAfterTurn)
     }

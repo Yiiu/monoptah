@@ -44,7 +44,7 @@ fn blocked_turn(store: &Database, summary: &Session, prompt: &str) -> Blocked {
     let (release, released) = mpsc::channel::<()>();
     let (tx, updates) = async_channel::bounded(8);
     let cancel = Arc::new(AtomicBool::new(false));
-    let lease = TurnLease::claim(store, summary.id);
+    let lease = TurnLease::claim(store, summary.id, Kind::parse(&summary.provider));
     let worker = {
         let store = store.clone();
         let cancel = cancel.clone();
@@ -80,6 +80,39 @@ impl Blocked {
         }
         updates
     }
+}
+
+#[test]
+fn a_blocked_provider_lookup_logs_its_phase_before_the_call_returns() {
+    let (store, summary) = conversation();
+    let (tx, events) = mpsc::channel();
+    let blocked = monocode_core::turn_log::with_test_sink(
+        move |record| {
+            let _ = tx.send(record);
+        },
+        || blocked_turn(&store, &summary, "private test prompt"),
+    );
+    // Read while the worker is still blocked. An after-the-fact duration would miss this.
+    let before: Vec<_> = events.try_iter().collect();
+    blocked.cancel.store(true, Ordering::Relaxed);
+    blocked.finish();
+    assert_eq!(
+        before.last().map(|r| &r.phase),
+        Some(&Phase::ProviderResolveStart)
+    );
+    assert!(before.iter().any(|r| r.phase == Phase::StoreLoadEnd));
+    assert!(before.iter().any(|r| r.phase == Phase::PromptSaved));
+    let turn = before[0].turn;
+    let all: Vec<_> = before.into_iter().chain(events.try_iter()).collect();
+    assert!(
+        all.iter()
+            .all(|r| r.turn == turn && r.session == summary.id)
+    );
+    assert!(!all.iter().any(|r| r.phase == Phase::ProviderRunStart));
+    assert_eq!(
+        all.last().unwrap().phase,
+        Phase::TurnEnded(Outcome::Interrupted)
+    );
 }
 
 #[test]

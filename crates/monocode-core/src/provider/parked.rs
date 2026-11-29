@@ -51,6 +51,9 @@ pub(super) struct Wire {
     pub stdin: Input,
     pub rx: mpsc::Receiver<Result<Vec<u8>, String>>,
     pub tail: Arc<Mutex<Vec<u8>>>,
+    /// The most recent turn using this process. A warm checkout rebinds it.
+    pub trace: Option<TurnTrace>,
+    pub end_reason: ProcessEnd,
     reader: Option<thread::JoinHandle<()>>,
     stderr_reader: Option<thread::JoinHandle<()>>,
     writer: Option<thread::JoinHandle<()>>,
@@ -87,13 +90,26 @@ fn spawn_process(command: &mut Command) -> std::io::Result<std::process::Child> 
 
 impl Wire {
     pub fn spawn(command: &mut Command, request: &Request) -> Result<Self, String> {
+        let trace = TurnTrace::current();
+        if let Some(trace) = &trace {
+            trace.record(Phase::ProviderStart);
+        }
         let mut child = spawn_process(command).map_err(|e| {
+            if let Some(trace) = &trace {
+                trace.record(Phase::ProcessSpawnFailed);
+            }
             format!(
                 "Cannot start {} at {}: {e}",
                 request.kind.label(),
                 request.binary.display()
             )
         })?;
+        if let Some(trace) = &trace {
+            trace.record(Phase::ProcessReady {
+                pid: child.id(),
+                reused: false,
+            });
+        }
         let registration = process::register(child.id());
         let account = crate::accounts::track(child.id(), request.kind, &request.settings.account);
         let stdout = child.stdout.take().unwrap();
@@ -166,6 +182,8 @@ impl Wire {
             },
             rx,
             tail,
+            trace,
+            end_reason: ProcessEnd::Retired,
             reader: Some(reader),
             stderr_reader: Some(stderr_reader),
             writer: Some(writer),
@@ -178,6 +196,38 @@ impl Wire {
         })
     }
 
+    pub(super) fn reuse_for_turn(&mut self, trace: Option<TurnTrace>) {
+        if let Some(trace) = &trace {
+            trace.record(Phase::ProcessReady {
+                pid: self.child.id(),
+                reused: true,
+            });
+        }
+        self.trace = trace;
+        self.end_reason = ProcessEnd::Retired;
+    }
+
+    /// Existing idle/settling probes can reap an exited CLI. Record that status
+    /// here while it is known, especially on Unix where waitpid consumes it.
+    fn poll_exit(&mut self) -> std::io::Result<bool> {
+        let Some(status) = self.child.try_wait()? else {
+            return Ok(false);
+        };
+        let reason = if self.end_reason == ProcessEnd::Stopped {
+            ProcessEnd::Stopped
+        } else {
+            ProcessEnd::Exited
+        };
+        record_end(
+            self.trace.take(),
+            self.child.id(),
+            reason,
+            status.code(),
+            &self.tail,
+        );
+        Ok(true)
+    }
+
     /// A bounded Codex Stop that could not prove the old turn ended retires the
     /// isolated child before the session can launch another writer.
     pub(super) fn terminate_and_wait(mut self) {
@@ -186,6 +236,31 @@ impl Wire {
         self.terminated = true;
     }
 }
+
+/// Take the trace at the first confirmed exit so a later Drop cannot report it
+/// again. Stderr is arbitrary provider output, so only its bounded size is safe.
+pub(super) fn record_end(
+    trace: Option<TurnTrace>,
+    pid: u32,
+    reason: ProcessEnd,
+    code: Option<i32>,
+    tail: &Mutex<Vec<u8>>,
+) {
+    if let Some(trace) = trace {
+        let reason = if trace.forced_stop_requested() {
+            ProcessEnd::ForcedStop
+        } else {
+            reason
+        };
+        trace.record(Phase::ProcessEnded {
+            pid,
+            code,
+            reason,
+            stderr_bytes: tail.try_lock().map_or(0, |tail| tail.len().min(2048)),
+        });
+    }
+}
+
 impl Drop for Wire {
     /// Close stdin and let the provider exit on its own before any signal, on
     /// a background thread: `process::retire_pid` explains why a hard kill can
@@ -204,16 +279,22 @@ impl Drop for Wire {
         ];
         let held = (self._registration.take(), self._account.take());
         let terminated = self.terminated;
+        let trace = self.trace.take();
+        // The explicitly terminated child was already waited on.
+        let status = terminated
+            .then(|| self.child.try_wait().ok().flatten())
+            .flatten();
+        let reason = self.end_reason;
+        let tail = self.tail.clone();
         thread::spawn(move || {
-            let join = || {
-                for t in threads.into_iter().flatten() {
-                    let _ = t.join();
-                }
-            };
-            if terminated {
-                join();
+            let status = if terminated {
+                status
             } else {
-                process::retire_pid(pid, join);
+                process::retire_pid_with_status(pid)
+            };
+            record_end(trace, pid, reason, status.and_then(|s| s.code()), &tail);
+            for t in threads.into_iter().flatten() {
+                let _ = t.join();
             }
             drop(held);
         });
@@ -223,8 +304,26 @@ impl Drop for Wire {
     /// provider's pipes open after it is gone (see [`retire_pipe_threads`]).
     #[cfg(windows)]
     fn drop(&mut self) {
+        let trace = self.trace.take();
+        let exited = trace.is_some() && self.child.try_wait().ok().flatten().is_some();
         if !self.terminated {
             process::terminate(&mut self.child);
+        }
+        if let Some(trace) = trace {
+            if let Ok(Some(status)) = self.child.try_wait() {
+                let reason = if exited && self.end_reason != ProcessEnd::Stopped {
+                    ProcessEnd::Exited
+                } else {
+                    self.end_reason
+                };
+                record_end(
+                    Some(trace),
+                    self.child.id(),
+                    reason,
+                    status.code(),
+                    &self.tail,
+                );
+            }
         }
         self.stdin.sender.take();
         // Disconnect before joining so a bounded stdout sender cannot deadlock.
@@ -381,9 +480,13 @@ pub(super) fn enforce_idle_limit() {
     if retire.is_empty() {
         return;
     }
-    let retired = remove_idle_entries(idle_pool(), |entry| retire.contains(&entry.wire.child.id()));
+    let mut retired =
+        remove_idle_entries(idle_pool(), |entry| retire.contains(&entry.wire.child.id()));
     let retired_opencode = opencode::remove_idle(&retire);
     drop(evict);
+    for entry in &mut retired {
+        entry.wire.end_reason = ProcessEnd::Idle;
+    }
     drop((retired, retired_opencode));
 }
 /// The key under the Settings → Agents launch as saved now. Live paths key a process by
@@ -435,9 +538,11 @@ pub(super) fn take(key: &str) -> Option<Parked> {
         thread::spawn(move || drop(parked));
         return None;
     }
-    if parked.at.elapsed() >= Duration::from_secs(180)
-        || parked.wire.child.try_wait().ok().flatten().is_some()
-    {
+    if parked.at.elapsed() >= Duration::from_secs(180) {
+        parked.wire.end_reason = ProcessEnd::Idle;
+        return None;
+    }
+    if parked.wire.poll_exit().unwrap_or(false) {
         return None;
     }
     process::mark_idle(parked.wire.child.id(), false);
@@ -450,7 +555,7 @@ pub(super) fn put(wire: Wire, protocol: Protocol) {
 }
 
 /// Return ownership of any wire that cannot be parked for the caller to retire.
-fn insert_parked(wire: Wire, mut protocol: Protocol) -> Option<Wire> {
+fn insert_parked(mut wire: Wire, mut protocol: Protocol) -> Option<Wire> {
     // A prompt still queued in the CLI would answer into the next turn.
     if LIMIT.load(Ordering::Relaxed) == 0
         || protocol.request.provider_id.is_none()
@@ -475,6 +580,8 @@ fn insert_parked(wire: Wire, mut protocol: Protocol) -> Option<Wire> {
     if !process::may_park(wire.epoch) {
         return Some(wire);
     }
+    // Now parked successfully, even if it was settling after an interrupted turn.
+    wire.end_reason = ProcessEnd::Retired;
     pool.push(Parked {
         wire,
         protocol,
@@ -493,9 +600,12 @@ fn maintain_idle_pool() {
             thread::sleep(Duration::from_secs(1));
             let limit = LIMIT.load(Ordering::Relaxed);
             let retired = remove_idle_entries(idle_pool(), |entry| {
-                limit == 0
-                    || entry.at.elapsed() >= Duration::from_secs(180)
-                    || entry.wire.child.try_wait().ok().flatten().is_some()
+                if limit == 0 || entry.at.elapsed() >= Duration::from_secs(180) {
+                    entry.wire.end_reason = ProcessEnd::Idle;
+                    true
+                } else {
+                    entry.wire.poll_exit().unwrap_or(false)
+                }
             });
             drop(retired);
             enforce_idle_limit();
@@ -604,7 +714,7 @@ pub(super) fn settle_cancelled(mut wire: Wire, mut protocol: Protocol) {
                     }
                     Ok(Err(_)) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
                     Err(mpsc::RecvTimeoutError::Timeout) => {
-                        if !matches!(wire.child.try_wait(), Ok(None)) {
+                        if !matches!(wire.poll_exit(), Ok(false)) {
                             return;
                         }
                         if protocol.request.kind.is_pi() {

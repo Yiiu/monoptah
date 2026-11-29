@@ -8,7 +8,11 @@
 //! next claim retire the old one. The check is made under the store lock, so a
 //! worker that was waiting for the lock when it was superseded still sees it.
 use super::{Database, locked};
-use monocode_core::store::Store;
+use monocode_core::{
+    provider::Kind,
+    store::Store,
+    turn_log::{Phase, TurnTrace},
+};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -42,18 +46,36 @@ fn bump(key: Key) -> u64 {
 pub(crate) struct TurnLease {
     key: Key,
     value: u64,
+    trace: Option<TurnTrace>,
     /// Shared by every clone: the view keeps one to see how far the worker got.
     finishing: Arc<AtomicBool>,
 }
 
 impl TurnLease {
     /// The newest turn of `session`: every earlier worker is superseded.
-    pub(crate) fn claim(store: &Database, session: i64) -> Self {
+    pub(crate) fn claim(store: &Database, session: i64, provider: Option<Kind>) -> Self {
         let key = key(store, session);
         Self {
             key,
             value: bump(key),
+            trace: provider
+                .filter(|_| monocode_core::turn_log::enabled())
+                .map(|kind| TurnTrace::start(session, kind)),
             finishing: Arc::default(),
+        }
+    }
+
+    pub(crate) fn record(&self, phase: Phase) {
+        if let Some(trace) = &self.trace {
+            trace.record(phase);
+        }
+    }
+
+    /// Only the foreground provider and its checkpoint should inherit this turn's trace.
+    pub(crate) fn trace_scope<T>(&self, run: impl FnOnce() -> T) -> T {
+        match &self.trace {
+            Some(trace) => trace.scope(run),
+            None => run(),
         }
     }
 
@@ -107,9 +129,9 @@ mod tests {
     fn a_superseded_lease_refuses_the_store_and_a_newer_claim_supersedes_too() {
         let store = new_store();
         let other = new_store();
-        let first = TurnLease::claim(&store, 7);
-        let neighbour = TurnLease::claim(&store, 8);
-        let elsewhere = TurnLease::claim(&other, 7);
+        let first = TurnLease::claim(&store, 7, None);
+        let neighbour = TurnLease::claim(&store, 8, None);
+        let elsewhere = TurnLease::claim(&other, 7, None);
         assert!(first.current());
         assert!(first.lock(&store).is_ok());
         supersede_turn(&store, 7);
@@ -118,9 +140,9 @@ mod tests {
         // Only that session of that store.
         assert!(neighbour.current());
         assert!(elsewhere.current());
-        let second = TurnLease::claim(&store, 7);
+        let second = TurnLease::claim(&store, 7, None);
         assert!(second.current());
-        let third = TurnLease::claim(&store, 7);
+        let third = TurnLease::claim(&store, 7, None);
         assert!(!second.current());
         assert!(third.current());
         // The view's clone sees the worker's mark; another turn's lease does not.

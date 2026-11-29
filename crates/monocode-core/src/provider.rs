@@ -2,6 +2,7 @@
 //! Blocking work belongs to a worker; never call `run` from a render/input handler.
 use crate::agent::{AccessMode, Approval, Control, Decision, Settings, TurnMetrics};
 use crate::tool::{ToolCall, ToolState};
+use crate::turn_log::{Phase, ProcessEnd, TurnTrace};
 use crate::{process, transcript::snapshot_remainder};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -36,6 +37,8 @@ mod limits;
 mod opencode;
 mod parked;
 mod pi;
+#[cfg(all(test, any(unix, windows)))]
+mod turn_log_tests;
 pub fn configure_idle_agents(limit: usize) {
     parked::configure(limit);
     opencode::configure(limit);
@@ -1710,6 +1713,10 @@ fn run_operation(
     if request.kind == Kind::OpenCode {
         return opencode::run(request, cancel, controls, probe, compact, emit);
     }
+    let trace = TurnTrace::current();
+    if let Some(trace) = &trace {
+        trace.record(Phase::ProcessLookup);
+    }
     let claude_new_session = (request.kind == Kind::Claude
         && request.provider_id.is_none()
         && !request.settings.text_only)
@@ -1891,7 +1898,8 @@ fn run_operation(
     let cached = eligible
         .then(|| parked::take(&parked::key_for(&request, &launch)))
         .flatten();
-    let (mut wire, mut protocol, warm) = if let Some(cached) = cached {
+    let (mut wire, mut protocol, warm) = if let Some(mut cached) = cached {
+        cached.wire.reuse_for_turn(trace.clone());
         let mut protocol = Protocol::new(request);
         protocol.acp = cached.protocol.acp;
         protocol.pi = cached.protocol.pi;
@@ -1958,6 +1966,10 @@ fn run_operation(
         let started = Instant::now();
         let mut ready_emitted = false;
         let mut interrupted = false;
+        let mut first_frame = trace.as_ref();
+        let mut first_response = trace.as_ref();
+        #[cfg(windows)]
+        let mut last_exit_check = Instant::now();
         loop {
             let mut activity_changed = false;
             if cancel.load(Ordering::Relaxed) && !interrupted {
@@ -2034,6 +2046,18 @@ fn run_operation(
                         }
                         Err(e) => return Err(format!("Invalid provider JSON: {e}")),
                     };
+                    // Only real stdout reaches this point. Warm Claude startup
+                    // feeds a synthetic initialize acknowledgment to the parser.
+                    if let Some(trace) = first_frame.take() {
+                        trace.record(Phase::FirstFrame);
+                    }
+                    let main_reply = first_response.is_some()
+                        && protocol.claude_prompt_sent
+                        && value["parent_tool_use_id"].is_null()
+                        && value["isReplay"] != true
+                        && value["message"]["model"] != "<synthetic>"
+                        && (matches!(value["type"].as_str(), Some("assistant" | "stream_event"))
+                            || claude_turn_result(&value));
                     if std::env::var_os("MONOCODE_NATIVE_TRACE").is_some() {
                         let method = value["method"].as_str().unwrap_or("");
                         let item = &value["params"]["item"];
@@ -2060,6 +2084,17 @@ fn run_operation(
                         Err(_) if interrupted => return Err("Stopped".into()),
                         Err(error) => return Err(error),
                     };
+                    if main_reply
+                        && events.iter().any(|event| match event {
+                            Event::Text(s) | Event::Reasoning(s) => !s.is_empty(),
+                            Event::Tool(_) => true,
+                            _ => false,
+                        })
+                    {
+                        if let Some(trace) = first_response.take() {
+                            trace.record(Phase::FirstResponse);
+                        }
+                    }
                     for event in events {
                         if controls.is_none() || interrupted {
                             if let Event::Approval(approval) = &event {
@@ -2127,7 +2162,23 @@ fn run_operation(
                         String::from_utf8_lossy(&tail.lock().unwrap())
                     ));
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    // On Windows an inherited stdout pipe can outlive the CLI.
+                    // Its pinned process handle still reports the actual exit.
+                    #[cfg(windows)]
+                    if wire.trace.is_some() && last_exit_check.elapsed() >= Duration::from_secs(1) {
+                        last_exit_check = Instant::now();
+                        if let Ok(Some(status)) = wire.child.try_wait() {
+                            parked::record_end(
+                                wire.trace.take(),
+                                wire.child.id(),
+                                ProcessEnd::Exited,
+                                status.code(),
+                                tail,
+                            );
+                        }
+                    }
+                }
             }
             if !pending.is_empty()
                 && (last_emit.elapsed() >= TICK
@@ -2170,6 +2221,9 @@ fn run_operation(
         }
     })();
     let cancelled = cancel.load(Ordering::Relaxed);
+    if cancelled {
+        wire.end_reason = ProcessEnd::Stopped;
+    }
     let codex_stop = cancelled && protocol.request.kind == Kind::Codex;
     // A cancellation can arrive while the caller is publishing a batch.
     // Settle it here as well as when the receive loop sees it directly.

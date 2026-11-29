@@ -1669,6 +1669,14 @@ impl Conversation {
             self.account_unavailable(cx);
             return;
         }
+        // Start foreground diagnostics before account, prompt and worker preparation.
+        let provider = if !self.is_remote() && self.cloud_location.located.is_none() {
+            Kind::parse(&self.summary.provider)
+        } else {
+            None
+        };
+        let lease = crate::runtime::TurnLease::claim(&self.store, self.summary.id, provider);
+        self.turn_lease = Some(lease.clone());
         self.settings.usage_limit = None;
         self.attach_account(cx);
         let worktree_message = if prompt.trim().is_empty() {
@@ -1820,10 +1828,6 @@ impl Conversation {
         }
         #[cfg(test)]
         self.launched_no_wake.push(no_wake);
-        // Claimed here, before the worker can run: a worker a forced stop superseded
-        // stays fenced even when it only starts after that stop.
-        let lease = crate::runtime::TurnLease::claim(&store, summary.id);
-        self.turn_lease = Some(lease.clone());
         #[cfg(test)]
         let tx = if remote_client.is_none() && self.hold_turn_worker {
             self.held_workers.push(tx);
@@ -3487,6 +3491,9 @@ impl Conversation {
         if !self.busy || self.stopping {
             return;
         }
+        if let Some(lease) = &self.turn_lease {
+            lease.record(monocode_core::turn_log::Phase::StopRequested);
+        }
         self.stopping = true;
         self.agent_outcome = Some(monocode_core::agent_status::Outcome::Interrupted);
         self.busy = false;
@@ -3552,6 +3559,10 @@ impl Conversation {
     }
     /// Retire this session's agent and settle its turn after the Stop grace expires.
     fn force_stop(&mut self, cx: &mut Context<Self>) {
+        let retired = self.turn_lease.clone();
+        if let Some(lease) = &retired {
+            lease.record(monocode_core::turn_log::Phase::ForcedStop);
+        }
         let id = self.summary.id;
         self.retire_agent_processes(id);
         // Refuse the old worker's next store lock. A write already holding the
@@ -3576,6 +3587,11 @@ impl Conversation {
             },
             cx,
         );
+        if let Some(lease) = retired {
+            lease.record(monocode_core::turn_log::Phase::TurnEnded(
+                monocode_core::agent_status::Outcome::Interrupted,
+            ));
+        }
         self.pump_follow_ups(cx);
         cx.notify();
     }
