@@ -41,6 +41,8 @@ pub(crate) use remote::CloudResumed;
 pub(crate) mod remote_plans;
 mod response_menu;
 #[cfg(test)]
+mod stop_transport_test;
+#[cfg(test)]
 mod submission_tests;
 mod title;
 mod worktree_naming;
@@ -263,6 +265,8 @@ pub(crate) struct Conversation {
     status: String,
     loaded: bool,
     history_unloaded: bool,
+    /// Sends wait for the interrupted turn's rows and delivery receipt to be reconciled.
+    recovering_stop: bool,
     history_actions: std::collections::VecDeque<history::HistoryAction>,
     pending_search: Option<(usize, String)>,
     loading: bool,
@@ -855,6 +859,7 @@ impl Conversation {
             status: "Loading conversation…".into(),
             loaded: false,
             history_unloaded: false,
+            recovering_stop: false,
             history_actions: Default::default(),
             pending_search: None,
             loading: false,
@@ -2145,7 +2150,9 @@ impl Conversation {
                 self.save_follow_ups(cx);
             }
         }
-        if let Some(id) = self.follow_ups.sending.clone() {
+        if !self.recovering_stop
+            && let Some(id) = self.follow_ups.sending.clone()
+        {
             self.fail_follow_up(
                 &id,
                 "The turn ended before this message was accepted".into(),
@@ -2231,8 +2238,7 @@ pub(crate) const STOP_GRACE: std::time::Duration = std::time::Duration::from_sec
 pub(crate) const STOP_FINISH_GRACE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The status after Stop had to end a turn whose worker never confirmed.
-pub(crate) const FORCED_STOP_STATUS: &str =
-    "Stopped: the agent did not respond, so its processes were ended";
+pub(crate) const FORCED_STOP_STATUS: &str = "Turn stopped after the agent did not respond";
 
 impl EventEmitter<SessionChanged> for Conversation {}
 impl EventEmitter<AgentProgress> for Conversation {}
@@ -3560,7 +3566,9 @@ impl Conversation {
         // The old worker may have saved rows it never published (a follow-up the
         // stopping agent accepted). The next turn appends after the store's rows, so
         // the view takes them from the store before anything else may send.
-        self.resync_history_from_store(cx);
+        self.recovering_stop = true;
+        self.history_unloaded = true;
+        self.reload_history(cx);
         self.settle_turn(
             SettledTurn {
                 stopping: true,

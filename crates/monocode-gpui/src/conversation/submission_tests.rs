@@ -903,6 +903,219 @@ fn a_forced_stop_shows_saved_rows_the_worker_never_published_before_the_next_tur
 }
 
 #[gpui::test]
+fn forced_stop_saves_the_optimistic_prompt_and_attachment_before_the_next_worker_appends(
+    cx: &mut TestAppContext,
+) {
+    let window = conversation(cx);
+    let file = std::env::current_exe().unwrap();
+    window
+        .update(cx, |view, _, cx| {
+            view.hold_turn_worker = true;
+            // The picker has already validated this attachment.
+            view.settings.attachments = vec![file.clone()];
+            view.launch_prompt("Keep my attachment".into(), cx);
+            view.settings.attachments.clear();
+            assert!(
+                locked(&view.store)
+                    .unwrap()
+                    .load(view.summary.id)
+                    .unwrap()
+                    .rows
+                    .is_empty()
+            );
+            view.stop(cx);
+            view.force_stop(cx);
+            // This worker actually loads the store, chooses its append offset and publishes its rows.
+            view.hold_turn_worker = false;
+            view.input
+                .update(cx, |i, cx| i.set_text("Next request".into(), cx));
+            view.send(cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |view, _, cx| {
+            let stored = locked(&view.store)
+                .unwrap()
+                .load(view.summary.id)
+                .unwrap()
+                .rows;
+            let prompts: Vec<_> = stored
+                .iter()
+                .filter(|r| r.is_prompt())
+                .map(|r| r.text.as_str())
+                .collect();
+            assert_eq!(prompts, ["Keep my attachment", "Next request"]);
+            assert_eq!(attachments::paths(&stored[1]).unwrap(), [file]);
+            assert_eq!(view.transcript.read(cx).source_rows(), stored);
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn forced_stop_restores_text_saved_into_an_existing_row(cx: &mut TestAppContext) {
+    let window = held_turn(cx, "Answer before Stop");
+    window
+        .update(cx, |view, _, cx| {
+            let mut saved = view.transcript.read(cx).source_rows().to_vec();
+            saved.last_mut().unwrap().text = "Already saved answer".into();
+            locked(&view.store)
+                .unwrap()
+                .write_rows(view.summary.id, 0, &saved)
+                .unwrap();
+            view.stop(cx);
+            view.force_stop(cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |view, _, cx| {
+            assert_eq!(
+                view.transcript.read(cx).source_rows().last().unwrap().text,
+                "Already saved answer"
+            );
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn forced_stop_persists_cancelled_tools_only_for_the_interrupted_turn(cx: &mut TestAppContext) {
+    let row = |role: &str, text: String| Row {
+        role: role.into(),
+        text,
+        first: true,
+        sent_at: None,
+    };
+    let tool = |state: &str, output: &str| {
+        row(
+            "tool",
+            serde_json::json!({
+                "id": "call", "name": "Bash", "input": "{}", "output": output, "state": state,
+                "futureMetadata": [7]
+            })
+            .to_string(),
+        )
+    };
+    let old_tool = tool("running", "old turn");
+    let finished = tool("completed", "verified");
+    let another_tool = tool("running", "other turn");
+    let window = conversation(cx);
+    window
+        .update(cx, |view, _, cx| {
+            let older = vec![row("user", "Earlier request".into()), old_tool.clone()];
+            locked(&view.store)
+                .unwrap()
+                .write_rows(view.summary.id, 0, &older)
+                .unwrap();
+            view.transcript.update(cx, |v, cx| v.patch(0, older, cx));
+            view.hold_turn_worker = true;
+            view.launch_prompt("Interrupted request".into(), cx);
+            let mut stored = view.transcript.read(cx).source_rows().to_vec();
+            stored.extend([
+                finished.clone(),
+                tool("running", "partial output"),
+                row("user", "Another window's request".into()),
+                another_tool.clone(),
+            ]);
+            locked(&view.store)
+                .unwrap()
+                .write_rows(view.summary.id, 0, &stored)
+                .unwrap();
+            view.stop(cx);
+            view.force_stop(cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |view, _, cx| {
+            let saved = locked(&view.store)
+                .unwrap()
+                .load(view.summary.id)
+                .unwrap()
+                .rows;
+            assert_eq!(saved, view.transcript.read(cx).source_rows());
+            let tools: Vec<_> = saved.iter().filter(|r| r.role == "tool").collect();
+            assert_eq!(tools.len(), 4);
+            assert_eq!(tools[0], &old_tool);
+            assert_eq!(tools[1], &finished);
+            let cancelled: serde_json::Value = serde_json::from_str(&tools[2].text).unwrap();
+            assert_eq!(cancelled["state"], "cancelled");
+            assert_eq!(cancelled["output"], "partial output");
+            assert_eq!(cancelled["futureMetadata"], serde_json::json!([7]));
+            assert_eq!(tools[3], &another_tool);
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn forced_stop_removes_an_acknowledged_steer_and_keeps_new_queue_entries(cx: &mut TestAppContext) {
+    use monocode_core::follow_up::Message;
+    let window = held_turn(cx, "Previous request");
+    window
+        .update(cx, |view, _, cx| {
+            let message = Message {
+                id: "sent".into(),
+                text: "Steered request".into(),
+                ..Default::default()
+            };
+            view.follow_ups.sending = Some(message.id.clone());
+            view.follow_ups.state.messages.push(message.clone());
+            let mut rows = view.transcript.read(cx).source_rows().to_vec();
+            rows.push(Row {
+                role: "user".into(),
+                text: message.text,
+                first: true,
+                sent_at: None,
+            });
+            // Acceptance happened in the worker. Its UI notification never arrived.
+            locked(&view.store)
+                .unwrap()
+                .write_rows_with_message(view.summary.id, 0, &rows, Some(&message.id))
+                .unwrap();
+            view.stop(cx);
+            view.force_stop(cx);
+            assert!(
+                view.follow_ups.state.messages[0].error.is_none(),
+                "no premature Retry"
+            );
+            view.follow_ups.state.messages.push(Message {
+                id: "later".into(),
+                text: "Unsent request".into(),
+                ..Default::default()
+            });
+            view.save_follow_ups(cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |view, _, cx| {
+            let queued = &view.follow_ups.state.messages;
+            assert_eq!(queued.len(), 1);
+            assert_eq!(queued[0].id, "later");
+            assert!(queued[0].error.is_none());
+            assert!(view.follow_ups.sending.is_none());
+            assert_eq!(
+                locked(&view.store)
+                    .unwrap()
+                    .follow_ups(view.summary.id)
+                    .unwrap()
+                    .messages,
+                *queued
+            );
+            assert_eq!(
+                view.transcript
+                    .read(cx)
+                    .source_rows()
+                    .iter()
+                    .filter(|r| r.text == "Steered request")
+                    .count(),
+                1
+            );
+        })
+        .unwrap();
+}
+
+#[gpui::test]
 fn a_stop_while_no_turn_runs_never_force_settles_the_finished_turn(cx: &mut TestAppContext) {
     let window = held_turn(cx, "Finished turn");
     window

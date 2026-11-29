@@ -2,6 +2,8 @@
 use std::process::Command;
 
 pub mod guard;
+#[cfg(windows)]
+mod windows_tree;
 
 /// Give the child the ordinary process mask. A GUI executor's worker may block
 /// signals and exec preserves that mask; Tokio-based children then never receive
@@ -84,7 +86,17 @@ pub fn terminate(child: &mut std::process::Child) {
         libc::kill(-(child.id() as i32), libc::SIGKILL);
     }
     #[cfg(windows)]
-    kill_tree(child.id());
+    {
+        // Reuse the identity recorded at spawn even if the launcher exited first.
+        let target = active()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&child.id())
+            .and_then(|slot| slot.target.windows.clone());
+        if let Some(target) = target.or_else(|| windows_tree::Target::open(child.id())) {
+            target.terminate();
+        }
+    }
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -201,9 +213,19 @@ pub struct Agent {
     /// Birth stamp at spawn; a reused PID no longer matches it.
     pub identity: Option<String>,
 }
-/// A registered child. `session` survives going idle so an app session can
-/// still find the warm process it owns; `agent` is only set while it works.
+/// A snapshot of a single child for asynchronous process retirement.
+#[derive(Clone)]
+pub(crate) struct ProcessTarget {
+    pub(crate) pid: u32,
+    // Keeping the process object alive prevents Windows from recycling this PID
+    // between the synchronous session snapshot and its asynchronous retirement.
+    #[cfg(windows)]
+    windows: Option<windows_tree::Target>,
+}
+
+/// A child's session survives going idle; its agent is listed only while it works.
 struct Slot {
+    target: ProcessTarget,
     session: Option<i64>,
     agent: Option<Agent>,
 }
@@ -267,9 +289,15 @@ pub(crate) fn register(pid: u32) -> Registration {
         pid,
         identity: crate::resources::identity(pid),
     });
+    let target = ProcessTarget {
+        pid,
+        #[cfg(windows)]
+        windows: windows_tree::Target::open(pid),
+    };
     active().lock().unwrap_or_else(|e| e.into_inner()).insert(
         pid,
         Slot {
+            target,
             session: OWNER.get(),
             agent,
         },
@@ -334,15 +362,16 @@ pub(crate) fn may_park(epoch: u64) -> bool {
 }
 
 /// Pids still registered to `session` (running or warm).
-pub(crate) fn session_pids(session: i64) -> Vec<u32> {
+pub(crate) fn session_processes(session: i64) -> Vec<ProcessTarget> {
     active()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .filter(|(_, slot)| slot.session == Some(session))
-        .map(|(pid, _)| *pid)
+        .values()
+        .filter(|slot| slot.session == Some(session))
+        .map(|slot| slot.target.clone())
         .collect()
 }
+#[cfg(unix)]
 fn is_registered(pid: u32) -> bool {
     active()
         .lock()
@@ -360,7 +389,7 @@ pub(crate) fn bump_epoch(session: i64) {
         .or_insert(0) += 1;
 }
 
-/// Terminate the `snapshot` pids (taken from `session_pids` right after
+/// Terminate the `snapshot` pids (taken from `session_processes` right after
 /// `bump_epoch`, so a later turn's process is never in it) on a background
 /// thread, after the pool sweeps.
 /// `already_retiring` are pids whose owner (a dropped pool entry) retires them.
@@ -369,18 +398,19 @@ pub(crate) fn bump_epoch(session: i64) {
 /// process group (MCP helpers such as `visual-mcp` share it). Only pids still
 /// in the registry are signalled (our own children, not yet released by their
 /// owner); a tiny window between reaping and unregistering remains. Windows:
-/// `taskkill /T /F` kills the tree. Elsewhere: no-op.
-pub(crate) fn retire_session_processes(snapshot: Vec<u32>, already_retiring: Vec<u32>) {
-    let pids: Vec<u32> = snapshot
+/// retire the session's tree, preserving a launcher's shared proxy. Elsewhere: no-op.
+pub(crate) fn retire_session_processes(snapshot: Vec<ProcessTarget>, already_retiring: Vec<u32>) {
+    let targets: Vec<_> = snapshot
         .into_iter()
-        .filter(|pid| !already_retiring.contains(pid))
+        .filter(|target| !already_retiring.contains(&target.pid))
         .collect();
-    if pids.is_empty() {
+    if targets.is_empty() {
         return;
     }
     std::thread::spawn(move || {
         #[cfg(unix)]
         {
+            let pids: Vec<_> = targets.iter().map(|target| target.pid).collect();
             for pid in &pids {
                 if is_registered(*pid) {
                     unsafe { libc::kill(*pid as i32, libc::SIGTERM) };
@@ -400,13 +430,13 @@ pub(crate) fn retire_session_processes(snapshot: Vec<u32>, already_retiring: Vec
             }
         }
         #[cfg(windows)]
-        for pid in &pids {
-            if is_registered(*pid) {
-                kill_tree(*pid);
+        for target in targets {
+            if let Some(process) = target.windows {
+                process.terminate();
             }
         }
         #[cfg(not(any(unix, windows)))]
-        let _ = pids;
+        let _ = targets;
     });
 }
 
@@ -417,32 +447,33 @@ pub(crate) fn retire_session_processes(snapshot: Vec<u32>, already_retiring: Vec
 /// (Claude Code) can finish; only what is still running after that is killed.
 pub fn shutdown_all() {
     QUITTING.store(true, std::sync::atomic::Ordering::SeqCst);
-    let registered = || -> Vec<u32> {
+    let registered = || -> Vec<ProcessTarget> {
         active()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .keys()
-            .copied()
+            .values()
+            .map(|slot| slot.target.clone())
             .collect()
     };
     #[cfg(unix)]
     {
-        for pid in registered() {
-            unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+        for target in registered() {
+            unsafe { libc::kill(target.pid as i32, libc::SIGTERM) };
         }
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         while !registered().is_empty() && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }
-    let pids = registered();
-    for pid in pids {
+    for target in registered() {
         #[cfg(unix)]
         unsafe {
-            libc::kill(-(pid as i32), libc::SIGKILL);
+            libc::kill(-(target.pid as i32), libc::SIGKILL);
         }
         #[cfg(windows)]
-        kill_tree(pid);
+        if let Some(process) = target.windows {
+            process.terminate();
+        }
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
     while !active()

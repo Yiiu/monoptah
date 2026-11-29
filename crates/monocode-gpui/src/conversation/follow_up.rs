@@ -491,7 +491,7 @@ impl Conversation {
         ) = previous;
     }
     pub(super) fn resume_queue(&mut self, cx: &mut Context<Self>) {
-        if self.stopping {
+        if self.stopping || self.recovering_stop {
             self.defer_history_action(|this, cx| this.resume_queue(cx), cx);
             return;
         }

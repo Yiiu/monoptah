@@ -29,6 +29,40 @@ thread_local! {
     /// turn never reaches its provider.
     static PROVIDER_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
+const CHECKPOINT_START_BUDGET: Duration = Duration::from_secs(30);
+
+#[cfg(test)]
+thread_local! {
+    static TEST_CHECKPOINT: std::cell::RefCell<Option<(monocode_core::checkpoint::Store, Duration)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn with_test_checkpoint<T>(
+    store: monocode_core::checkpoint::Store,
+    budget: Duration,
+    operation: impl FnOnce() -> T,
+) -> T {
+    struct Restore(Option<(monocode_core::checkpoint::Store, Duration)>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEST_CHECKPOINT.replace(self.0.take());
+        }
+    }
+    let _restore = Restore(TEST_CHECKPOINT.replace(Some((store, budget))));
+    operation()
+}
+
+fn turn_checkpoint() -> Option<(monocode_core::checkpoint::Store, Duration)> {
+    #[cfg(test)]
+    if let Some(overridden) = TEST_CHECKPOINT.with_borrow(Clone::clone) {
+        return Some(overridden);
+    }
+    monocode_core::checkpoint::store()
+        .cloned()
+        .map(|store| (store, CHECKPOINT_START_BUDGET))
+}
+
 /// A worker's final update with only a status, for view tests.
 #[cfg(test)]
 pub(crate) fn final_update_for_test(status: &str) -> Update {
@@ -327,6 +361,7 @@ fn run_leased_turn_using(
     let mut handoff_accepted = false;
     // SessionReview's recorded turn: its project and id, once the baseline is taken.
     let mut checkpoint: Option<(String, String)> = None;
+    let mut skipped_checkpoint = None;
     let mut created_worktree = None;
     let mut context = restored_context(&store, &summary, Some(&settings))
         .ok()
@@ -772,7 +807,7 @@ fn run_leased_turn_using(
         let cwd = settings.worktree_cwd.as_deref().unwrap_or(&summary.cwd);
         if settings.mono.is_none()
             && cwd != "~"
-            && let Some(store) = monocode_core::checkpoint::store()
+            && let Some((store, budget)) = turn_checkpoint()
         {
             // The capture runs Git under the app-wide checkpoint lock: seconds on a
             // large repository, longer while another session holds the lock.
@@ -780,15 +815,26 @@ fn run_leased_turn_using(
             let id = monocode_core::checkpoint::new_turn_id();
             let session = summary.id.to_string();
             // Capture errors are persisted and shown in the review.
-            let _ = store.exclusive(|store| {
-                if !lease.current() {
-                    return Err(turn_lease::SUPERSEDED.to_owned());
+            let stop = cancel.clone();
+            let baseline_lease = lease.clone();
+            let result = store.begin_turn_with_budget(
+                &session,
+                cwd,
+                &id,
+                budget,
+                move || stop.load(Ordering::Relaxed) || !baseline_lease.current(),
+                || edited_paths(&transcript.rows[..turn_start]),
+            );
+            // A skipped baseline owns no final capture. In particular, a gate
+            // that never opened at startup cannot block delivery of the reply.
+            match result {
+                Ok(false) => skipped_checkpoint = Some((store, id)),
+                Ok(true) => checkpoint = Some((cwd.to_owned(), id)),
+                Err(_) if !cancel.load(Ordering::Relaxed) => {
+                    checkpoint = Some((cwd.to_owned(), id))
                 }
-                // An interrupted turn continues with this session's edit evidence.
-                store.capture(&session, cwd, &edited_paths(&transcript.rows[..turn_start]))?;
-                store.begin_turn(&session, cwd, &id)
-            });
-            checkpoint = Some((cwd.to_owned(), id));
+                Err(_) => {}
+            }
             stop_requested(&cancel)?;
         }
         let mut prompt = provider::prepare_prompt(kind, &prompt, cwd, &settings.attachments)?;
@@ -1434,19 +1480,26 @@ fn run_leased_turn_using(
             final_start = final_start.min(ix);
         }
     }
+    if let Some((store, turn)) = skipped_checkpoint {
+        let _ = store.finish_skipped_turn(&summary.id.to_string(), &turn);
+    }
     if let Some((cwd, id)) = &checkpoint
-        && let Some(store) = monocode_core::checkpoint::store()
+        && let Some((store, _)) = turn_checkpoint()
     {
         // The provider has exited, so this snapshot is the turn's settled result.
         let session = summary.id.to_string();
-        let _ = store.exclusive(|store| {
-            // A superseded turn's evidence would land after the next turn began.
-            if !lease.current() {
-                return Ok(());
-            }
-            store.capture(&session, cwd, &edited_paths(&transcript.rows[turn_start..]))?;
-            store.finish_turn(&session, cwd, id)
-        });
+        let finish_lease = lease.clone();
+        let _ = store.exclusive_cancellable(
+            move || !finish_lease.current(),
+            |store| {
+                // A superseded turn's evidence would land after the next turn began.
+                if !lease.current() {
+                    return Ok(());
+                }
+                store.capture(&session, cwd, &edited_paths(&transcript.rows[turn_start..]))?;
+                store.finish_turn(&session, cwd, id)
+            },
+        );
     }
     let (start, rows, mut status) = if !history_loaded {
         // A rejected preflight has no row baseline. Writing an error at row 0

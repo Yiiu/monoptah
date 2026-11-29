@@ -221,33 +221,46 @@ impl Conversation {
         }
         suspended
     }
-    /// After a forced stop: when the store holds rows past the shown ones, show the
-    /// stored rows instead, so the next turn (which appends after the store's rows)
-    /// patches contiguously. Otherwise the view stays as it is, keeping a prompt the
-    /// stuck worker never saved. Only rows: the view's turn receipts (with the stop)
-    /// are newer than the stored ones until its settings save lands. Sends wait
-    /// meanwhile, through `needs_history_restore`; a failed read leaves the history
-    /// unloaded, so the next `load` reloads it fully.
-    pub(super) fn resync_history_from_store(&mut self, cx: &mut Context<Self>) {
-        if self.is_remote() || self.loading {
-            return;
-        }
-        self.history_unloaded = true;
+    /// The retiring writer has been fenced. Recover its accepted message and rows
+    /// together before allowing the next worker to choose its append position.
+    fn resync_stopped_turn(&mut self, cx: &mut Context<Self>) {
         self.loading = true;
         let id = self.summary.id;
         let store = self.store.clone();
         let mono = self.settings.mono.is_some();
+        let view = self.transcript.read(cx);
+        let (start, shown) = view.live_window_rows();
+        let shown = shown.to_vec();
+        let cursor = view.older_history_cursor();
+        let sending = self.follow_ups.sending.clone();
         let anchor = self.history_preparation_anchor(cx);
         let work = cx.background_executor().spawn(async move {
-            let (history, before) = {
-                let store = locked(&store)?;
-                (store.load(id)?, store.history_before(id)?)
+            let (history, before, delivery) = {
+                let mut store = locked(&store)?;
+                let mut history = store.load(id)?;
+                let before = store.history_before(id)?;
+                if before == cursor {
+                    let merged = reconcile_stopped_rows(&mut history.rows, start, &shown);
+                    let cancelled = cancel_stopped_tools(&mut history.rows, start, &shown, || {
+                        Ok(store.agent_settings(id)?.unwrap_or_default().turns)
+                    })?;
+                    if let Some(changed) = merged.into_iter().chain(cancelled).min() {
+                        store.write_rows(id, changed, &history.rows[changed..])?;
+                    }
+                }
+                let delivery = sending
+                    .map(|message| {
+                        store
+                            .message_delivered(id, &message)
+                            .map(|accepted| (message, accepted))
+                    })
+                    .transpose()?;
+                (history, before, delivery)
             };
-            let stored = history.rows.len();
             Ok::<_, String>((
                 crate::transcript::PreparedHistory::at(history.rows, mono, anchor),
                 before,
-                stored,
+                delivery,
             ))
         });
         cx.spawn(async move |this, cx| {
@@ -255,14 +268,24 @@ impl Conversation {
             let _ = this.update(cx, |this, cx| {
                 this.loading = false;
                 match result {
-                    Ok((history, before, stored)) => {
-                        if stored > this.transcript.read(cx).source_rows().len() {
-                            let pager = this.history_pager();
-                            this.transcript.update(cx, |view, cx| {
-                                view.restore_prepared_history(history, cx);
-                                view.set_history_pager(before, Some(pager));
-                            });
+                    Ok((history, before, delivery)) => {
+                        let pager = this.history_pager();
+                        this.transcript.update(cx, |view, cx| {
+                            view.restore_prepared_history(history, cx);
+                            view.set_history_pager(before, Some(pager));
+                        });
+                        if let Some((id, accepted)) = delivery {
+                            if accepted {
+                                this.follow_up_delivered(&id, cx);
+                            } else {
+                                this.fail_follow_up(
+                                    &id,
+                                    "The turn ended before this message was accepted".into(),
+                                    cx,
+                                );
+                            }
                         }
+                        this.recovering_stop = false;
                         this.history_unloaded = false;
                         this.sync_review(cx);
                         this.run_history_actions(cx);
@@ -285,6 +308,10 @@ impl Conversation {
             return;
         }
         if self.loading || !self.history_unloaded {
+            return;
+        }
+        if self.recovering_stop {
+            self.resync_stopped_turn(cx);
             return;
         }
         self.loading = true;
@@ -344,6 +371,88 @@ impl Conversation {
         })
         .detach();
     }
+}
+
+/// Ordinary streaming rows can be painted before a save. Keep the unsaved suffix
+/// (including a prompt's attachments) and longer streamed text. Saved tool states,
+/// receipts and edits to rows already present in storage remain authoritative.
+fn reconcile_stopped_rows(
+    rows: &mut Vec<monocode_core::transcript::Row>,
+    start: usize,
+    shown: &[monocode_core::transcript::Row],
+) -> Option<usize> {
+    let prompt = shown.first().filter(|row| row.first && row.is_prompt())?;
+    let stored = rows.get(start..)?;
+    // Do not append rows belonging to a different turn if another window changed
+    // the history. On a never-started turn there is no stored prompt to compare.
+    if stored.len() > shown.len()
+        || stored.first().is_some_and(|row| row != prompt)
+        || stored
+            .iter()
+            .zip(shown)
+            .any(|(a, b)| a.role != b.role || a.first != b.first)
+    {
+        return None;
+    }
+    let mut changed = None;
+    for (offset, (saved, visible)) in rows[start..].iter_mut().zip(shown).enumerate() {
+        if matches!(saved.role.as_str(), "assistant" | "reasoning")
+            && visible.text.len() > saved.text.len()
+            && visible.text.starts_with(&saved.text)
+        {
+            saved.text.clone_from(&visible.text);
+            changed.get_or_insert(start + offset);
+        }
+    }
+    let overlap = rows.len() - start;
+    if overlap < shown.len() {
+        changed.get_or_insert(rows.len());
+        rows.extend_from_slice(&shown[overlap..]);
+    }
+    changed
+}
+
+/// A steer belongs to the original worker. A new prompt persisted by another
+/// window does not. For an unseen follow-up consult its durable joined-turn receipt.
+fn cancel_stopped_tools(
+    rows: &mut [monocode_core::transcript::Row],
+    start: usize,
+    shown: &[monocode_core::transcript::Row],
+    load_turns: impl FnOnce() -> Result<
+        std::collections::HashMap<usize, monocode_core::agent::TurnInfo>,
+        String,
+    >,
+) -> Result<Option<usize>, String> {
+    let Some(tail) = rows.get_mut(start..) else {
+        return Ok(None);
+    };
+    if !shown
+        .first()
+        .is_some_and(|r| r.is_prompt() && tail.first() == Some(r))
+    {
+        return Ok(None);
+    }
+    let mut end = tail.len();
+    let unseen: Vec<_> = (1..end)
+        .filter(|&i| tail[i].first && tail[i].is_prompt() && shown.get(i) != Some(&tail[i]))
+        .collect();
+    if !unseen.is_empty() {
+        let turns = load_turns()?;
+        let receipt =
+            |i: usize| start + i + tail[i..].iter().take_while(|row| row.is_prompt()).count();
+        let root = receipt(0);
+        end = unseen
+            .into_iter()
+            .find(|&i| turns.get(&receipt(i)).and_then(|info| info.joined_turn) != Some(root))
+            .unwrap_or(end);
+    }
+    let mut changed = None;
+    for (i, row) in tail[..end].iter_mut().enumerate() {
+        if row.cancel_running_tool() {
+            changed.get_or_insert(start + i);
+        }
+    }
+    Ok(changed)
 }
 
 #[cfg(test)]

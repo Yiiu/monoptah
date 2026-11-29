@@ -41,6 +41,210 @@ impl Drop for Fixture {
     }
 }
 
+#[test]
+fn interrupted_final_checkpoint_keeps_the_baseline_for_the_next_turn() {
+    let f = Fixture::new();
+    f.store.begin_turn("session", f.cwd(), "original").unwrap();
+    f.write("a.txt", "edited during original turn\n");
+    let finish = cancellation::during(
+        || true,
+        None,
+        || f.store.finish_turn("session", f.cwd(), "original"),
+    );
+    assert_eq!(finish, Err("Stopped".into()));
+    let original = read_review(&f.store.session_dir("session"))
+        .unwrap()
+        .unwrap()
+        .active
+        .unwrap();
+    assert_eq!(original.id, "original");
+    assert!(original.before.is_some());
+    f.store.begin_turn("session", f.cwd(), "next").unwrap();
+    f.store.finish_turn("session", f.cwd(), "next").unwrap();
+    let files = f.store.status("session", f.cwd()).unwrap().files;
+    assert!(files.iter().any(|f| f.relative == "a.txt"));
+}
+
+/// Git invokes this test binary as a clean filter in an isolated repository.
+/// Its file lock proves the descendant is gone after Stop, on Windows as well
+/// as Unix. The deadline also lets a broken implementation unwind in CI.
+#[test]
+#[ignore = "launched as a Git clean filter by the checkpoint Stop regression"]
+fn hold_checkpoint_filter() {
+    let path = Path::new(".git/checkpoint-filter.lock");
+    let file = std::fs::File::create(path).unwrap();
+    file.lock().unwrap();
+    std::fs::write(".git/checkpoint-filter-ready", b"ready").unwrap();
+    std::thread::sleep(Duration::from_secs(30));
+}
+
+#[test]
+fn stopping_a_blocked_git_checkpoint_releases_its_helper_and_gate_for_the_next_turn() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
+
+    let f = Fixture::new();
+    let other = Fixture::new();
+    let store = &f.store;
+    store.begin_turn("peer", f.cwd(), "peer-turn").unwrap();
+    let executable = path_to_js(&std::env::current_exe().unwrap());
+    let executable = shlex::try_quote(&executable).unwrap();
+    let filter = format!(
+        "{executable} --exact checkpoint::tests::hold_checkpoint_filter --ignored --nocapture"
+    );
+    run_git(&f.repo, &["config", "filter.block.clean", &filter]).unwrap();
+    run_git(&f.repo, &["config", "filter.block.required", "true"]).unwrap();
+    f.write(".gitattributes", "a.txt filter=block\n");
+    let stop = Arc::new(AtomicBool::new(false));
+    std::thread::scope(|threads| {
+        let flag = stop.clone();
+        let cwd = f.cwd();
+        let blocked = threads.spawn(move || {
+            store.exclusive_cancellable(
+                move || flag.load(Ordering::Relaxed),
+                |store| store.begin_turn("session", cwd, "blocked"),
+            )
+        });
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !f.repo.join(".git/checkpoint-filter-ready").is_file() {
+            assert!(
+                Instant::now() < deadline,
+                "Git never entered the blocking filter"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        // Another session can cancel its own waiting checkpoint without
+        // touching the worker that holds the gate.
+        let waiting_stop = Arc::new(AtomicBool::new(false));
+        let waiting_flag = waiting_stop.clone();
+        let (entered, waiting) = mpsc::channel();
+        let (done, result) = mpsc::channel();
+        threads.spawn(move || {
+            let outcome = store.exclusive_cancellable(
+                move || {
+                    let _ = entered.send(());
+                    waiting_flag.load(Ordering::Relaxed)
+                },
+                |_| -> Result<(), String> { panic!("the blocked checkpoint holds the gate") },
+            );
+            done.send(outcome).unwrap();
+        });
+        waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+        waiting_stop.store(true, Ordering::Relaxed);
+        assert_eq!(
+            result.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Err("Stopped".into())
+        );
+
+        let filter_lock = std::fs::OpenOptions::new()
+            .write(true)
+            .open(f.repo.join(".git/checkpoint-filter.lock"))
+            .unwrap();
+        assert!(matches!(
+            filter_lock.try_lock(),
+            Err(TryLockError::WouldBlock)
+        ));
+        let started = Instant::now();
+        stop.store(true, Ordering::Relaxed);
+        assert_eq!(blocked.join().unwrap(), Err("Stopped".into()));
+        assert!(started.elapsed() < Duration::from_secs(10));
+        filter_lock
+            .try_lock()
+            .expect("Stop must release the filter process's lock");
+    });
+    let peer = || {
+        read_review(&store.session_dir("peer"))
+            .unwrap()
+            .unwrap()
+            .active
+            .unwrap()
+    };
+    assert!(
+        !peer().shared,
+        "a cancelled preparation never shared the checkout"
+    );
+    let retry = store
+        .begin_turn_with_budget(
+            "session",
+            f.cwd(),
+            "retry",
+            Duration::from_secs(2),
+            || false,
+            Vec::new,
+        )
+        .unwrap();
+    assert!(
+        !retry,
+        "the unchanged, permanently blocked clean filter must not block the send"
+    );
+    assert!(
+        peer().shared,
+        "the skipped turn can now write in the peer's checkout"
+    );
+    let reopened = Store::new(store.root.clone());
+    assert!(reopened
+        .undo("session", f.cwd(), None)
+        .unwrap_err()
+        .contains("timed out"));
+    assert!(reopened
+        .keep("session", f.cwd(), None)
+        .unwrap_err()
+        .contains("timed out"));
+    store.finish_skipped_turn("session", "retry").unwrap();
+
+    // Also bound a holder unrelated to this turn, which Stop cannot retire.
+    store
+        .begin_turn("other-peer", other.cwd(), "overlap")
+        .unwrap();
+    {
+        let _gate = store.gate.lock().unwrap();
+        assert!(!store
+            .begin_turn_with_budget(
+                "other",
+                other.cwd(),
+                "gate-timeout",
+                Duration::from_millis(30),
+                || false,
+                Vec::new,
+            )
+            .unwrap());
+    }
+    assert!(store
+        .status("other", other.cwd())
+        .unwrap_err()
+        .contains("timed out"));
+    let disk_peer = read_review(&store.session_dir("other-peer"))
+        .unwrap()
+        .unwrap();
+    assert!(
+        disk_peer.active.unwrap().shared,
+        "a skipped baseline still overlaps this turn"
+    );
+    store.finish_skipped_turn("other", "gate-timeout").unwrap();
+    // Once Git works again a fresh baseline removes the skip marker and both
+    // projects can record complete, independent turns.
+    std::fs::remove_file(f.repo.join(".gitattributes")).unwrap();
+    for (session, cwd) in [("session", f.cwd()), ("other", other.cwd())] {
+        assert!(store
+            .begin_turn_with_budget(
+                session,
+                cwd,
+                "next",
+                Duration::from_secs(30),
+                || false,
+                Vec::new,
+            )
+            .unwrap());
+        store.finish_turn(session, cwd, "next").unwrap();
+        assert!(store.status(session, cwd).is_ok());
+        let review = read_review(&store.session_dir(session)).unwrap().unwrap();
+        let next = review.latest.unwrap();
+        assert!(next.before.is_some() && next.after.is_some());
+        assert!(next.error.is_none());
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn retained_index_does_not_reuse_a_clean_filter_result() {

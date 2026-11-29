@@ -19,6 +19,7 @@ use sha2::{Digest, Sha256};
 
 use crate::scm::{expand_home, path_to_js, MAX_TEXT_FILE_BYTES};
 
+mod cancellation;
 pub mod gate;
 
 #[cfg(test)]
@@ -56,6 +57,21 @@ enum FileState {
 pub struct Store {
     root: PathBuf,
     gate: Arc<Mutex<()>>,
+    // A timeout can occur before acquiring the Git gate. Serialize the small
+    // availability marker independently, never holding this lock across Git.
+    skipped: Arc<Mutex<HashMap<String, RunningSkip>>>,
+}
+
+struct RunningSkip {
+    turn: String,
+    stopped: Arc<dyn Fn() -> bool + Send + Sync>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SkippedBaseline {
+    turn: String,
+    cwd: String,
+    owner: Option<TurnOwner>,
 }
 
 static STORE: OnceLock<Store> = OnceLock::new();
@@ -74,6 +90,7 @@ impl Store {
         Self {
             root,
             gate: Arc::new(Mutex::new(())),
+            skipped: Arc::default(),
         }
     }
 
@@ -86,6 +103,123 @@ impl Store {
             .lock()
             .map_err(|_| "Checkpoint store lock poisoned".to_string())?;
         operation(self)
+    }
+
+    /// A turn may be stopped while waiting for the store or inside a Git command.
+    /// Scope cancellation to this synchronous worker, including nested snapshots.
+    pub fn exclusive_cancellable<T>(
+        &self,
+        stopped: impl Fn() -> bool + 'static,
+        operation: impl FnOnce(&Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.exclusive_until(stopped, None, operation)
+    }
+
+    fn exclusive_until<T>(
+        &self,
+        stopped: impl Fn() -> bool + 'static,
+        deadline: Option<Instant>,
+        operation: impl FnOnce(&Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        cancellation::during(stopped, deadline, || loop {
+            cancellation::check()?;
+            match self.gate.try_lock() {
+                Ok(_guard) => return operation(self),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    std::thread::sleep(cancellation::POLL);
+                }
+                Err(std::sync::TryLockError::Poisoned(_)) => {
+                    return Err("Checkpoint store lock poisoned".into());
+                }
+            }
+        })
+    }
+
+    /// A chat send has a single budget across gate contention and every Git
+    /// subprocess. False means the deadline expired and the provider can run
+    /// without a baseline. Its finalization must not wait on the gate again.
+    pub fn begin_turn_with_budget(
+        &self,
+        session: &str,
+        cwd: &str,
+        turn: &str,
+        budget: Duration,
+        stopped: impl Fn() -> bool + Send + Sync + 'static,
+        edits: impl FnOnce() -> Vec<String>,
+    ) -> Result<bool, String> {
+        validate_id(session, "session")?;
+        validate_id(turn, "turn")?;
+        let deadline = Instant::now() + budget;
+        let stopped = Arc::new(stopped);
+        let stop = stopped.clone();
+        let result = self.exclusive_until(
+            move || stop(),
+            Some(deadline),
+            |store| {
+                if !store
+                    .skipped_path(session)
+                    .try_exists()
+                    .map_err(|e| e.to_string())?
+                {
+                    store.capture(session, cwd, &edits())?;
+                }
+                store.begin_turn(session, cwd, turn)
+            },
+        );
+        if matches!(&result, Err(error) if error == cancellation::EXPIRED) {
+            let root = std::fs::canonicalize(project_root(cwd)?).map_err(|e| e.to_string())?;
+            {
+                let mut running = self.skipped.lock().unwrap_or_else(|e| e.into_inner());
+                if stopped() {
+                    return Err("Stopped".into());
+                }
+                // A gate holder can still be writing turn-review.json. The
+                // marker takes precedence over that stale review after restart too.
+                let skipped = SkippedBaseline {
+                    turn: turn.into(),
+                    cwd: path_to_js(&root),
+                    owner: Some(TurnOwner::current()),
+                };
+                write_json(&self.skipped_path(session), &skipped)?;
+                running.insert(
+                    session.to_owned(),
+                    RunningSkip {
+                        turn: turn.to_owned(),
+                        stopped,
+                    },
+                );
+            }
+            // We may have timed out waiting for the Git gate. Publish the overlap
+            // by exact peer turn ID without overwriting its in-flight review.
+            for (dir, peer) in self.active_turns(&root, session)? {
+                if let Some(peer) = peer.and_then(|p| p.active).filter(|p| !p.shared) {
+                    std::fs::File::create(dir.join(format!("{}.shared", peer.id)))
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+            return Ok(false);
+        }
+        result.map(|()| true)
+    }
+
+    pub fn finish_skipped_turn(&self, session: &str, turn: &str) -> Result<(), String> {
+        validate_id(session, "session")?;
+        let mut running = self.skipped.lock().unwrap_or_else(|e| e.into_inner());
+        if running.get(session).is_some_and(|entry| entry.turn == turn) {
+            let path = self.skipped_path(session);
+            if let Some(mut skipped) = read_skipped(&path)? {
+                if skipped.turn == turn {
+                    skipped.owner = None;
+                    write_json(&path, &skipped)?;
+                }
+            }
+            running.remove(session);
+        }
+        Ok(())
+    }
+
+    fn skipped_path(&self, session: &str) -> PathBuf {
+        self.session_dir(session).join("skipped-checkpoint.json")
     }
 
     fn session_dir(&self, session_id: &str) -> PathBuf {
@@ -143,10 +277,13 @@ impl Store {
             .iter()
             .enumerate()
             .filter_map(|(index, id)| {
-                let modified = std::fs::metadata(self.session_dir(id).join("turn-review.json"))
-                    .ok()?
-                    .modified()
-                    .ok()?;
+                let modified = [
+                    self.session_dir(id).join("turn-review.json"),
+                    self.skipped_path(id),
+                ]
+                .into_iter()
+                .filter_map(|path| std::fs::metadata(path).ok()?.modified().ok())
+                .max()?;
                 Some((modified, std::cmp::Reverse(index), id))
             })
             .max_by_key(|(modified, index, _)| (*modified, *index));
@@ -215,7 +352,12 @@ impl Store {
             }
         }
         let dir = self.session_dir(session_id);
-        let mut review = read_review(&dir)?
+        let skipped = self
+            .skipped_path(session_id)
+            .try_exists()
+            .map_err(|e| e.to_string())?;
+        let previous_review = if skipped { None } else { read_review(&dir)? };
+        let mut review = previous_review
             .filter(|saved| saved.cwd == path_to_js(&root))
             .unwrap_or(TurnReview {
                 cwd: path_to_js(&root),
@@ -263,22 +405,14 @@ impl Store {
         };
         // Publish the pending state first. A failed baseline must not leave the
         // previous turn's card underneath the new response.
-        review.active = Some(turn.clone());
+        cancellation::check()?;
+        let previous = review.active.replace(turn.clone());
         write_review(&dir, &review)?;
         let capture = (|| {
             review.repo = String::from_utf8(discovered?)
                 .map_err(|e| e.to_string())?
                 .trim_end_matches(['\r', '\n'])
                 .to_string();
-            // Shared checkouts can include another session's writes. Keep the
-            // recorded diff exact, but never offer to restore those turns.
-            for (other_dir, mut other) in self.active_turns(&root, session_id)? {
-                turn.shared = true;
-                if let Some(active) = other.active.as_mut() {
-                    active.shared = true;
-                }
-                write_review(&other_dir, &other)?;
-            }
             let reference = turn_ref(session_id, id, "before");
             if let Some(before) = &turn.before {
                 run_git(&root, &["update-ref", &reference, before])?;
@@ -294,12 +428,35 @@ impl Store {
                 }
             }
         })();
+        if matches!(cancellation::check(), Err(ref e) if e == "Stopped") {
+            // The provider never started. Restore the previous review so its
+            // pending edits remain available for the next baseline.
+            review.active = previous;
+            write_review(&dir, &review)?;
+            return Err("Stopped".into());
+        }
+        // An aborted preparation never started an agent in this checkout.
+        // Commit overlap only once the baseline attempt can proceed to the provider.
+        for (other_dir, mut other) in self.active_turns(&root, session_id)? {
+            turn.shared = true;
+            if let Some(ref mut other) = other {
+                if let Some(active) = other.active.as_mut() {
+                    active.shared = true;
+                }
+                write_review(&other_dir, other)?;
+            }
+        }
         match capture {
             Ok(oid) => turn.before = Some(oid),
             Err(error) => turn.error = Some(error),
         }
         review.active = Some(turn.clone());
         write_review(&dir, &review)?;
+        if skipped && turn.before.is_some() && turn.error.is_none() {
+            let mut running = self.skipped.lock().unwrap_or_else(|e| e.into_inner());
+            std::fs::remove_file(self.skipped_path(session_id)).map_err(|e| e.to_string())?;
+            running.remove(session_id);
+        }
         match turn.error {
             Some(error) => Err(error),
             None => Ok(()),
@@ -324,6 +481,11 @@ impl Store {
                     let indexes = self.index_dir()?;
                     capture_workspace(root, &repo, &turn_ref(session_id, id, "after"), &indexes)
                 });
+            // Leave the original active baseline intact if Stop interrupted
+            // capture. The next turn can finish it with the same edit evidence.
+            if captured.is_err() {
+                cancellation::check()?;
+            }
             match captured {
                 Ok(oid) => turn.after = Some(oid),
                 Err(error) => turn.error = Some(error),
@@ -501,6 +663,13 @@ impl Store {
         session_id: &str,
         cwd: &str,
     ) -> Result<Option<TurnReview>, String> {
+        if self
+            .skipped_path(session_id)
+            .try_exists()
+            .map_err(|e| e.to_string())?
+        {
+            return Err(cancellation::EXPIRED.into());
+        }
         let Some(review) = read_review(&self.session_dir(session_id))? else {
             return Ok(None);
         };
@@ -512,7 +681,7 @@ impl Store {
         &self,
         root: &Path,
         except: &str,
-    ) -> Result<Vec<(PathBuf, TurnReview)>, String> {
+    ) -> Result<Vec<(PathBuf, Option<TurnReview>)>, String> {
         let root = review_comparison_path(root);
         let mut active = Vec::new();
         if !self.root.exists() {
@@ -521,6 +690,22 @@ impl Store {
         for entry in std::fs::read_dir(&self.root).map_err(|e| e.to_string())? {
             let entry = entry.map_err(|e| e.to_string())?;
             if entry.file_name() == except {
+                continue;
+            }
+            if let Some(skipped) = read_skipped(&entry.path().join("skipped-checkpoint.json"))? {
+                let other = review_comparison_path(Path::new(&skipped.cwd));
+                let owner_running = skipped.owner.as_ref().is_some_and(TurnOwner::running);
+                let session = entry.file_name();
+                let running = self.skipped.lock().unwrap_or_else(|e| e.into_inner());
+                let stopped_here = running
+                    .get(session.to_string_lossy().as_ref())
+                    .is_some_and(|entry| entry.turn == skipped.turn && (entry.stopped)());
+                if owner_running
+                    && !stopped_here
+                    && (root.starts_with(&other) || other.starts_with(&root))
+                {
+                    active.push((entry.path(), None));
+                }
                 continue;
             }
             if let Some(review) = read_review(&entry.path())? {
@@ -532,7 +717,7 @@ impl Store {
                     .as_ref()
                     .is_some_and(|turn| turn.owner.as_ref().is_some_and(TurnOwner::running));
                 if running && (root.starts_with(&other) || other.starts_with(&root)) {
-                    active.push((entry.path(), review));
+                    active.push((entry.path(), Some(review)));
                 }
             }
         }
@@ -942,7 +1127,11 @@ fn git_command(root: &Path, args: &[&str]) -> Command {
 }
 
 fn checked_output(command: &mut Command) -> Result<Vec<u8>, String> {
-    let output = command.output().map_err(|e| e.to_string())?;
+    let output = if cancellation::active() {
+        cancellation::output(command, None)?
+    } else {
+        command.output().map_err(|e| e.to_string())?
+    };
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
@@ -994,6 +1183,14 @@ fn entry_path(entry: &[u8]) -> Result<&[u8], String> {
 }
 
 fn run_with_input(mut command: Command, input: Vec<u8>) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
+    if cancellation::active() {
+        let output = cancellation::output(&mut command, Some(input))?;
+        return Ok((
+            output.status.code().unwrap_or(-1),
+            output.stdout,
+            output.stderr,
+        ));
+    }
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1066,10 +1263,9 @@ fn capture_workspace(
         generation = bump_generation(indexes, &key, generation)?;
     }
     std::fs::File::create(&active).map_err(|e| e.to_string())?;
-    let _active = ActiveCapture(active);
     let index = index_file(indexes, &key, generation);
     let ignore_case = enabled_config(&config, b"core.ignorecase");
-    match capture_workspace_once(repo, reference, &index, head, &basis, ignore_case) {
+    let result = match capture_workspace_once(repo, reference, &index, head, &basis, ignore_case) {
         Err(error) if lost_index_lock(&error) || corrupt_index(&error) => {
             // Abandoning the path is the only safe recovery. A `git` child of
             // a killed app renames `<index>.lock` by path, so reusing the name
@@ -1085,7 +1281,14 @@ fn capture_workspace(
             )
         }
         result => result,
+    };
+    // A killed Git may have left a private index lock or a partial generation.
+    // Retain the existing recovery marker so the next capture picks a fresh
+    // generation without stealing a lock from an interrupted writer.
+    if result.is_ok() || cancellation::check().is_ok() {
+        let _ = std::fs::remove_file(active);
     }
+    result
 }
 
 fn needs_fresh_index(config: &[u8]) -> bool {
@@ -1107,13 +1310,6 @@ fn enabled_config(config: &[u8], key: &[u8]) -> bool {
             b"false" | b"off" | b"no" | b"0"
         )
     })
-}
-
-struct ActiveCapture(PathBuf);
-impl Drop for ActiveCapture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
 }
 
 fn has_exact_spelling(
@@ -1298,6 +1494,7 @@ impl CaptureGuard {
             .map_err(|e| format!("Could not open the capture guard {}: {e}", path.display()))?;
         let deadline = Instant::now() + timeout;
         loop {
+            cancellation::check()?;
             match file.try_lock() {
                 Ok(()) => return Ok(Self { _file: file }),
                 Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
@@ -1776,13 +1973,36 @@ fn read_blob(root: &Path, blob: Option<&Blob>) -> Result<FileState, String> {
     )?))
 }
 
+fn read_skipped(path: &Path) -> Result<Option<SkippedBaseline>, String> {
+    read_optional_json(path)
+}
+
 fn read_review(dir: &Path) -> Result<Option<TurnReview>, String> {
-    match std::fs::read(dir.join("turn-review.json")) {
+    let Some(mut review): Option<TurnReview> = read_optional_json(&dir.join("turn-review.json"))?
+    else {
+        return Ok(None);
+    };
+    for turn in review.active.iter_mut().chain(review.latest.iter_mut()) {
+        validate_id(&turn.id, "turn")?;
+        if !turn.shared
+            && dir
+                .join(format!("{}.shared", turn.id))
+                .try_exists()
+                .map_err(|e| e.to_string())?
+        {
+            turn.shared = true;
+        }
+    }
+    Ok(Some(review))
+}
+
+fn read_optional_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
+    match std::fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes)
             .map(Some)
             .map_err(|e| e.to_string()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
     }
 }
 

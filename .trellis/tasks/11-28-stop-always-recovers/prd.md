@@ -39,6 +39,15 @@ helps.
 
 ## Acceptance criteria
 
+- [ ] With a persistent blocking Git filter, Stop releases the capture and the following
+      local send reaches a Claude stream-json transport, returns a reply and saves both prompts.
+      A starting capture that exceeds 30 s can skip undo for that turn.
+- [ ] On Windows, stop a launcher that parents both a session CLI and a shared reclaude
+      daemon. The existing peer receives another reply over its open connection, and the
+      replacement session receives a reply.
+- [ ] Recovery preserves the visible prompt and attachments, same-length stored updates
+      and durable follow-up acceptance. Reopening an interrupted turn shows cancelled tools.
+
 - [ ] GPUI test: a local turn whose worker never sends `finished` ends as stopped
       `STOP_GRACE` after Stop; `busy` and `stopping` are false; a new message can be sent and
       starts a new turn.

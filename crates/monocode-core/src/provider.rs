@@ -54,10 +54,11 @@ pub fn retire_session(session: i64) {
     process::bump_epoch(session);
     // The sweeps lock the pools and a Windows `Wire` drop blocks: never on the caller.
     // Snapshot now: a turn started after this call must not be signalled.
-    let snapshot = process::session_pids(session);
+    let snapshot = process::session_processes(session);
     thread::spawn(move || {
-        let mut retiring = parked::retire_session(session);
-        retiring.extend(opencode::retire_session(session));
+        let pids: std::collections::HashSet<u32> = snapshot.iter().map(|p| p.pid).collect();
+        let mut retiring = parked::retire_session(session, &pids);
+        retiring.extend(opencode::retire_session(session, &pids));
         process::retire_session_processes(snapshot, retiring);
     });
 }

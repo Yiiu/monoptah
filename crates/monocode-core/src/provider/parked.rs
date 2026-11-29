@@ -644,8 +644,10 @@ fn park_cancelled(wire: Wire, protocol: Protocol, binding: &Binding, epoch: u64)
 
 /// Remove and return the warm processes owned by `session`, and the pids of
 /// those entries. Dropping the entries retires them gracefully.
-pub(super) fn retire_session(session: i64) -> Vec<u32> {
-    let retired = remove_idle_entries(idle_pool(), |entry| entry.owner == Some(session));
+pub(super) fn retire_session(session: i64, pids: &std::collections::HashSet<u32>) -> Vec<u32> {
+    let retired = remove_idle_entries(idle_pool(), |entry| {
+        entry.owner == Some(session) && pids.contains(&entry.wire.child.id())
+    });
     let pids = retired.iter().map(|p| p.wire.child.id()).collect();
     if !retired.is_empty() {
         thread::spawn(move || drop(retired));

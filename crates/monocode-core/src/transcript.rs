@@ -56,6 +56,26 @@ impl Row {
     pub fn is_prompt(&self) -> bool {
         matches!(self.role.as_str(), "user" | "mono-system")
     }
+
+    /// Close an outstanding tool on Stop, preserving partial output and any
+    /// provider fields a newer build may have written into its JSON.
+    pub fn cancel_running_tool(&mut self) -> bool {
+        if self.role != "tool" {
+            return false;
+        }
+        let Ok(mut call) = serde_json::from_str::<serde_json::Value>(&self.text) else {
+            return false;
+        };
+        if call["state"] != "running" {
+            return false;
+        }
+        call["state"] = "cancelled".into();
+        if call["output"] == "" {
+            call["output"] = "Cancelled".into();
+        }
+        self.text = call.to_string();
+        true
+    }
 }
 
 /// Whole messages, newest first. A paged transcript may start in the middle

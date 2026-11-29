@@ -1,0 +1,273 @@
+use super::*;
+use gpui::{TestAppContext, WindowHandle};
+use monocode_core::{provider::Kind, store::Store};
+use std::{
+    fs,
+    path::PathBuf,
+    process::Command,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+/// A separate process that only replies after it reads the submitted marker on stdin.
+/// Use an isolated project and Claude config for both conversations.
+struct Project(PathBuf);
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Project {
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(monocode_core::mono::new_id());
+        fs::create_dir(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn install_transport(&self) -> PathBuf {
+        let script = self.0.join("reply.py");
+        fs::write(
+            &script,
+            r#"#!/usr/bin/env python3
+import json, re, sys, uuid
+session = str(uuid.uuid4())
+def emit(frame):
+    print(json.dumps(frame), flush=True)
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg["type"] == "control_request":
+        emit({"type":"control_response","response":{"subtype":"success","request_id":msg["request_id"],"response":{}}})
+    if msg["type"] == "user":
+        marker = re.search(r"check-[abc]\b", json.dumps(msg["message"]["content"])).group()
+        answer = "received " + marker
+        emit({"type":"assistant","session_id":session,"message":{"role":"assistant","content":[{"type":"text","text":answer}]}})
+        emit({"type":"result","subtype":"success","session_id":session,"result":answer})
+        break
+"#,
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+            script
+        }
+        #[cfg(windows)]
+        {
+            let wrapper = self.0.join("claude-test.cmd");
+            fs::write(&wrapper, "@python -u \"%~dp0reply.py\"\r\n").unwrap();
+            wrapper
+        }
+    }
+
+    fn install_stuck_filter(&self) {
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .current_dir(&self.0)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["init", "-q"]);
+        git(&[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "base",
+        ]);
+        let filter = if cfg!(windows) {
+            "python .git/filter.py"
+        } else {
+            "python3 .git/filter.py"
+        };
+        git(&["config", "filter.stuck.clean", filter]);
+        git(&["config", "filter.stuck.required", "true"]);
+        fs::write(self.0.join(".gitattributes"), "sample.txt filter=stuck\n").unwrap();
+        fs::write(self.0.join("sample.txt"), "exercise the filter").unwrap();
+        fs::write(
+            self.0.join(".git/filter.py"),
+            "import time\nwith open('.git/attempts','ab') as f: f.write(b'x')\ntime.sleep(60)\n",
+        )
+        .unwrap();
+    }
+}
+
+fn chat(
+    cx: &mut TestAppContext,
+    store: &crate::runtime::Database,
+    project: &Project,
+) -> WindowHandle<Conversation> {
+    let summary = locked(store)
+        .unwrap()
+        .create("claude", project.0.to_str().unwrap())
+        .unwrap();
+    cx.update(|cx| {
+        cx.open_window(Default::default(), |_, cx| {
+            cx.new(|cx| {
+                let mut view = Conversation::new(summary, store.clone(), cx);
+                view.loaded = true;
+                view.settings.text_only = true;
+                view.settings.environment.insert(
+                    "CLAUDE_CONFIG_DIR".into(),
+                    project.0.join("config").to_string_lossy().into_owned(),
+                );
+                view
+            })
+        })
+        .unwrap()
+    })
+}
+
+fn send(window: &WindowHandle<Conversation>, text: &str, cx: &mut TestAppContext) {
+    window
+        .update(cx, |view, _, cx| {
+            view.input
+                .update(cx, |input, cx| input.set_text(text.into(), cx));
+            view.send(cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn expect_reply(window: &WindowHandle<Conversation>, marker: &str, cx: &mut TestAppContext) {
+    window
+        .read_with(cx, |view, cx| {
+            let receipt = format!("received {marker}");
+            let history = locked(&view.store).unwrap().load(view.summary.id).unwrap();
+            for rows in [&history.rows[..], view.transcript.read(cx).source_rows()] {
+                assert!(
+                    rows.iter()
+                        .any(|r| r.role == "assistant" && r.text == receipt),
+                    "provider reply missing; status={}",
+                    view.status
+                );
+            }
+            assert!(!view.busy && !view.stopping);
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn forced_stop_then_send_reaches_claude_and_the_other_chat_still_replies(cx: &mut TestAppContext) {
+    let project = Project::new();
+    let transport = project.install_transport();
+    let _restore = crate::shell::surface_tests::NoClis::new();
+    // NoClis restores the environment. Native tests run one per process or serially.
+    unsafe { std::env::set_var("MONOCODE_CLAUDE_BINARY", &transport) };
+    assert_eq!(
+        monocode_core::provider::resolve(Kind::Claude),
+        Some(transport)
+    );
+    let store = Arc::new(Mutex::new(
+        Store::open_monocode(&project.0.join("test.db")).unwrap(),
+    ));
+    cx.update(input::bind);
+    let affected_project = Project::new();
+    affected_project.install_stuck_filter();
+    let checkpoints = monocode_core::checkpoint::Store::new(project.0.join("checkpoints"));
+    let stuck = chat(cx, &store, &affected_project);
+    let neighbour = chat(cx, &store, &project);
+    stuck
+        .update(cx, |v, _, _| v.hold_turn_worker = true)
+        .unwrap();
+    send(&stuck, "stopped before delivery", cx);
+    send(&neighbour, "check-a", cx);
+    expect_reply(&neighbour, "check-a", cx);
+
+    // Run the blocked worker on a real OS thread. Withhold its updates so Stop
+    // must also take the UI deadline path, even when the Git cleanup succeeds.
+    let worker_checkpoints = checkpoints.clone();
+    let worker = stuck
+        .read_with(cx, |v, _| {
+            let lease = v.turn_lease.clone().unwrap();
+            let (summary, settings, store, cancel) = (
+                v.summary.clone(),
+                v.settings.clone(),
+                v.store.clone(),
+                v.cancel.clone(),
+            );
+            std::thread::spawn(move || {
+                let (_control, controls) = std::sync::mpsc::channel();
+                let (updates, _unpublished) = async_channel::unbounded();
+                crate::runtime::with_test_checkpoint(
+                    worker_checkpoints,
+                    Duration::from_secs(45),
+                    || {
+                        crate::runtime::run_leased_turn(
+                            lease,
+                            summary,
+                            "stopped before delivery".into(),
+                            settings,
+                            controls,
+                            store,
+                            cancel,
+                            updates,
+                        );
+                    },
+                );
+            })
+        })
+        .unwrap();
+    let attempts = affected_project.0.join(".git/attempts");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !attempts.exists() {
+        assert!(
+            !worker.is_finished() && Instant::now() < deadline,
+            "first turn did not reach Git"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    stuck
+        .update(cx, |v, _, cx| {
+            v.stop(cx);
+            v.hold_turn_worker = false;
+            assert!(v.stopping);
+        })
+        .unwrap();
+    cx.executor().advance_clock(STOP_GRACE);
+    cx.run_until_parked();
+    worker.join().unwrap();
+    // Leave the broken filter installed. A second capture must time out and
+    // the normal worker must still send the replacement prompt to the CLI.
+    crate::runtime::with_test_checkpoint(checkpoints.clone(), Duration::from_secs(4), || {
+        send(&stuck, "check-b", cx);
+    });
+    assert!(
+        fs::read(attempts).unwrap().len() >= 2,
+        "replacement did not retry the checkpoint"
+    );
+    expect_reply(&stuck, "check-b", cx);
+    stuck
+        .read_with(cx, |v, _| {
+            let reason = checkpoints
+                .status(&v.summary.id.to_string(), &v.summary.cwd)
+                .unwrap_err();
+            assert!(reason.contains("timed out"), "{reason}");
+            let saved = locked(&v.store).unwrap().load(v.summary.id).unwrap();
+            let prompts: Vec<_> = saved
+                .rows
+                .iter()
+                .filter(|r| r.is_prompt())
+                .map(|r| r.text.as_str())
+                .collect();
+            assert_eq!(prompts, ["stopped before delivery", "check-b"]);
+        })
+        .unwrap();
+    send(&neighbour, "check-c", cx);
+    expect_reply(&neighbour, "check-c", cx);
+}
