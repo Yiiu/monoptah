@@ -1145,30 +1145,16 @@ impl Store {
                 })
             })
             .map_err(|e| e.to_string())?;
-        let mut rows = rows
+        let rows = rows
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
+        let mut transcript = Transcript { rows };
         // Pre-timestamp histories recorded completion and duration per run.
         // Recover their start time where known, leaving undated history undated.
         if let Ok(Some(settings)) = self.agent_settings(session) {
-            for (turn, info) in settings.turns {
-                if turn > rows.len() {
-                    continue;
-                }
-                let mut prompt = turn;
-                while prompt > 0 && rows[prompt - 1].is_prompt() {
-                    prompt -= 1;
-                }
-                if let Some(row) = rows.get_mut(prompt) {
-                    if row.sent_at.is_none() {
-                        row.sent_at = info
-                            .completed_at
-                            .and_then(|at| at.checked_sub(info.duration_ms));
-                    }
-                }
-            }
+            transcript.restore_prompt_times(&settings.turns);
         }
-        Ok(Transcript { rows })
+        Ok(transcript)
     }
     pub fn write_rows(&mut self, session: i64, start: usize, rows: &[Row]) -> Result<(), String> {
         self.write_rows_with_message(session, start, rows, None)
@@ -1637,6 +1623,19 @@ impl Store {
         tx.execute("DELETE FROM native_sessions WHERE id=?1", [id])
             .map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())
+    }
+    /// The current local provider and its resume ID, including sessions hidden from the sidebar.
+    pub fn local_provider_binding(&self, id: i64) -> Result<(String, Option<String>), String> {
+        let query = if self.shared.is_some() {
+            "SELECT harness,provider_session_id FROM sessions WHERE id=?1"
+        } else {
+            "SELECT provider,provider_id FROM native_sessions WHERE id=?1"
+        };
+        self.conn
+            .query_row(query, [self.persisted_session_id(id)?], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .map_err(|e| e.to_string())
     }
     pub fn provider_id(&self, id: i64, provider_id: &str) -> Result<(), String> {
         if self.shared.is_some() {

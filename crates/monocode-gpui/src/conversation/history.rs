@@ -221,6 +221,131 @@ impl Conversation {
         }
         suspended
     }
+    /// The retiring writer has been fenced. Recover its accepted message and rows
+    /// together before allowing the next worker to choose its append position.
+    fn resync_stopped_turn(&mut self, retry: bool, cx: &mut Context<Self>) {
+        self.loading = true;
+        let id = self.summary.id;
+        let store = self.store.clone();
+        let mono = self.settings.mono.is_some();
+        let view = self.transcript.read(cx);
+        let (start, shown) = view.live_window_rows();
+        let shown = shown.to_vec();
+        let cursor = view.older_history_cursor();
+        let sending = self.follow_ups.sending.clone();
+        let stopped_turns = self.settings.turns.clone();
+        let anchor = self.history_preparation_anchor(cx);
+        let delay = retry.then(|| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(200))
+        });
+        let work = cx.background_executor().spawn(async move {
+            if let Some(delay) = delay {
+                delay.await;
+            }
+            let (history, before, delivery, binding, settings) = {
+                let mut store = locked(&store)?;
+                let mut history = store.load(id)?;
+                let before = store.history_before(id)?;
+                let binding = store.local_provider_binding(id)?;
+                let settings = store.agent_settings(id)?.unwrap_or_default();
+                if before == cursor {
+                    let merged = reconcile_stopped_rows(&mut history.rows, start, &shown);
+                    let cancelled =
+                        cancel_stopped_tools(&mut history.rows, start, &shown, &settings.turns);
+                    if let Some(changed) = merged.into_iter().chain(cancelled).min() {
+                        store.write_rows(id, changed, &history.rows[changed..])?;
+                    }
+                }
+                // The view's stopped receipt is saved only after the confirmed
+                // provider binding is recovered. Apply its timestamps to this read too.
+                if !store.uses_monocode_schema() {
+                    history.restore_prompt_times(&stopped_turns);
+                }
+                let delivery = sending
+                    .map(|message| {
+                        store
+                            .message_delivered(id, &message)
+                            .map(|accepted| (message, accepted))
+                    })
+                    .transpose()?;
+                (history, before, delivery, binding, settings)
+            };
+            Ok::<_, String>((
+                crate::transcript::PreparedHistory::at(history.rows, mono, anchor),
+                before,
+                delivery,
+                binding,
+                settings,
+            ))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.loading = false;
+                match result {
+                    Ok((history, before, delivery, (provider, provider_id), settings)) => {
+                        // An incoming turn can have completed its handoff on disk before
+                        // the view saw the update. Replaying that handoff would reset its
+                        // newly captured session ID. A newer user selection owns its switch.
+                        if this.summary.provider == provider
+                            && this.settings.account.id == settings.account.id
+                            && this.settings.revision == settings.revision
+                            && this.settings.pending_provider_switch.is_some()
+                            && settings.pending_provider_switch.is_none()
+                        {
+                            this.settings.pending_provider_switch = None;
+                            this.settings.handoff = settings.handoff;
+                        }
+                        this.set_provider_binding(&provider, &settings.account.id, provider_id);
+                        if let Some(pending) = settings.pending_provider_switch {
+                            this.set_provider_binding(
+                                &pending.from,
+                                &pending.account.id,
+                                pending.provider_id,
+                            );
+                        }
+                        this.save_settings(cx);
+                        let pager = this.history_pager();
+                        this.transcript.update(cx, |view, cx| {
+                            view.restore_prepared_history(history, cx);
+                            view.set_history_pager(before, Some(pager));
+                        });
+                        if let Some((id, accepted)) = delivery {
+                            if accepted {
+                                this.follow_up_delivered(&id, cx);
+                            } else {
+                                this.stopped_before_receipt(&id, cx);
+                            }
+                        }
+                        this.recovering_stop = false;
+                        this.history_unloaded = false;
+                        this.status = FORCED_STOP_STATUS.into();
+                        this.sync_review(cx);
+                        if let Some((row, query)) = this.pending_search.take() {
+                            this.reveal_search(row, query, cx);
+                        }
+                        this.run_history_actions(cx);
+                        this.pump_follow_ups(cx);
+                        this.mono_flush_external(cx);
+                    }
+                    Err(error) => {
+                        this.status = error;
+                        // A Send that arrived during this read already queued its action.
+                        // Retry the read once, leaving the action in place until it succeeds.
+                        if !retry
+                            && (!this.history_actions.is_empty() || this.pending_search.is_some())
+                        {
+                            this.resync_stopped_turn(true, cx);
+                        }
+                    }
+                }
+                cx.emit(SessionChanged);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
     /// Restore only the payload. A history cache miss must not replace live
     /// settings, queued state, composer text, attachments or provider controls.
     pub(super) fn reload_history(&mut self, cx: &mut Context<Self>) {
@@ -229,6 +354,10 @@ impl Conversation {
             return;
         }
         if self.loading || !self.history_unloaded {
+            return;
+        }
+        if self.recovering_stop {
+            self.resync_stopped_turn(false, cx);
             return;
         }
         self.loading = true;
@@ -288,6 +417,82 @@ impl Conversation {
         })
         .detach();
     }
+}
+
+/// Ordinary streaming rows can be painted before a save. Keep the unsaved suffix
+/// (including a prompt's attachments) and longer streamed text. Saved tool states,
+/// receipts and edits to rows already present in storage remain authoritative.
+fn reconcile_stopped_rows(
+    rows: &mut Vec<monocode_core::transcript::Row>,
+    start: usize,
+    shown: &[monocode_core::transcript::Row],
+) -> Option<usize> {
+    let prompt = shown.first().filter(|row| row.first && row.is_prompt())?;
+    let stored = rows.get(start..)?;
+    // Do not append rows belonging to a different turn if another window changed
+    // the history. On a never-started turn there is no stored prompt to compare.
+    if stored.len() > shown.len()
+        || stored.first().is_some_and(|row| row != prompt)
+        || stored
+            .iter()
+            .zip(shown)
+            .any(|(a, b)| a.role != b.role || a.first != b.first)
+    {
+        return None;
+    }
+    let mut changed = None;
+    for (offset, (saved, visible)) in rows[start..].iter_mut().zip(shown).enumerate() {
+        if matches!(saved.role.as_str(), "assistant" | "reasoning")
+            && visible.text.len() > saved.text.len()
+            && visible.text.starts_with(&saved.text)
+        {
+            saved.text.clone_from(&visible.text);
+            changed.get_or_insert(start + offset);
+        }
+    }
+    let overlap = rows.len() - start;
+    if overlap < shown.len() {
+        changed.get_or_insert(rows.len());
+        rows.extend_from_slice(&shown[overlap..]);
+    }
+    changed
+}
+
+/// A steer belongs to the original worker. A new prompt persisted by another
+/// window does not. For an unseen follow-up consult its durable joined-turn receipt.
+fn cancel_stopped_tools(
+    rows: &mut [monocode_core::transcript::Row],
+    start: usize,
+    shown: &[monocode_core::transcript::Row],
+    turns: &std::collections::HashMap<usize, monocode_core::agent::TurnInfo>,
+) -> Option<usize> {
+    let tail = rows.get_mut(start..)?;
+    if !shown
+        .first()
+        .is_some_and(|r| r.is_prompt() && tail.first() == Some(r))
+    {
+        return None;
+    }
+    let mut end = tail.len();
+    let unseen: Vec<_> = (1..end)
+        .filter(|&i| tail[i].first && tail[i].is_prompt() && shown.get(i) != Some(&tail[i]))
+        .collect();
+    if !unseen.is_empty() {
+        let receipt =
+            |i: usize| start + i + tail[i..].iter().take_while(|row| row.is_prompt()).count();
+        let root = receipt(0);
+        end = unseen
+            .into_iter()
+            .find(|&i| turns.get(&receipt(i)).and_then(|info| info.joined_turn) != Some(root))
+            .unwrap_or(end);
+    }
+    let mut changed = None;
+    for (i, row) in tail[..end].iter_mut().enumerate() {
+        if row.cancel_running_tool() {
+            changed.get_or_insert(start + i);
+        }
+    }
+    changed
 }
 
 #[cfg(test)]

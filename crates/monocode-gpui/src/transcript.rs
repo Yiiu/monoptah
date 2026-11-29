@@ -1101,6 +1101,11 @@ impl TranscriptView {
     pub(crate) fn source_rows(&self) -> &[Row] {
         &self.source[self.base..]
     }
+    /// The current turn in the store's window coordinates, excluding older pages.
+    pub(crate) fn live_window_rows(&self) -> (usize, &[Row]) {
+        let start = self.live_start.clamp(self.base, self.source.len());
+        (start - self.base, &self.source[start..])
+    }
     /// Every loaded row, older pages included, numbered as this view's turns
     /// and response actions are.
     pub(crate) fn history_rows(&self) -> &[Row] {
@@ -2968,22 +2973,9 @@ impl TranscriptView {
             .iter()
             .rposition(Row::is_prompt)
             .map_or(0, |at| at + 1);
-        for (ix, row) in self
-            .source
-            .iter_mut()
-            .enumerate()
-            .skip(start)
-            .filter(|(_, row)| row.role == "tool")
-        {
-            if let Ok(mut tool) = serde_json::from_str::<ToolCall>(&row.text)
-                && tool.state == ToolState::Running
-            {
-                tool.state = ToolState::Cancelled;
-                if tool.output.is_empty() {
-                    tool.output = "Cancelled".into();
-                }
-                let previous_bytes = row.text.len();
-                row.text = serde_json::to_string(&tool).unwrap_or_else(|_| row.text.clone());
+        for (ix, row) in self.source.iter_mut().enumerate().skip(start) {
+            let previous_bytes = row.text.len();
+            if row.cancel_running_tool() {
                 self.tool_agents.remove(&ix);
                 self.source_bytes = self
                     .source_bytes

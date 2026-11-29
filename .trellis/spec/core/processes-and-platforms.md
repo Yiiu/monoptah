@@ -157,7 +157,19 @@ worker thread, never in a GPUI render/input handler (`provider.rs` header).
   `configure_child`, `isolate`). Every target must build: CI runs clippy and tests on Linux and
   Windows; macOS-only code is checked locally (`npm run native:check:mac`).
 - Process trees: Unix signals the process group (`libc::kill(-pid, ...)`); Windows uses
-  `taskkill /PID <pid> /T /F` with `CREATE_NO_WINDOW` (`process::terminate`).
+  `taskkill /PID <pid> /T /F` with `CREATE_NO_WINDOW` through `process::kill_tree`, which
+  waits at most 5 s (`TASKKILL_LIMIT`, then the `taskkill` is killed). A provider worker that
+  Stop waits for runs it in `terminate` (Windows `Drop for Wire`), so it must stay bounded.
+  A Windows `reclaude.exe` launcher can parent both a per-session `claude.exe` and the
+  proxy used by other sessions. Retire the launcher and the identified Claude branch while
+  preserving the shared proxy. Capture process identities before the asynchronous cleanup
+  so a replacement turn can start while the old one is being reaped.
+- A checkpoint Git command can run repository filters. A stopped turn must release the
+  checkpoint lock even when a filter is still waiting. A local chat gives the complete
+  starting capture 30 s, including time spent waiting for that lock. On expiry it can send
+  without an undo baseline for the turn. Keep the earlier baseline ineligible for undo and
+  retain protection for any overlapping edits in the same checkout. Exercise this with a
+  real blocked filter that remains configured for the next send.
 - Data dirs: macOS `~/Library/Application Support`, Windows `%APPDATA%` (WebView2 data under
   `%LOCALAPPDATA%`), Linux `$XDG_DATA_HOME` or `~/.local/share`
   (`store/monocode_import.rs::monocode_database`, `credential_guard.rs`).

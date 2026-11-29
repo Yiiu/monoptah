@@ -2,6 +2,9 @@
 use std::process::Command;
 
 pub mod guard;
+pub(crate) mod owner;
+#[cfg(windows)]
+mod windows_tree;
 
 /// Give the child the ordinary process mask. A GUI executor's worker may block
 /// signals and exec preserves that mask; Tokio-based children then never receive
@@ -85,14 +88,59 @@ pub fn terminate(child: &mut std::process::Child) {
     }
     #[cfg(windows)]
     {
-        let mut kill = Command::new("taskkill");
-        kill.args(["/PID", &child.id().to_string(), "/T", "/F"]);
-        use std::os::windows::process::CommandExt;
-        kill.creation_flags(CREATE_NO_WINDOW);
-        let _ = kill.status();
+        // Reuse the identity recorded at spawn even if the launcher exited first.
+        let target = active()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&child.id())
+            .and_then(|slot| slot.target.windows.clone());
+        if let Some(target) = target.or_else(|| windows_tree::Target::open(child.id())) {
+            target.terminate();
+        }
     }
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// How long a `taskkill` of a process tree may run. The callers include a provider
+/// worker that a Stop is waiting for, so it must never block without a bound.
+#[cfg(windows)]
+const TASKKILL_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// `taskkill /T /F` of `pid` and its tree, given at most `TASKKILL_LIMIT`.
+#[cfg(windows)]
+fn kill_tree(pid: u32) {
+    use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
+    let mut kill = Command::new("taskkill");
+    kill.args(["/PID", &pid.to_string(), "/T", "/F"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    kill.creation_flags(CREATE_NO_WINDOW);
+    if let Ok(mut child) = kill.spawn() {
+        wait_bounded(&mut child, TASKKILL_LIMIT);
+    }
+}
+
+/// Wait for `child` for at most `limit`, then kill and reap it. True when it
+/// exited by itself.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn wait_bounded(child: &mut std::process::Child, limit: std::time::Duration) -> bool {
+    let deadline = std::time::Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return true,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20))
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
 }
 
 /// How long a provider whose stdin was closed may take to exit by itself.
@@ -127,8 +175,18 @@ pub fn retire(mut child: std::process::Child) {
 /// moved. `after` runs once the process is gone (to join pipe readers).
 #[cfg(unix)]
 pub(crate) fn retire_pid(pid: u32, after: impl FnOnce()) {
+    retire_pid_with_status(pid);
+    after();
+}
+
+/// Return the status from the existing reap. A diagnostic observer must never
+/// reap the PID on a separate thread before retirement has signalled its group.
+#[cfg(unix)]
+pub(crate) fn retire_pid_with_status(pid: u32) -> Option<std::process::ExitStatus> {
+    use std::os::unix::process::ExitStatusExt;
     let pid = pid as libc::pid_t;
-    let exited = |within: std::time::Duration| {
+    let mut exit_status = None;
+    let mut exited = |within: std::time::Duration| {
         let deadline = std::time::Instant::now() + within;
         loop {
             let mut status = 0;
@@ -137,7 +195,11 @@ pub(crate) fn retire_pid(pid: u32, after: impl FnOnce()) {
                     std::thread::sleep(std::time::Duration::from_millis(20))
                 }
                 0 => return false,
-                // Reaped now, or already reaped / not our child.
+                reaped if reaped == pid => {
+                    exit_status = Some(std::process::ExitStatus::from_raw(status));
+                    return true;
+                }
+                // Already reaped or not our child.
                 _ => return true,
             }
         }
@@ -147,12 +209,14 @@ pub(crate) fn retire_pid(pid: u32, after: impl FnOnce()) {
         if !exited(TERM_GRACE) {
             unsafe { libc::kill(-pid, libc::SIGKILL) };
             let mut status = 0;
-            unsafe { libc::waitpid(pid, &mut status, 0) };
+            if unsafe { libc::waitpid(pid, &mut status, 0) } == pid {
+                exit_status = Some(std::process::ExitStatus::from_raw(status));
+            }
         }
     }
     // The leader has finished its own writes. Clear any helpers it left behind.
     unsafe { libc::kill(-pid, libc::SIGKILL) };
-    after();
+    exit_status
 }
 
 use std::cell::Cell;
@@ -166,9 +230,19 @@ pub struct Agent {
     /// Birth stamp at spawn; a reused PID no longer matches it.
     pub identity: Option<String>,
 }
-/// A registered child. `session` survives going idle so an app session can
-/// still find the warm process it owns; `agent` is only set while it works.
+/// A snapshot of a single child for asynchronous process retirement.
+#[derive(Clone)]
+pub(crate) struct ProcessTarget {
+    pub(crate) pid: u32,
+    // Keeping the process object alive prevents Windows from recycling this PID
+    // between the synchronous session snapshot and its asynchronous retirement.
+    #[cfg(windows)]
+    windows: Option<windows_tree::Target>,
+}
+
+/// A child's session survives going idle; its agent is listed only while it works.
 struct Slot {
+    target: ProcessTarget,
     session: Option<i64>,
     agent: Option<Agent>,
 }
@@ -232,9 +306,15 @@ pub(crate) fn register(pid: u32) -> Registration {
         pid,
         identity: crate::resources::identity(pid),
     });
+    let target = ProcessTarget {
+        pid,
+        #[cfg(windows)]
+        windows: windows_tree::Target::open(pid),
+    };
     active().lock().unwrap_or_else(|e| e.into_inner()).insert(
         pid,
         Slot {
+            target,
             session: OWNER.get(),
             agent,
         },
@@ -299,15 +379,16 @@ pub(crate) fn may_park(epoch: u64) -> bool {
 }
 
 /// Pids still registered to `session` (running or warm).
-pub(crate) fn session_pids(session: i64) -> Vec<u32> {
+pub(crate) fn session_processes(session: i64) -> Vec<ProcessTarget> {
     active()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .filter(|(_, slot)| slot.session == Some(session))
-        .map(|(pid, _)| *pid)
+        .values()
+        .filter(|slot| slot.session == Some(session))
+        .map(|slot| slot.target.clone())
         .collect()
 }
+#[cfg(unix)]
 fn is_registered(pid: u32) -> bool {
     active()
         .lock()
@@ -325,7 +406,7 @@ pub(crate) fn bump_epoch(session: i64) {
         .or_insert(0) += 1;
 }
 
-/// Terminate the `snapshot` pids (taken from `session_pids` right after
+/// Terminate the `snapshot` pids (taken from `session_processes` right after
 /// `bump_epoch`, so a later turn's process is never in it) on a background
 /// thread, after the pool sweeps.
 /// `already_retiring` are pids whose owner (a dropped pool entry) retires them.
@@ -334,18 +415,19 @@ pub(crate) fn bump_epoch(session: i64) {
 /// process group (MCP helpers such as `visual-mcp` share it). Only pids still
 /// in the registry are signalled (our own children, not yet released by their
 /// owner); a tiny window between reaping and unregistering remains. Windows:
-/// `taskkill /T /F` kills the tree. Elsewhere: no-op.
-pub(crate) fn retire_session_processes(snapshot: Vec<u32>, already_retiring: Vec<u32>) {
-    let pids: Vec<u32> = snapshot
+/// retire the session's tree, preserving a launcher's shared proxy. Elsewhere: no-op.
+pub(crate) fn retire_session_processes(snapshot: Vec<ProcessTarget>, already_retiring: Vec<u32>) {
+    let targets: Vec<_> = snapshot
         .into_iter()
-        .filter(|pid| !already_retiring.contains(pid))
+        .filter(|target| !already_retiring.contains(&target.pid))
         .collect();
-    if pids.is_empty() {
+    if targets.is_empty() {
         return;
     }
     std::thread::spawn(move || {
         #[cfg(unix)]
         {
+            let pids: Vec<_> = targets.iter().map(|target| target.pid).collect();
             for pid in &pids {
                 if is_registered(*pid) {
                     unsafe { libc::kill(*pid as i32, libc::SIGTERM) };
@@ -365,17 +447,13 @@ pub(crate) fn retire_session_processes(snapshot: Vec<u32>, already_retiring: Vec
             }
         }
         #[cfg(windows)]
-        for pid in &pids {
-            if is_registered(*pid) {
-                let mut c = Command::new("taskkill");
-                c.args(["/PID", &pid.to_string(), "/T", "/F"]);
-                use std::os::windows::process::CommandExt;
-                c.creation_flags(CREATE_NO_WINDOW);
-                let _ = c.status();
+        for target in targets {
+            if let Some(process) = target.windows {
+                process.terminate();
             }
         }
         #[cfg(not(any(unix, windows)))]
-        let _ = pids;
+        let _ = targets;
     });
 }
 
@@ -386,37 +464,32 @@ pub(crate) fn retire_session_processes(snapshot: Vec<u32>, already_retiring: Vec
 /// (Claude Code) can finish; only what is still running after that is killed.
 pub fn shutdown_all() {
     QUITTING.store(true, std::sync::atomic::Ordering::SeqCst);
-    let registered = || -> Vec<u32> {
+    let registered = || -> Vec<ProcessTarget> {
         active()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .keys()
-            .copied()
+            .values()
+            .map(|slot| slot.target.clone())
             .collect()
     };
     #[cfg(unix)]
     {
-        for pid in registered() {
-            unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+        for target in registered() {
+            unsafe { libc::kill(target.pid as i32, libc::SIGTERM) };
         }
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         while !registered().is_empty() && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }
-    let pids = registered();
-    for pid in pids {
+    for target in registered() {
         #[cfg(unix)]
         unsafe {
-            libc::kill(-(pid as i32), libc::SIGKILL);
+            libc::kill(-(target.pid as i32), libc::SIGKILL);
         }
         #[cfg(windows)]
-        {
-            let mut c = Command::new("taskkill");
-            c.args(["/PID", &pid.to_string(), "/T", "/F"]);
-            use std::os::windows::process::CommandExt;
-            c.creation_flags(CREATE_NO_WINDOW);
-            let _ = c.status();
+        if let Some(process) = target.windows {
+            process.terminate();
         }
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
@@ -563,6 +636,49 @@ mod tests {
                 String::from_utf8_lossy(&output.stdout)
             );
         }
+    }
+}
+
+#[cfg(all(test, any(unix, windows)))]
+mod bounded_wait_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn sleeper(seconds: u32) -> std::process::Child {
+        #[cfg(windows)]
+        let mut command = {
+            // `timeout` needs a console; ping waits about a second per echo.
+            let mut command = Command::new("ping");
+            command.args(["-n", &(seconds + 1).to_string(), "127.0.0.1"]);
+            command
+        };
+        #[cfg(unix)]
+        let mut command = {
+            let mut command = Command::new("sleep");
+            command.arg(seconds.to_string());
+            command
+        };
+        configure_child(&mut command);
+        command
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        command.spawn().unwrap()
+    }
+
+    #[test]
+    fn a_child_past_its_limit_is_killed_and_reaped() {
+        let mut child = sleeper(30);
+        let started = Instant::now();
+        assert!(!wait_bounded(&mut child, Duration::from_millis(300)));
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(child.try_wait().unwrap().is_some(), "reaped");
+    }
+
+    #[test]
+    fn a_child_that_exits_in_time_reports_it() {
+        let mut child = sleeper(0);
+        assert!(wait_bounded(&mut child, Duration::from_secs(20)));
     }
 }
 

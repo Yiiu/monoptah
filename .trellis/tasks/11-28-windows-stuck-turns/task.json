@@ -1,0 +1,32 @@
+{
+  "id": "windows-stuck-turns",
+  "name": "windows-stuck-turns",
+  "title": "Windows stuck turns: always recoverable, visible and logged",
+  "description": "Parent: a Native turn that hangs on Windows must always be stoppable, end when its agent exits, tell the user when it goes silent, and leave a log",
+  "status": "planning",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "Yiiu",
+  "assignee": "Yiiu",
+  "createdAt": "2026-11-28",
+  "completedAt": null,
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "11-28-stop-always-recovers",
+    "11-28-turn-ends-on-agent-exit",
+    "11-28-silent-turn-hint",
+    "11-28-windows-turn-log",
+    "11-29-claude-session-stalls"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}
