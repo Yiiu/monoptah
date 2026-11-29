@@ -648,16 +648,23 @@ impl Shell {
                             return None;
                         }
                         let live = self.sessions.get(id).map(|view| view.read(cx));
-                        let model =
-                            live.and_then(|view| view.settings.model.clone())
-                                .or_else(|| {
-                                    self.session_details
-                                        .get(id)
-                                        .and_then(|details| details.model.clone())
-                                });
+                        // A loaded choice of None explicitly means the provider default.
+                        let model = live
+                            .filter(|view| {
+                                view.settings_loaded()
+                                    || view.settings.revision != 0
+                                    || view.settings.model.is_some()
+                            })
+                            .map(|view| view.settings.model.as_deref())
+                            .unwrap_or_else(|| {
+                                self.session_details
+                                    .get(id)
+                                    .and_then(|details| details.model.as_deref())
+                            });
                         let has_draft = live.is_some_and(|view| {
                             view.has_saved_draft() || !view.input.read(cx).content.is_empty()
-                        }) || self.draft_sessions.contains(id);
+                        }) || self.draft_sessions.contains(id)
+                            || self.composer_draft_sessions.contains(id);
                         Some((
                             metadata.summary.clone(),
                             json!({
@@ -847,7 +854,8 @@ impl Shell {
                         .sessions
                         .get(&id)
                         .is_some_and(|v| v.read(cx).has_saved_draft())
-                        || self.draft_sessions.contains(&id);
+                        || self.draft_sessions.contains(&id)
+                        || self.composer_draft_sessions.contains(&id);
                     let remote = self
                         .session_metadata(id, cx)
                         .summary
@@ -1095,6 +1103,7 @@ impl Shell {
                                 Err("Session's worktree was removed. Select a branch or worktree before sending.".into())
                             } else if !view.read(cx).ready_for_external(cx)
                                 || view.read(cx).has_saved_draft()
+                                || self.composer_draft_sessions.contains(&id)
                             {
                                 Err("Session is busy, loading, or has an unsent draft. Its draft was preserved.".into())
                             } else {

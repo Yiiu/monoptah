@@ -110,7 +110,7 @@ mod window_chrome;
 mod worktrees;
 
 use crate::{
-    conversation::{AgentProgress, Conversation, SessionChanged},
+    conversation::{AgentProgress, ComposerDraftChanged, Conversation, SessionChanged},
     input,
     notes::Notes,
     pane_layout::{Edge, LayoutLeaf, Rect, SplitDir},
@@ -864,6 +864,7 @@ pub(crate) struct Shell {
     /// Lightweight history index; only opened or previewed chats own GPUI entities.
     session_summaries: HashMap<i64, Session>,
     draft_sessions: HashSet<i64>,
+    composer_draft_sessions: HashSet<i64>,
     history_recency: HashMap<i64, u64>,
     history_clock: u64,
     session_marks: HashMap<i64, Entity<SessionMark>>,
@@ -1269,15 +1270,14 @@ impl Shell {
             }
             cx.notify();
         });
-        // A real change, such as a discard from the Changes panel: chats in
-        // this checkout reread their recorded changes, which drops reverted
-        // files from the changes pill and its card.
+        // A real change, such as a discard from the Changes panel, invalidates
+        // recorded changes for chats in this checkout.
         let git_changes = cx.subscribe(&git, |this, git, _: &crate::git_status::GitChanged, cx| {
             let cwd = git.read(cx).root.clone();
             for view in this.sessions.values() {
                 if view.read(cx).review.read(cx).session().1 == cwd {
                     view.update(cx, |view, cx| {
-                        view.review.update(cx, |review, cx| review.refresh(cx))
+                        view.review.update(cx, |review, cx| review.git_changed(cx))
                     });
                 }
             }
@@ -1434,6 +1434,7 @@ impl Shell {
             tui_events: HashMap::new(),
             session_summaries: HashMap::new(),
             draft_sessions: sidebar_metadata.drafts,
+            composer_draft_sessions: sidebar_metadata.composer_drafts,
             history_recency: HashMap::new(),
             history_clock: 0,
             session_marks: HashMap::new(),
@@ -1796,11 +1797,13 @@ impl Shell {
         }
         for (&id, view) in &self.sessions {
             view.update(cx, |v, cx| {
-                if shown.contains(&id) {
+                let visible = shown.contains(&id);
+                if visible {
                     v.load(cx);
                 }
-                v.transcript
-                    .update(cx, |t, cx| t.visible(shown.contains(&id), cx))
+                v.review
+                    .update(cx, |review, cx| review.set_visible(visible, cx));
+                v.transcript.update(cx, |t, cx| t.visible(visible, cx))
             });
         }
         self.trim_session_histories(&shown, cx);
@@ -1986,6 +1989,24 @@ impl Shell {
                     });
                 })
                 .detach();
+            },
+        ));
+        self.observations.push(cx.subscribe(
+            &view,
+            move |this, _, draft: &ComposerDraftChanged, cx| {
+                if !this.session_summaries.contains_key(&id) {
+                    return;
+                }
+                let changed = if draft.0 {
+                    this.composer_draft_sessions.insert(id)
+                } else {
+                    this.composer_draft_sessions.remove(&id)
+                };
+                // Navigation already invalidates chrome. Editing the visible
+                // composer should keep the sidebar and tab surfaces cached.
+                if changed && this.workspace.active != Some(id) {
+                    this.notify_sidebar(cx);
+                }
             },
         ));
         self.observations
@@ -7606,7 +7627,7 @@ impl Shell {
                 .as_ref()
                 .is_some_and(|m| m.read(cx).hidden_session(id))
                 && self.project_of(id, &s.summary.cwd) == self.workspace.project
-                && s.summary.has_messages
+                && (s.summary.has_messages || self.composer_draft_sessions.contains(&id))
                 && !self.orchestration_worker(id)
                 && self.in_sidebar_worktree_scope(id, cx)
         };
