@@ -1327,7 +1327,12 @@ impl Conversation {
         if self.is_remote() && self.remote_send_guard(cx) {
             return;
         }
-        if self.needs_history_restore() {
+        let restoring_plain_send = self.recovering_stop
+            && self.settings.mono.is_none()
+            && !self.editing_last_turn.pending()
+            && !self.draft_active(cx)
+            && !self.input.read(cx).content.trim_start().starts_with('/');
+        if self.needs_history_restore() && !restoring_plain_send {
             self.defer_history_action(move |this, cx| this.send_follow_up(invert, cx), cx);
             return;
         }
@@ -1410,7 +1415,19 @@ impl Conversation {
             // the outgoing provider and commits the handoff.
             self.stop(cx);
         }
-        if self.sends_as_follow_up() {
+        if restoring_plain_send {
+            // Take the submitted files, text and mode before the user starts
+            // the next draft. Persist this one queue item after Stop's read.
+            let files = std::mem::take(&mut self.attachments);
+            let message = self.message(prompt, files, mode.map(str::to_owned), cx);
+            self.defer_history_action(
+                move |this, cx| {
+                    this.continue_after_stop(message.id.clone());
+                    this.queue_message(message, cx);
+                },
+                cx,
+            );
+        } else if self.sends_as_follow_up() {
             self.enqueue_follow_up_inverted(prompt, mode.map(str::to_owned), invert, cx);
             if self.stopping || self.settings.pending_provider_switch.is_some() {
                 // A fresh Send continues the conversation, while older queued
@@ -1422,22 +1439,19 @@ impl Conversation {
                     .last()
                     .map(|message| message.id.clone())
                 {
-                    self.follow_ups.continuations.push_back(id);
-                    if self.follow_ups.requested.is_none() {
-                        self.follow_ups.requested = self.follow_ups.continuations.front().cloned();
-                    }
+                    self.continue_after_stop(id);
                 }
             }
-            if mode.is_some() {
-                self.clear_submitted_mode(cx);
+        } else {
+            self.planning_orchestration = self.settings.orchestrator;
+            self.orchestration_plan = None;
+            self.orchestration_error = None;
+            self.launch_prompt_from(prompt, true, cx);
+            if !self.busy {
+                return;
             }
-            return;
         }
-        self.planning_orchestration = self.settings.orchestrator;
-        self.orchestration_plan = None;
-        self.orchestration_error = None;
-        self.launch_prompt_from(prompt, true, cx);
-        if self.busy && mode.is_some() {
+        if mode.is_some() {
             self.clear_submitted_mode(cx);
         }
     }
@@ -1651,10 +1665,7 @@ impl Conversation {
                 .last()
                 .map(|message| message.id.clone())
             {
-                self.follow_ups.continuations.push_back(id);
-                if self.follow_ups.requested.is_none() {
-                    self.follow_ups.requested = self.follow_ups.continuations.front().cloned();
-                }
+                self.continue_after_stop(id);
             }
             return;
         }

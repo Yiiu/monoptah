@@ -1071,7 +1071,16 @@ fn forced_stop_retries_a_failed_history_read_once_and_delivers_the_waiting_send_
                 view.force_stop(cx);
                 view.input
                     .update(cx, |i, cx| i.set_text("Send once".into(), cx));
+                view.settings.plan = true;
+                view.attachments.push("for-send.txt".into());
                 view.send(cx);
+                assert!(view.input.read(cx).content.is_empty());
+                assert!(view.attachments.is_empty());
+                assert!(!view.settings.plan);
+                view.input
+                    .update(cx, |i, cx| i.set_text("Next draft".into(), cx));
+                view.attachments.push("for-draft.txt".into());
+                view.settings.operator = true;
                 view.reveal_search(0, "First".into(), cx);
                 assert_eq!(view.history_actions.len(), 1);
                 view.store.clone()
@@ -1121,10 +1130,25 @@ fn forced_stop_retries_a_failed_history_read_once_and_delivers_the_waiting_send_
             cx.run_until_parked();
         }
         window
-            .update(cx, |view, _, _| {
+            .update(cx, |view, _, cx| {
                 assert!(view.history_actions.is_empty());
                 assert!(view.pending_search.is_none());
                 assert_eq!(view.held_workers.len(), 2);
+                assert_eq!(view.input.read(cx).content, "Next draft");
+                assert_eq!(
+                    view.attachments,
+                    [std::path::PathBuf::from("for-draft.txt")]
+                );
+                assert!(view.settings.operator);
+                assert_eq!(view.follow_ups.state.messages.len(), 1);
+                let submitted = &view.follow_ups.state.messages[0];
+                assert_eq!(submitted.text, "Send once");
+                assert_eq!(submitted.mode.as_deref(), Some("plan"));
+                assert_eq!(
+                    submitted.attachments,
+                    [std::path::PathBuf::from("for-send.txt")]
+                );
+                assert!(!view.launched.iter().any(|text| text == "Next draft"));
                 assert_eq!(
                     view.launched
                         .iter()

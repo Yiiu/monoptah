@@ -103,7 +103,10 @@ impl Conversation {
         self.settings.orchestrator = false;
         self.input
             .update(cx, |input, cx| input.selected_command(None, cx));
-        self.save_settings(cx);
+        // Stop recovery saves these settings after restoring the provider binding.
+        if !self.recovering_stop {
+            self.save_settings(cx);
+        }
         cx.notify();
     }
     pub(crate) fn toggle_mode(&mut self, id: &str, cx: &mut Context<Self>) {

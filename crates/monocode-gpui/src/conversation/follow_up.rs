@@ -175,6 +175,15 @@ impl Conversation {
         if invert && self.busy && message.steer {
             self.follow_ups.requested = Some(message.id.clone());
         }
+        self.queue_message(message, cx);
+    }
+    pub(super) fn continue_after_stop(&mut self, id: String) {
+        self.follow_ups.continuations.push_back(id);
+        if self.follow_ups.requested.is_none() {
+            self.follow_ups.requested = self.follow_ups.continuations.front().cloned();
+        }
+    }
+    pub(super) fn queue_message(&mut self, message: Message, cx: &mut Context<Self>) {
         self.follow_ups.motion.insert(
             &message.id,
             self.follow_ups.state.messages.is_empty(),
