@@ -125,10 +125,12 @@ impl Shell {
         // rail project of its own.
         self.mark_cloud_session(id);
         self.register_cloud_start(id);
-        if self.is_cloud(id) {
-            self.add_loaded(summary, cx);
-        } else {
-            self.add(summary, cx);
+        if !self.sessions.contains_key(&id) {
+            if self.is_cloud(id) {
+                self.add_loaded(summary, cx);
+            } else {
+                self.add(summary, cx);
+            }
         }
         self.started_by.insert(id, caller);
         if let Some(view) = self.sessions.get(&id) {
@@ -149,7 +151,7 @@ impl Shell {
         let child = view.read(cx).summary.clone();
         let caller = call.session;
         let id = child.id;
-        self.register_operator_completion(caller, group, &child, window, cx, move |this, saved, _, cx| {
+        self.register_operator_completion(caller, group, &child, call.request_id.clone(), window, cx, move |this, saved, _, cx| {
             let previous = match saved {
                 Ok(previous) => previous,
                 Err(error) => {
@@ -189,6 +191,14 @@ impl Shell {
         });
     }
 
+    /// The request still owns its prepared child. Leave the final receipt open
+    /// so an identical retry can resume that child after a storage failure.
+    fn retry_prepared_launch(&mut self, call: Call, error: String) {
+        self.app_pending
+            .remove(&(call.session, call.request_id.clone()));
+        let _ = call.reply.send(Err(error));
+    }
+
     fn app_background<F>(&mut self, call: Call, work: F, cx: &mut Context<Self>)
     where
         F: FnOnce(Database) -> Result<(Value, Effect), String> + Send + 'static,
@@ -205,13 +215,14 @@ impl Shell {
                             call.session,
                             start.group.clone(),
                             &child,
+                            call.request_id.clone(),
                             window,
                             cx,
                             move |this, result, window, cx| {
                                 let previous = match result {
                                     Ok(previous) => previous,
                                     Err(error) => {
-                                        this.finish_app_call(call, Err(error), cx);
+                                        this.retry_prepared_launch(call, error);
                                         return;
                                     }
                                 };
@@ -221,7 +232,10 @@ impl Shell {
                                         previous,
                                         cx,
                                         move |this, saved, _, cx| {
-                                            this.finish_app_call(call, saved.and(Err(error)), cx);
+                                            this.retry_prepared_launch(
+                                                call,
+                                                saved.err().unwrap_or(error),
+                                            );
                                         },
                                     );
                                     return;
@@ -234,10 +248,43 @@ impl Shell {
                         );
                         return;
                     }
+                    Ok((value, Effect::Archive(family, written, error))) => {
+                        this.finish_archive(&family, &written, error.is_none(), true, window, cx);
+                        this.invalidate_chrome(cx);
+                        cx.notify();
+                        let result = error
+                            .map_or(Ok(value), |e| Err(format!("Could not update archive: {e}")));
+                        // Archiving saves the target last. A refusal or partial family write
+                        // must leave the caller subscribed to the target.
+                        if let Some(&id) = family.last()
+                            && written.contains(&id)
+                            && this.has_operator_completion(call.session, id)
+                        {
+                            this.cancel_operator_completion(
+                                call.session,
+                                id,
+                                window,
+                                cx,
+                                move |this, saved, _, cx| {
+                                    this.finish_app_call(call, saved.and(result), cx);
+                                },
+                            );
+                        } else {
+                            this.finish_app_call(call, result, cx);
+                        }
+                        this.check_operator_completions(cx);
+                        return;
+                    }
+                    Err(error)
+                        if call.action == "sessions.start"
+                            && call.input["notifyOnComplete"] == true =>
+                    {
+                        this.retry_prepared_launch(call, error);
+                        return;
+                    }
                     result => result,
                 };
                 let result = result.and_then(|(value, effect)| {
-                    let mut failure = None;
                     match effect {
                         Effect::None => (),
                         Effect::Start(start) => {
@@ -248,24 +295,11 @@ impl Shell {
                                 today.update(cx, |today, cx| today.refresh(cx));
                             }
                         }
-                        Effect::Archive(family, written, error) => {
-                            this.finish_archive(
-                                &family,
-                                &written,
-                                error.is_none(),
-                                true,
-                                window,
-                                cx,
-                            );
-                            this.check_operator_completions(cx);
-                            failure = error;
-                        }
+                        Effect::Archive(..) => unreachable!("handled before synchronous effects"),
                     }
                     this.invalidate_chrome(cx);
                     cx.notify();
-                    failure.map_or(Ok(value), |error| {
-                        Err(format!("Could not update archive: {error}"))
-                    })
+                    Ok(value)
                 });
                 this.finish_app_call(call, result, cx);
             });
@@ -760,10 +794,28 @@ impl Shell {
                         Some(start) => (start.session().clone(),true),
                         None => store.create_app_session(caller,&request,&fingerprint,kind.id(),&project)?,
                     };
-                    if fresh {
-                        // A cloud session has no local checkout to prepare.
-                        if startup.is_none()
-                            && let Err(error)=app::launch_checkout(&input,&project,summary.id,&mut settings) {let _=store.delete(summary.id);return Err(error);}
+                    let notified = input["notifyOnComplete"] == true;
+                    let prompt_id = monocode_core::store::Store::app_prompt_id(&request);
+                    let recover = !fresh && notified
+                        && store.setting(&format!("mono-delivered:{}:{prompt_id}", summary.id))?.is_none();
+                    if fresh || recover {
+                        if recover {
+                            // Only the original request can resume this reservation. Never claim a
+                            // different draft or replay a launch the existing queue already owns.
+                            let state = store.follow_ups(summary.id)?;
+                            if state.draft.as_ref().is_some_and(|m| m.id != prompt_id || m.text != prompt)
+                                || !state.messages.is_empty() || !store.load(summary.id)?.rows.is_empty() {
+                                return Err("The prepared worker has changed; check its session before retrying".into());
+                            }
+                            if let Some(saved) = store.agent_settings(summary.id)? {
+                                settings = saved;
+                            }
+                        }
+                        if startup.is_none() && (fresh || settings.worktree_cwd.is_none())
+                            && let Err(error)=app::launch_checkout(&input,&project,summary.id,&mut settings) {
+                                if fresh { let _=store.delete(summary.id); }
+                                return Err(error);
+                            }
                         store.title(summary.id,&title)?;summary.title=title;
                         store.configure_agent(summary.id,kind.id(),&settings)?;
                         store.save_started_link(summary.id,caller)?;
@@ -775,7 +827,7 @@ impl Shell {
                     if let Some(start)=&startup {
                         crate::cloud_actions::describe_start(&mut value,start);
                     }
-                    Ok((value,if fresh {Effect::Start(Box::new(SessionLaunch { summary, settings, draft, reveal, placement, group }))}else{Effect::None}))
+                    Ok((value,if fresh || recover {Effect::Start(Box::new(SessionLaunch { summary, settings, draft, reveal, placement, group }))}else{Effect::None}))
                     })();
                     // An instance created for this start is kept: say so, so a retry targets it.
                     built.map_err(|e| {
@@ -889,10 +941,8 @@ impl Shell {
                             self.finish_app_call(call, Err(error), cx);
                             return;
                         }
-                        if matches!(
-                            action.as_str(),
-                            "sessions.stop" | "sessions.archive" | "sessions.delete"
-                        ) && self.has_operator_completion(call.session, id)
+                        if matches!(action.as_str(), "sessions.stop" | "sessions.delete")
+                            && self.has_operator_completion(call.session, id)
                         {
                             self.cancel_operator_completion(
                                 call.session,

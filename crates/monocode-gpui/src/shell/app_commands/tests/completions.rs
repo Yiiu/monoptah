@@ -2,9 +2,14 @@ use super::*;
 
 fn completion_setup(cx: &mut TestAppContext) -> (WindowHandle<Shell>, i64, i64) {
     let (window, other, caller) = setup(cx);
+    hold_completion_origin(window, caller, cx);
+    (window, other, caller)
+}
+fn hold_completion_origin(window: WindowHandle<Shell>, caller: i64, cx: &mut TestAppContext) {
     window
         .update(cx, |shell, _, cx| {
             shell.sessions[&caller].update(cx, |v, _| {
+                v.settings.operator_enabled = true;
                 v.summary.provider = "fixture".into();
                 v.summary.has_messages = true;
                 v.busy = true;
@@ -12,7 +17,6 @@ fn completion_setup(cx: &mut TestAppContext) -> (WindowHandle<Shell>, i64, i64) 
             });
         })
         .unwrap();
-    (window, other, caller)
 }
 
 fn completion_worker(
@@ -168,7 +172,11 @@ fn operator_completion_rechecks_a_draft_entered_while_the_receipt_is_writing(
             shell.deliver_operator_completion(
                 caller,
                 subscription.group.clone(),
-                Ok((vec![subscription], "Pending report".into())),
+                Ok((
+                    vec![subscription],
+                    "Pending report".into(),
+                    Default::default(),
+                )),
                 cx,
             );
             origin.update(cx, |view, cx| {
@@ -444,7 +452,11 @@ fn operator_completion_keeps_project_self_and_read_only_boundaries(cx: &mut Test
             .update(cx, |shell, _, cx| {
                 shell.sessions[&caller].update(cx, |v, _| {
                     v.settings.plan = mode == "plan";
-                    v.settings.access = monocode_core::agent::AccessMode::ReadOnly;
+                    v.settings.access = if mode == "plan" {
+                        monocode_core::agent::AccessMode::Supervised
+                    } else {
+                        monocode_core::agent::AccessMode::ReadOnly
+                    };
                 });
             })
             .unwrap();

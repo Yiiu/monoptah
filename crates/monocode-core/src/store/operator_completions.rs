@@ -27,13 +27,21 @@ pub enum OperatorCompletionGroup {
     Label(String),
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OperatorSubscription {
     pub session: i64,
     pub title: String,
     pub group: OperatorCompletionGroup,
     pub outcome: Option<WorkerOutcome>,
     pub delivered: bool,
+    /// Identity of this delegation, independent of a worker reused for later turns.
+    #[serde(default)]
+    pub request: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response: Option<String>,
+    /// Shared by the members of a report. Its transcript receipt proves acceptance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report_id: Option<String>,
 }
 
 impl Store {
@@ -94,6 +102,9 @@ mod tests {
                             group: group.clone(),
                             outcome: Some(WorkerOutcome::Failed),
                             delivered: false,
+                            request: String::new(),
+                            response: None,
+                            report_id: None,
                         }],
                     )
                     .unwrap();

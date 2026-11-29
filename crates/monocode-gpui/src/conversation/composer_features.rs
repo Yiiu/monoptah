@@ -419,6 +419,8 @@ impl Conversation {
             && !self.move_locked
             && !self.cloud_locked
             && !self.auto_stopping
+            && !self.external_submission_pending()
+            && !self.reset_in_progress()
             && self.ready_for_external(cx)
             && self.available_for_managed_run(cx)
             && (self.settings.account.id == monocode_core::accounts::DEFAULT
@@ -428,6 +430,18 @@ impl Conversation {
                         &self.settings.account.id,
                     )
                 }))
+    }
+    /// The runtime commits this message ID with the report's first transcript rows.
+    pub(crate) fn send_operator_report(
+        &mut self,
+        id: String,
+        prompt: String,
+        cx: &mut Context<Self>,
+    ) {
+        debug_assert!(self.ready_for_coordinator_report(cx));
+        let previous = self.settings.mono_message_id.replace(id);
+        self.send_coordinator_report(prompt, cx);
+        self.settings.mono_message_id = previous;
     }
     pub(crate) fn send_coordinator_report(&mut self, prompt: String, cx: &mut Context<Self>) {
         if !self.history_ready() || self.stopping {

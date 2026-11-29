@@ -218,3 +218,217 @@ fn operator_completion_load_error_preserves_saved_state_until_recovery(cx: &mut 
         })
         .unwrap();
 }
+
+/// A second connection injects real SQLite statement failures into the GPUI fixture.
+fn completion_database(
+    cx: &mut TestAppContext,
+) -> (WindowHandle<Shell>, i64, rusqlite::Connection) {
+    let uri = format!(
+        "file:operator-{}?mode=memory&cache=shared",
+        monocode_core::mono::new_id()
+    );
+    let store = Store::open(std::path::Path::new(&uri)).unwrap();
+    let db = rusqlite::Connection::open(uri).unwrap();
+    let (window, _, caller) = crate::shell::tests::window_with_store(cx, store);
+    hold_completion_origin(window, caller, cx);
+    (window, caller, db)
+}
+
+#[gpui::test]
+fn operator_rejected_ancestor_archive_preserves_the_workers_report(cx: &mut TestAppContext) {
+    let (window, _, caller) = completion_setup(cx);
+    let worker = completion_worker(window, caller, "ancestor", cx);
+    window
+        .update(cx, |shell, _, _| {
+            shell.started_by.insert(caller, worker);
+        })
+        .unwrap();
+    assert!(
+        call(
+            window,
+            caller,
+            "forbidden-archive",
+            "sessions.archive",
+            json!({"sessionId":worker}),
+            cx
+        )
+        .unwrap_err()
+        .contains("started by")
+    );
+    finish_completion_worker(window, worker, cx);
+    end_completion_origin(window, caller, cx);
+    assert_eq!(completion_prompts(window, caller, cx).len(), 1);
+}
+
+#[gpui::test]
+fn operator_accepted_report_survives_failed_acknowledgement_and_restart_once(
+    cx: &mut TestAppContext,
+) {
+    let (window, caller, db) = completion_database(cx);
+    let worker = completion_worker(window, caller, "ack", cx);
+    finish_completion_worker(window, worker, cx);
+    db.execute_batch(
+        r#"CREATE TRIGGER reject_ack BEFORE INSERT ON native_settings
+        WHEN NEW.key LIKE 'operator-completions:%' AND instr(NEW.value, '"delivered":true') > 0
+        BEGIN SELECT RAISE(ABORT, 'acknowledgement write failed'); END;"#,
+    )
+    .unwrap();
+    end_completion_origin(window, caller, cx);
+    assert_eq!(completion_prompts(window, caller, cx).len(), 1);
+    window
+        .update(cx, |shell, _, _| {
+            let store = locked(&shell.store).unwrap();
+            let subscriptions = store.operator_subscriptions().unwrap();
+            let sub = &subscriptions[&caller][0];
+            assert!(!sub.delivered);
+            let id = sub.report_id.as_ref().unwrap();
+            assert!(
+                store
+                    .setting(&format!("mono-delivered:{caller}:{id}"))
+                    .unwrap()
+                    .is_some()
+            );
+            assert!(
+                shell
+                    .error
+                    .as_deref()
+                    .unwrap()
+                    .contains("acknowledgement write failed")
+            );
+        })
+        .unwrap();
+    db.execute_batch("DROP TRIGGER reject_ack").unwrap();
+    reload_shell(window, cx);
+    assert_eq!(completion_prompts(window, caller, cx).len(), 1);
+    window
+        .update(cx, |shell, _, _| {
+            assert!(
+                locked(&shell.store)
+                    .unwrap()
+                    .operator_subscriptions()
+                    .unwrap()[&caller][0]
+                    .delivered
+            );
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn operator_failed_outcome_write_retries_while_sessions_are_idle(cx: &mut TestAppContext) {
+    let (window, caller, db) = completion_database(cx);
+    let worker = completion_worker(window, caller, "retry-outcome", cx);
+    db.execute_batch(
+        "CREATE TRIGGER reject_outcome BEFORE INSERT ON native_settings
+        WHEN NEW.key LIKE 'operator-completions:%'
+        BEGIN SELECT RAISE(ABORT, 'outcome write failed'); END;",
+    )
+    .unwrap();
+    finish_completion_worker(window, worker, cx);
+    end_completion_origin(window, caller, cx);
+    assert!(completion_prompts(window, caller, cx).is_empty());
+    db.execute_batch("DROP TRIGGER reject_outcome").unwrap();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(3));
+    cx.run_until_parked();
+    assert_eq!(completion_prompts(window, caller, cx).len(), 1);
+}
+
+#[gpui::test]
+fn operator_retry_recovers_prepared_worker_after_registration_failure(cx: &mut TestAppContext) {
+    let (window, caller, db) = completion_database(cx);
+    db.execute_batch(
+        "CREATE TRIGGER reject_registration BEFORE INSERT ON native_settings
+        WHEN NEW.key LIKE 'operator-completions:%'
+        BEGIN SELECT RAISE(ABORT, 'registration failed'); END;",
+    )
+    .unwrap();
+    let input = json!({"prompt":"Review the code", "title":"recover this worker", "harness":"codex", "notifyOnComplete":true});
+    assert!(
+        call(
+            window,
+            caller,
+            "recover",
+            "sessions.start",
+            input.clone(),
+            cx
+        )
+        .unwrap_err()
+        .contains("registration failed")
+    );
+    let child = window
+        .update(cx, |shell, _, _| {
+            let store = locked(&shell.store).unwrap();
+            let sessions = store.sessions().unwrap();
+            assert_eq!(sessions.len(), 3);
+            let child = sessions
+                .iter()
+                .find(|s| s.title == "recover this worker")
+                .unwrap()
+                .id;
+            assert!(store.follow_ups(child).unwrap().draft.is_some());
+            assert!(
+                store
+                    .setting(&app::receipt_key(caller, "recover"))
+                    .unwrap()
+                    .is_none()
+            );
+            child
+        })
+        .unwrap();
+    db.execute_batch("DROP TRIGGER reject_registration")
+        .unwrap();
+    let result = call(
+        window,
+        caller,
+        "recover",
+        "sessions.start",
+        input.clone(),
+        cx,
+    )
+    .unwrap();
+    assert_eq!(result["sessionId"], child);
+    assert_eq!(
+        call(window, caller, "recover", "sessions.start", input, cx).unwrap(),
+        result
+    );
+    window
+        .update(cx, |shell, _, _| {
+            let store = locked(&shell.store).unwrap();
+            assert_eq!(store.sessions().unwrap().len(), 3);
+            assert_eq!(shell.started_by[&child], caller);
+            assert_eq!(store.operator_subscriptions().unwrap()[&caller].len(), 1);
+            assert_eq!(
+                store
+                    .load(child)
+                    .unwrap()
+                    .rows
+                    .iter()
+                    .filter(|r| r.role == "user" && r.first)
+                    .count(),
+                1
+            );
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn operator_reused_worker_keeps_its_earlier_groups_outcome_and_prose(cx: &mut TestAppContext) {
+    let (window, _, caller) = completion_setup(cx);
+    let first = completion_worker_in_group(window, caller, "first", Some("pair"), cx);
+    let second = completion_worker_in_group(window, caller, "second", Some("pair"), cx);
+    finish_completion_worker(window, first, cx);
+    call(window, caller, "reuse", "sessions.send", json!({
+        "sessionId":first, "prompt":"Another turn", "notifyOnComplete":true, "notifyGroup":"again"
+    }), cx).unwrap();
+    finish_completion_worker(window, second, cx);
+    end_completion_origin(window, caller, cx);
+    let reports = completion_prompts(window, caller, cx);
+    assert_eq!(reports.len(), 2);
+    let pair = reports
+        .iter()
+        .find(|report| report.contains(&format!("Session {second}: second\nOutcome:")))
+        .unwrap();
+    assert!(pair.contains(&format!(
+        "Session {first}: first\nOutcome: completed\nWorker {first} final response"
+    )));
+}

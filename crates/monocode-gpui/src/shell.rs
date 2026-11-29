@@ -13414,7 +13414,12 @@ mod tests {
             .unwrap();
     }
     pub(super) fn window(cx: &mut TestAppContext) -> (WindowHandle<Shell>, i64, i64) {
-        let mut store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        window_with_store(cx, Store::open(std::path::Path::new(":memory:")).unwrap())
+    }
+    pub(super) fn window_with_store(
+        cx: &mut TestAppContext,
+        mut store: Store,
+    ) -> (WindowHandle<Shell>, i64, i64) {
         let mut a = store.create("codex", "/work/another-project").unwrap();
         let b = store.create("claude", "/work/monocode").unwrap();
         store

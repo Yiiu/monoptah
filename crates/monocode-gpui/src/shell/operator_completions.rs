@@ -9,6 +9,10 @@ type Deferred = Box<dyn FnOnce(&mut Shell, &mut Window, &mut Context<Shell>)>;
 pub(super) struct Writes {
     active: HashSet<i64>,
     waiting: HashMap<i64, VecDeque<Deferred>>,
+    retrying: HashSet<i64>,
+    dispatched: HashSet<(i64, String)>,
+    // SessionChanged may arrive while the previous SQLite snapshot is in flight.
+    settled: HashMap<(i64, String), (WorkerOutcome, String)>,
 }
 
 impl Shell {
@@ -54,19 +58,26 @@ impl Shell {
         group: OperatorCompletionGroup,
         session: i64,
         title: String,
+        request: String,
     ) -> Vec<OperatorSubscription> {
         let mut subscriptions = self
             .operator_subscriptions
             .get(&caller)
             .cloned()
             .unwrap_or_default();
-        subscriptions.retain(|s| s.session != session && !s.delivered);
+        subscriptions.retain(|s| !s.delivered);
+        if subscriptions.iter().any(|s| s.request == request) {
+            return subscriptions;
+        }
         subscriptions.push(OperatorSubscription {
             session,
             title,
             group,
             outcome: None,
             delivered: false,
+            request,
+            response: None,
+            report_id: None,
         });
         subscriptions
     }
@@ -79,7 +90,21 @@ impl Shell {
         session: i64,
         title: String,
     ) -> Result<(), String> {
-        let subscriptions = self.armed_operator_subscriptions(caller, group, session, title);
+        let request = self
+            .operator_subscriptions
+            .get(&caller)
+            .and_then(|subs| {
+                subs.iter()
+                    .find(|s| s.session == session && s.group == group && !s.delivered)
+            })
+            .map(|s| s.request.clone())
+            .unwrap_or_else(monocode_core::mono::new_id);
+        // Fixture workers simulate the start of a new turn after installing a real app send.
+        if let Some(subs) = self.operator_subscriptions.get_mut(&caller) {
+            subs.retain(|s| s.request != request);
+        }
+        let subscriptions =
+            self.armed_operator_subscriptions(caller, group, session, title, request);
         self.operator_completion_storage_ready()?;
         locked(&self.store)?.save_operator_subscriptions(caller, &subscriptions)?;
         self.install_operator_completions(caller, subscriptions);
@@ -112,6 +137,18 @@ impl Shell {
         caller: i64,
         subscriptions: Vec<OperatorSubscription>,
     ) {
+        self.operator_writes.dispatched.retain(|(owner, id)| {
+            *owner != caller
+                || subscriptions
+                    .iter()
+                    .any(|s| !s.delivered && s.report_id.as_ref() == Some(id))
+        });
+        self.operator_writes.settled.retain(|(owner, request), _| {
+            *owner != caller
+                || subscriptions
+                    .iter()
+                    .any(|s| &s.request == request && s.outcome.is_none())
+        });
         if subscriptions.is_empty() {
             self.operator_subscriptions.remove(&caller);
         } else {
@@ -176,6 +213,8 @@ impl Shell {
                 }
                 if saved {
                     this.check_operator_completions(cx);
+                } else {
+                    this.retry_operator_completions(caller, cx);
                 }
             });
         })
@@ -187,6 +226,7 @@ impl Shell {
         caller: i64,
         group: OperatorCompletionGroup,
         child: &Session,
+        request: String,
         window: &mut Window,
         cx: &mut Context<Self>,
         after: impl FnOnce(
@@ -218,7 +258,8 @@ impl Shell {
                 .get(&caller)
                 .cloned()
                 .unwrap_or_default();
-            let subscriptions = this.armed_operator_subscriptions(caller, group, session, title);
+            let subscriptions =
+                this.armed_operator_subscriptions(caller, group, session, title, request);
             this.save_operator_completions(
                 caller,
                 subscriptions,
@@ -262,21 +303,47 @@ impl Shell {
     }
     pub(super) fn restore_operator_completions(&mut self, cx: &mut Context<Self>) {
         // An unfinished provider turn cannot survive an app restart.
-        for subscriptions in self.operator_subscriptions.values_mut() {
+        for (caller, subscriptions) in &mut self.operator_subscriptions {
             for subscription in subscriptions.iter_mut().filter(|s| !s.delivered) {
+                if subscription.request.is_empty() {
+                    subscription.request = format!("legacy-{caller}-{}", subscription.session);
+                }
                 subscription.outcome.get_or_insert(WorkerOutcome::Stopped);
             }
         }
         self.check_operator_completions(cx);
     }
+    fn retry_operator_completions(&mut self, caller: i64, cx: &mut Context<Self>) {
+        if self.operator_subscription_error.is_some()
+            || !self.operator_writes.retrying.insert(caller)
+        {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(2))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.operator_writes.retrying.remove(&caller);
+                this.check_operator_completions(cx);
+            });
+        })
+        .detach();
+    }
+
     fn operator_group_ready(&self, caller: i64, group: &OperatorCompletionGroup, cx: &App) -> bool {
         let Some(subscriptions) = self.operator_subscriptions.get(&caller) else {
             return false;
         };
-        let group: Vec<_> = subscriptions.iter().filter(|s| &s.group == group).collect();
+        let group: Vec<_> = subscriptions
+            .iter()
+            .filter(|s| &s.group == group && !s.delivered)
+            .collect();
         !group.is_empty()
             && group.iter().all(|s| {
                 !s.delivered
+                    && !self.archiving.contains(&s.session)
+                    && !self.deleting.contains(&s.session)
                     && s.outcome.is_some()
                     && (s.outcome == Some(WorkerOutcome::Removed)
                         || self.operator_worker_in_scope(caller, s.session, cx))
@@ -289,10 +356,34 @@ impl Shell {
     pub(super) fn check_operator_completions(&mut self, cx: &mut Context<Self>) {
         let callers: Vec<_> = self.operator_subscriptions.keys().copied().collect();
         for caller in callers {
-            if self.operator_writes.active.contains(&caller) {
+            let mut subscriptions = self.operator_subscriptions[&caller].clone();
+            for sub in subscriptions
+                .iter()
+                .filter(|s| !s.delivered && s.outcome.is_none())
+            {
+                if let Some(view) = self.sessions.get(&sub.session) {
+                    let view = view.read(cx);
+                    if let Some(outcome) = view.worker_outcome() {
+                        self.operator_writes
+                            .settled
+                            .entry((caller, sub.request.clone()))
+                            .or_insert_with(|| {
+                                (
+                                    outcome,
+                                    monocode_core::response::limit(
+                                        &view.external_outcome(cx).1,
+                                        12_000,
+                                    ),
+                                )
+                            });
+                    }
+                }
+            }
+            if self.operator_writes.active.contains(&caller)
+                || self.operator_writes.retrying.contains(&caller)
+            {
                 continue;
             }
-            let mut subscriptions = self.operator_subscriptions[&caller].clone();
             if self
                 .session_summaries
                 .get(&caller)
@@ -306,22 +397,20 @@ impl Shell {
             }
             let mut changed = false;
             for subscription in subscriptions.iter_mut().filter(|s| !s.delivered) {
-                let outcome = if !self.operator_worker_in_scope(caller, subscription.session, cx) {
-                    Some(WorkerOutcome::Removed)
-                } else if let Some(view) = self.sessions.get(&subscription.session) {
-                    let view = view.read(cx);
-                    if view.busy {
-                        None
-                    } else if subscription.outcome.is_none() {
-                        view.worker_outcome()
-                    } else {
-                        subscription.outcome
+                if !self.operator_worker_in_scope(caller, subscription.session, cx) {
+                    if subscription.outcome != Some(WorkerOutcome::Removed) {
+                        subscription.outcome = Some(WorkerOutcome::Removed);
+                        subscription.response = None;
+                        changed = true;
                     }
-                } else {
-                    subscription.outcome
-                };
-                if subscription.outcome != outcome {
-                    subscription.outcome = outcome;
+                } else if subscription.outcome.is_none()
+                    && let Some((outcome, response)) = self
+                        .operator_writes
+                        .settled
+                        .get(&(caller, subscription.request.clone()))
+                {
+                    subscription.outcome = Some(*outcome);
+                    subscription.response = Some(response.clone());
                     changed = true;
                 }
             }
@@ -352,12 +441,15 @@ impl Shell {
                 }
                 let children: Vec<_> = self.operator_subscriptions[&caller]
                     .iter()
-                    .filter(|s| s.group == group)
+                    .filter(|s| s.group == group && !s.delivered)
                     .cloned()
                     .collect();
                 let responses: Vec<_> = children
                     .iter()
                     .map(|s| {
+                        if let Some(response) = &s.response {
+                            return Some(response.clone());
+                        }
                         if s.outcome == Some(WorkerOutcome::Removed) {
                             return None;
                         }
@@ -371,6 +463,19 @@ impl Shell {
                     .insert((caller, group.clone()));
                 let store = self.store.clone();
                 let work = cx.background_executor().spawn(async move {
+                    let mut accepted = HashSet::new();
+                    let reservations: HashSet<_> = children
+                        .iter()
+                        .filter_map(|s| s.report_id.as_ref())
+                        .collect();
+                    for id in reservations {
+                        if locked(&store)?
+                            .setting(&format!("mono-delivered:{caller}:{id}"))?
+                            .is_some()
+                        {
+                            accepted.insert(id.clone());
+                        }
+                    }
                     children
                         .iter()
                         .zip(responses)
@@ -392,7 +497,7 @@ impl Shell {
                             ))
                         })
                         .collect::<Result<Vec<_>, String>>()
-                        .map(|blocks| (children, blocks.join("\n\n")))
+                        .map(|blocks| (children, blocks.join("\n\n"), accepted))
                 });
                 cx.spawn(async move |this, cx| {
                     let report = work.await;
@@ -408,15 +513,17 @@ impl Shell {
         &mut self,
         caller: i64,
         group: OperatorCompletionGroup,
-        report: Result<(Vec<OperatorSubscription>, String), String>,
+        report: Result<(Vec<OperatorSubscription>, String, HashSet<String>), String>,
         cx: &mut Context<Self>,
     ) {
         self.operator_completion_work
             .remove(&(caller, group.clone()));
-        let (children, mut report) = match report {
+        let (children, mut report, accepted) = match report {
             Ok(report) => report,
             Err(error) => {
                 self.error = Some(error);
+                cx.notify();
+                self.retry_operator_completions(caller, cx);
                 return;
             }
         };
@@ -431,17 +538,10 @@ impl Shell {
         {
             return;
         }
-        let current: Vec<_> = self.operator_subscriptions[&caller]
+        let current = self.operator_subscriptions[&caller]
             .iter()
-            .filter(|s| s.group == group)
-            .map(|s| (s.session, s.outcome))
-            .collect();
-        if current
-            != children
-                .iter()
-                .map(|s| (s.session, s.outcome))
-                .collect::<Vec<_>>()
-        {
+            .filter(|s| s.group == group && !s.delivered);
+        if !current.eq(children.iter()) {
             self.check_operator_completions(cx);
             return;
         }
@@ -451,14 +551,36 @@ impl Shell {
         if !origin.read(cx).ready_for_coordinator_report(cx) {
             return;
         }
-        let previous = self.operator_subscriptions[&caller].clone();
-        let mut subscriptions = previous.clone();
-        for subscription in subscriptions.iter_mut().filter(|s| s.group == group) {
-            subscription.delivered = true;
+        let mut subscriptions = self.operator_subscriptions[&caller].clone();
+        if !accepted.is_empty() {
+            for sub in &mut subscriptions {
+                if sub
+                    .report_id
+                    .as_ref()
+                    .is_some_and(|id| accepted.contains(id))
+                {
+                    sub.delivered = true;
+                }
+            }
+            self.save_operator_completions(caller, subscriptions, cx, show_save_error);
+            return;
+        }
+        let id = children[0].report_id.clone();
+        if id.is_none() || !children.iter().all(|s| s.report_id == id) {
+            let id = format!("operator-report-{}", monocode_core::mono::new_id());
+            for sub in subscriptions
+                .iter_mut()
+                .filter(|s| s.group == group && !s.delivered)
+            {
+                sub.report_id = Some(id.clone());
+            }
+            // A reservation remains pending across drafts, failed writes, and process restarts.
+            self.save_operator_completions(caller, subscriptions, cx, show_save_error);
+            return;
         }
         let pending: Vec<_> = subscriptions
             .iter()
-            .filter(|s| !s.delivered)
+            .filter(|s| !s.delivered && s.group != group)
             .map(|s| format!("Session {}: {}", s.session, s.title))
             .collect();
         if !pending.is_empty() {
@@ -467,32 +589,17 @@ impl Shell {
                 pending.join("\n")
             ));
         }
-        // Persist before dispatch for at-most-once delivery across a crash.
-        self.save_operator_completions(caller, subscriptions, cx, move |this, saved, window, cx| {
-            if saved.is_err() {
-                show_save_error(this, saved, window, cx);
-                return;
-            }
-            if this.session_summaries.get(&caller).is_none_or(|session| session.archived)
-                || this.deleting.contains(&caller)
-                || this.archiving.contains(&caller)
-                || !origin.read(cx).ready_for_coordinator_report(cx)
-            {
-                // The parent changed while SQLite was writing. It has not
-                // received the report, so restore the pending delivery.
-                    let retry = previous.clone();
-                    this.save_operator_completions(caller, previous, cx, move |this, result, window, cx| {
-                        if result.is_err() {
-                            this.install_operator_completions(caller, retry);
-                        }
-                        show_save_error(this, result, window, cx);
-                    });
-                return;
-            }
-            origin.update(cx, |view, cx| view.send_coordinator_report(format!(
-                "[Delegated work completed]\nWorker completion is not verification: inspect the results, verify as needed, then tell the user.\n\n{report}"
-            ), cx));
-        });
+        let id = id.unwrap();
+        if !self.operator_writes.dispatched.insert((caller, id.clone())) {
+            // The conversation became idle without an acceptance receipt, e.g. after
+            // a failed initial transcript write. Retry without spinning in the UI.
+            self.operator_writes.dispatched.remove(&(caller, id));
+            self.retry_operator_completions(caller, cx);
+            return;
+        }
+        origin.update(cx, |view, cx| view.send_operator_report(id, format!(
+            "[Delegated work completed]\nWorker completion is not verification: inspect the results, verify as needed, then tell the user.\n\n{report}"
+        ), cx));
     }
 }
 
