@@ -42,6 +42,41 @@ fn reload_shell(window: WindowHandle<Shell>, cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn operator_reports_a_completed_worker_with_a_reply_waiting_to_save(cx: &mut TestAppContext) {
+    let (window, _, caller) = completion_setup(cx);
+    let worker = completion_worker(window, caller, "retained", cx);
+    window
+        .update(cx, |shell, _, cx| {
+            shell.sessions[&worker].update(cx, |view, cx| {
+                view.busy = false;
+                view.install_transfer(view.settings.clone(), None, cx);
+                view.finish_for_test(crate::runtime::recovery::REPLY_RETAINED);
+                view.agent_outcome = Some(monocode_core::agent_status::Outcome::Completed);
+                let start = view.transcript.read(cx).source_rows().len();
+                view.transcript.update(cx, |transcript, cx| {
+                    transcript.patch(
+                        start,
+                        vec![monocode_core::transcript::Row {
+                            role: "assistant".into(),
+                            text: "Retained worker final answer".into(),
+                            first: true,
+                            sent_at: None,
+                        }],
+                        cx,
+                    );
+                });
+                cx.emit(SessionChanged);
+            });
+        })
+        .unwrap();
+    end_completion_origin(window, caller, cx);
+    let reports = completion_prompts(window, caller, cx);
+    assert_eq!(reports.len(), 1);
+    assert!(reports[0].contains(&format!("Session {worker}: retained\nOutcome: completed")));
+    assert!(reports[0].contains("Retained worker final answer"));
+}
+
+#[gpui::test]
 fn operator_completion_empty_failure_does_not_block_other_workers(cx: &mut TestAppContext) {
     let (window, _, caller) = completion_setup(cx);
     let empty = empty_session(window, caller, cx);

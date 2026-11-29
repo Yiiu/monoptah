@@ -1048,16 +1048,13 @@ impl Conversation {
             );
             (
                 (|| {
-                    let (mut history, local) = {
-                        let db = locked(&store)?;
-                        (
-                            db.load(id)?,
-                            recover_goal.is_some()
-                                && db
-                                    .cloud_location(id)
-                                    .is_ok_and(|location| !location.is_cloud()),
-                        )
-                    };
+                    let (mut history, recovery) =
+                        crate::runtime::recovery::load_history(&store, id)?;
+                    let local = recover_goal.is_some()
+                        && recovery.is_none()
+                        && locked(&store)?
+                            .cloud_location(id)
+                            .is_ok_and(|location| !location.is_cloud());
                     if local
                         && let Some((session, cwd, root)) = recover_goal
                         && let Ok(config) = &settings
@@ -1091,12 +1088,13 @@ impl Conversation {
                         let db = locked(&store)?;
                         git_actions::restored_session_edits(&db, id, &history.rows)?
                     };
-                    Ok((history, edits))
+                    Ok((history, edits, recovery))
                 })()
-                .map(|(history, edits)| {
+                .map(|(history, edits, recovery)| {
                     (
                         crate::transcript::PreparedHistory::at(history.rows, mono, anchor),
                         edits,
+                        recovery,
                     )
                 }),
                 settings,
@@ -1108,7 +1106,10 @@ impl Conversation {
         cx.spawn(async move |this, cx| {
             let (result, settings, context, follow_ups, before) = work.await;
             let _ = this.update(cx, |this, cx| {
-                this.finish_history_preview(result.as_ref().ok().map(|(history, _)| history), cx);
+                this.finish_history_preview(
+                    result.as_ref().ok().map(|(history, _, _)| history),
+                    cx,
+                );
                 this.loading = false;
                 this.context = context.ok().flatten();
                 match follow_ups {
@@ -1162,14 +1163,14 @@ impl Conversation {
                     this.sweep_auto_resume(cx);
                 }
                 match result {
-                    Ok((history, edits)) => {
+                    Ok((history, edits, recovery)) => {
                         this.remember_session_edits(edits);
                         let pager = this.history_pager();
                         this.transcript.update(cx, |v, cx| {
                             v.install_prepared_history(history, cx);
                             v.set_history_pager(before.ok().flatten(), Some(pager));
                         });
-                        this.status = "Ready".into();
+                        this.show_recovery_status(recovery, cx);
                         this.loaded = true;
                         if let Some((row, query)) = this.pending_search.take() {
                             this.reveal_search(row, query, cx);
@@ -1326,7 +1327,16 @@ impl Conversation {
         if self.is_remote() && self.remote_send_guard(cx) {
             return;
         }
-        if self.needs_history_restore() {
+        // A turn waiting to replay an older reply can itself be stopped before
+        // the worker accepts its prompt. Keep an identifiable queue item until
+        // the store confirms delivery.
+        let queue_for_recovery = (self.recovering_stop
+            || (!self.busy && crate::runtime::recovery::is_retained_status(&self.status)))
+            && self.settings.mono.is_none()
+            && !self.editing_last_turn.pending()
+            && !self.draft_active(cx)
+            && !self.input.read(cx).content.trim_start().starts_with('/');
+        if self.needs_history_restore() && !queue_for_recovery {
             self.defer_history_action(move |this, cx| this.send_follow_up(invert, cx), cx);
             return;
         }
@@ -1409,7 +1419,21 @@ impl Conversation {
             // the outgoing provider and commits the handoff.
             self.stop(cx);
         }
-        if self.sends_as_follow_up() {
+        if queue_for_recovery {
+            // Freeze the submitted files, text and mode while the next draft
+            // is still free to change.
+            let files = std::mem::take(&mut self.attachments);
+            let message = self.message(prompt, files, mode.map(str::to_owned), cx);
+            let enqueue = move |this: &mut Self, cx: &mut Context<Self>| {
+                this.continue_after_stop(message.id.clone());
+                this.queue_message(message, cx);
+            };
+            if self.needs_history_restore() {
+                self.defer_history_action(enqueue, cx);
+            } else {
+                enqueue(self, cx);
+            }
+        } else if self.sends_as_follow_up() {
             self.enqueue_follow_up_inverted(prompt, mode.map(str::to_owned), invert, cx);
             if self.stopping || self.settings.pending_provider_switch.is_some() {
                 // A fresh Send continues the conversation, while older queued
@@ -1421,22 +1445,19 @@ impl Conversation {
                     .last()
                     .map(|message| message.id.clone())
                 {
-                    self.follow_ups.continuations.push_back(id);
-                    if self.follow_ups.requested.is_none() {
-                        self.follow_ups.requested = self.follow_ups.continuations.front().cloned();
-                    }
+                    self.continue_after_stop(id);
                 }
             }
-            if mode.is_some() {
-                self.clear_submitted_mode(cx);
+        } else {
+            self.planning_orchestration = self.settings.orchestrator;
+            self.orchestration_plan = None;
+            self.orchestration_error = None;
+            self.launch_prompt_from(prompt, true, cx);
+            if !self.busy {
+                return;
             }
-            return;
         }
-        self.planning_orchestration = self.settings.orchestrator;
-        self.orchestration_plan = None;
-        self.orchestration_error = None;
-        self.launch_prompt(prompt, cx);
-        if self.busy && mode.is_some() {
+        if mode.is_some() {
             self.clear_submitted_mode(cx);
         }
     }
@@ -1609,6 +1630,10 @@ impl Conversation {
         )
     }
     fn launch_prompt(&mut self, prompt: String, cx: &mut Context<Self>) {
+        self.launch_prompt_from(prompt, false, cx)
+    }
+
+    fn launch_prompt_from(&mut self, prompt: String, from_composer: bool, cx: &mut Context<Self>) {
         if self.reset_in_progress() {
             self.status = "Resetting to local. Send again in a moment.".into();
             cx.notify();
@@ -1646,10 +1671,7 @@ impl Conversation {
                 .last()
                 .map(|message| message.id.clone())
             {
-                self.follow_ups.continuations.push_back(id);
-                if self.follow_ups.requested.is_none() {
-                    self.follow_ups.requested = self.follow_ups.continuations.front().cloned();
-                }
+                self.continue_after_stop(id);
             }
             return;
         }
@@ -1659,7 +1681,7 @@ impl Conversation {
             self.defer_history_action(
                 move |this, cx| {
                     let outer = std::mem::replace(&mut this.mobile_no_wake, no_wake);
-                    this.launch_prompt(prompt, cx);
+                    this.launch_prompt_from(prompt, from_composer, cx);
                     this.mobile_no_wake = outer;
                 },
                 cx,
@@ -1793,15 +1815,20 @@ impl Conversation {
             settings.worktree_base = settings.worktree_base.or(self.branch.clone());
             self.status = "Creating worktree…".into();
         }
-        if settings.mono.is_none()
+        let optimistic_start = if settings.mono.is_none()
             && settings
                 .remote_action
                 .as_ref()
                 .is_none_or(|action| action["type"] == "send")
         {
-            self.transcript
-                .update(cx, |view, cx| view.submit_prompt(&prompt, &settings, cx));
-        }
+            Some(self.transcript.update(cx, |view, cx| {
+                let at = view.source_rows().len();
+                view.submit_prompt(&prompt, &settings, cx);
+                at
+            }))
+        } else {
+            None
+        };
         if settings.orchestrator {
             settings.plan = true;
             settings.operator = false;
@@ -1925,6 +1952,26 @@ impl Conversation {
                             Some(monocode_core::provider::TurnActivity::Completed)
                         ) && update.activity
                             == Some(monocode_core::provider::TurnActivity::Running);
+                        let admission_rejected = update.unaccepted.is_some();
+                        if let Some(message) = update.unaccepted {
+                            if let Some(at) = optimistic_start {
+                                this.transcript.update(cx, |view, cx| {
+                                    if view.source_rows().get(at).is_some_and(|row| {
+                                        row.is_prompt() && row.text == message.text
+                                    }) {
+                                        let rows = view.source_rows()[..at].to_vec();
+                                        view.replace_history(rows, cx);
+                                    }
+                                });
+                            }
+                            if from_composer {
+                                // The final error pauses and saves the queue below. Its
+                                // original submission stays separate from the current draft.
+                                this.follow_ups.state.messages.insert(0, *message);
+                            } else if this.follow_ups.sending.as_ref() == Some(&message.id) {
+                                this.fail_follow_up(&message.id, update.status.clone(), cx);
+                            }
+                        }
                         this.transcript.update(cx, |v, cx| {
                             if woke {
                                 v.streaming(true, cx);
@@ -2073,6 +2120,8 @@ impl Conversation {
                             this.settle_turn(
                                 SettledTurn {
                                     stopping,
+                                    admission_rejected,
+                                    reply_pending: update.reply_pending,
                                     usage_limit: update.usage_limit,
                                     model_id: Some(turn_model_id.clone()),
                                 },
@@ -2106,13 +2155,15 @@ impl Conversation {
     fn settle_turn(&mut self, turn: SettledTurn, cx: &mut Context<Self>) {
         let SettledTurn {
             stopping,
+            admission_rejected,
+            reply_pending,
             usage_limit,
             model_id,
         } = turn;
         use monocode_core::agent_status::Outcome;
         self.agent_outcome = Some(if stopping || self.notification_cancelled {
             Outcome::Interrupted
-        } else if self.status == "Ready" {
+        } else if self.status == "Ready" || reply_pending {
             Outcome::Completed
         } else {
             Outcome::Failed
@@ -2125,6 +2176,12 @@ impl Conversation {
         self.summary.updated_at = monocode_core::time::now_ms();
         self.busy = false;
         self.stopping = false;
+        if reply_pending {
+            self.watch_reply_save(
+                crate::runtime::recovery::watch_pending(&self.store, self.summary.id),
+                cx,
+            );
+        }
         self.clear_background();
         if self.is_remote() {
             self.refresh_remote_snapshot(cx);
@@ -2178,7 +2235,8 @@ impl Conversation {
         // view's copy next, so it must agree.
         let stopped = stopping || self.notification_cancelled;
         self.transcript.update(cx, |view, _| {
-            if let Some(turn) = view.active_turn()
+            if !admission_rejected
+                && let Some(turn) = view.active_turn()
                 && let Some(info) = view.turns.get_mut(&turn)
             {
                 if let Some(model_id) = model_id {
@@ -2242,6 +2300,8 @@ impl Conversation {
 struct SettledTurn {
     /// The user pressed Stop before the turn ended.
     stopping: bool,
+    admission_rejected: bool,
+    reply_pending: bool,
     /// A usage limit the provider reported.
     usage_limit: Option<monocode_core::usage::Limit>,
     /// The model the turn ran on, for its receipt. `None` keeps the recorded one.
@@ -3596,6 +3656,8 @@ impl Conversation {
         self.settle_turn(
             SettledTurn {
                 stopping: true,
+                admission_rejected: false,
+                reply_pending: false,
                 usage_limit: None,
                 model_id: None,
             },

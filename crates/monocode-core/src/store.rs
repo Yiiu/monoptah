@@ -49,13 +49,19 @@ pub use edit::EditSnapshot;
 pub use monocode_import::native_model;
 pub use monocode_import::{monocode_database, ImportReport};
 use rusqlite::{params, Connection};
-pub use shared::{HistoryPage, PAGE_TURNS};
+pub use shared::{HistoryPage, ReplyRecoveryRevision, PAGE_TURNS};
 pub use side_threads::DesktopSideThread;
 use std::path::Path;
 
 /// Why a local write to the rows of a session that lives in the cloud is refused.
 pub(crate) const CLOUD_OWNED: &str =
     "This conversation is in the cloud. Its messages are written from the cloud workspace.";
+
+pub enum ReplyReplay {
+    Apply,
+    AlreadySaved,
+    Conflict,
+}
 
 /// Idempotent row upsert: re-writing the same rows changes nothing, and a different row at
 /// the same index replaces the old one completely.
@@ -105,6 +111,14 @@ pub struct Session {
     /// App chat, or the provider's own CLI in a terminal. Fixed at creation.
     #[serde(default)]
     pub surface: crate::surface::Surface,
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LocalSessionIdentity {
+    pub id: String,
+    pub provider: String,
+    pub provider_id: Option<String>,
+    pub cwd: String,
 }
 
 /// A session's pending or delivered reminder.
@@ -1110,6 +1124,20 @@ impl Store {
         }
         self.shared_store_blocks_atomic(session, blocks)
     }
+    /// Read the durable rows after a failed final save without adopting a
+    /// different transcript revision as that run's recovery baseline.
+    pub fn reply_recovery_baseline(
+        &self,
+        session: i64,
+        revision: ReplyRecoveryRevision,
+    ) -> Result<Option<Transcript>, String> {
+        if self.shared.is_some() {
+            self.shared_reply_recovery_baseline(session, revision)
+        } else {
+            self.load(session).map(Some)
+        }
+    }
+
     pub fn load(&self, session: i64) -> Result<Transcript, String> {
         if let Some(remote) = self.remote_session(session)? {
             let Some(id) = remote.session_id.as_deref() else {
@@ -1190,7 +1218,7 @@ impl Store {
         } else {
             SaveReason::Routine
         });
-        let result = self.write_row_ranges_measured(session, ranges, message_id);
+        let result = self.write_row_ranges_measured(session, ranges, message_id, None);
         self.save_stats.finish(result.is_ok());
         result
     }
@@ -1200,11 +1228,38 @@ impl Store {
         self.save_stats.take()
     }
 
-    fn write_row_ranges_measured(
-        &mut self,
+    /// Reserve the writer before comparing the owner and transcript. Shared desktop
+    /// databases keep the cloud ownership setting in a separate SQLite sidecar.
+    pub fn replay_reply_rows(
+        &self,
+        session: i64,
+        ranges: &[(usize, &[Row])],
+        inspect: impl FnOnce(&Self) -> Result<ReplyReplay, String>,
+    ) -> Result<bool, String> {
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )
+        .map_err(|e| e.to_string())?;
+        let _sidecar = self.lock_reply_location(session)?;
+        match inspect(self)? {
+            ReplyReplay::AlreadySaved => Ok(true),
+            ReplyReplay::Conflict => Ok(false),
+            ReplyReplay::Apply => {
+                self.save_stats.begin(SaveReason::Routine);
+                let result = self.write_row_ranges_measured(session, ranges, None, Some(tx));
+                self.save_stats.finish(result.is_ok());
+                result.map(|()| true)
+            }
+        }
+    }
+
+    fn write_row_ranges_measured<'a>(
+        &'a self,
         session: i64,
         ranges: &[(usize, &[Row])],
         message_id: Option<&str>,
+        tx: Option<rusqlite::Transaction<'a>>,
     ) -> Result<(), String> {
         if ranges.is_empty() {
             return Ok(());
@@ -1219,10 +1274,16 @@ impl Store {
             return Err(CLOUD_OWNED.into());
         }
         if self.shared.is_some() {
-            return self.shared_write_rows(session, ranges, message_id);
+            return self.shared_write_rows(session, ranges, message_id, tx);
         }
 
-        let tx = self.conn.transaction().map_err(|e| e.to_string())?;
+        let tx = match tx {
+            Some(tx) => tx,
+            None => self
+                .conn
+                .unchecked_transaction()
+                .map_err(|e| e.to_string())?,
+        };
         let mut changed = 0;
         for (start, rows) in ranges {
             upsert_rows(&tx, session, *start, rows)?;
@@ -1626,16 +1687,9 @@ impl Store {
     }
     /// The current local provider and its resume ID, including sessions hidden from the sidebar.
     pub fn local_provider_binding(&self, id: i64) -> Result<(String, Option<String>), String> {
-        let query = if self.shared.is_some() {
-            "SELECT harness,provider_session_id FROM sessions WHERE id=?1"
-        } else {
-            "SELECT provider,provider_id FROM native_sessions WHERE id=?1"
-        };
-        self.conn
-            .query_row(query, [self.persisted_session_id(id)?], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })
-            .map_err(|e| e.to_string())
+        self.local_session_identity(id)?
+            .map(|session| (session.provider, session.provider_id))
+            .ok_or_else(|| "Session no longer exists".into())
     }
     pub fn provider_id(&self, id: i64, provider_id: &str) -> Result<(), String> {
         if self.shared.is_some() {
@@ -1781,6 +1835,61 @@ pub(crate) fn restrict_database_files(path: &Path) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reply_replay_reserves_history_and_location_before_checking_the_baseline() {
+        use super::{Connection, ReplyReplay, Store, Transcript};
+        for (shared, chunks) in [(false, false), (true, false), (true, true)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let path = tmp.path().join("sessions.db");
+            let db = if shared {
+                Store::open_monocode(&path)
+            } else {
+                Store::open(&path)
+            }
+            .unwrap();
+            db.prefer_chunked_storage(chunks).unwrap();
+            let session = db.create("claude", "/project").unwrap().id;
+            let peer = Connection::open(&path).unwrap();
+            peer.busy_timeout(std::time::Duration::ZERO).unwrap();
+            let location_peer = shared.then(|| {
+                let conn = Connection::open(tmp.path().join("sessions.db.gpui.sqlite3")).unwrap();
+                conn.busy_timeout(std::time::Duration::ZERO).unwrap();
+                conn
+            });
+            let mut expected = Transcript::default();
+            expected.begin("assistant");
+            expected.append("saved answer");
+            let ranges = [(0, expected.rows.as_slice())];
+            let applied = db
+                .replay_reply_rows(session, &ranges, |db| {
+                    assert!(db.load(session)?.rows.is_empty());
+                    for writer in std::iter::once(&peer).chain(location_peer.iter()) {
+                        assert_eq!(
+                            writer
+                                .execute_batch("BEGIN IMMEDIATE")
+                                .unwrap_err()
+                                .sqlite_error_code(),
+                            Some(rusqlite::ErrorCode::DatabaseBusy),
+                        );
+                    }
+                    Ok(ReplyReplay::Apply)
+                })
+                .unwrap();
+            assert!(applied);
+            assert_eq!(db.load(session).unwrap().rows, expected.rows);
+            if let Some(peer) = location_peer {
+                peer.execute(
+                    "INSERT INTO settings(key,value) VALUES(?1,?2)",
+                    rusqlite::params![format!("cloud-location:{session}"), "changed-by-peer"],
+                )
+                .unwrap();
+                assert!(!db.replay_reply_rows(session, &ranges, |db| {
+                    assert!(db.cloud_location(session).is_err(), "the sidecar value written through the other connection must be observed");
+                    Ok(ReplyReplay::Conflict)
+                }).unwrap());
+            }
+        }
+    }
     #[cfg(unix)]
     #[test]
     fn database_and_side_files_are_owner_only_even_when_reopened() {

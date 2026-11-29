@@ -26,6 +26,222 @@ fn conversation(cx: &mut TestAppContext) -> WindowHandle<Conversation> {
     })
 }
 
+struct BlockedReplyDir(std::path::PathBuf);
+impl Drop for BlockedReplyDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn blocked_final_reply(
+    cx: &mut TestAppContext,
+) -> (
+    BlockedReplyDir,
+    WindowHandle<Conversation>,
+    monocode_core::transcript::Transcript,
+    rusqlite::Connection,
+) {
+    use crate::runtime::recovery;
+    use monocode_core::transcript::Transcript;
+
+    let root = BlockedReplyDir(
+        std::env::temp_dir().join(format!("reply-retry-{}", monocode_core::mono::new_id())),
+    );
+    std::fs::create_dir_all(&root.0).unwrap();
+    let path = root.0.join("sessions.db");
+    let mut db = Store::open(&path).unwrap();
+    let mut summary = db.create("codex", root.0.to_str().unwrap()).unwrap();
+    summary.has_messages = true;
+    let session = summary.id;
+    let mut previous = Transcript::default();
+    previous.begin("user");
+    previous.append("First question");
+    db.write_rows(session, 0, &previous.rows).unwrap();
+    let revision = db.reply_recovery_revision(session).unwrap();
+    let answer = previous.begin("assistant");
+    previous.append("Retained first answer");
+    let blocker = rusqlite::Connection::open(&path).unwrap();
+    blocker.execute_batch("CREATE TRIGGER block_reply BEFORE INSERT ON native_rows BEGIN SELECT RAISE(FAIL,'test disk full'); END;").unwrap();
+    let db = Arc::new(Mutex::new(db));
+    assert!(
+        recovery::retain(
+            &db,
+            session,
+            revision,
+            &previous.rows,
+            &[(answer, &previous.rows[answer..])]
+        )
+        .unwrap()
+        .is_some()
+    );
+    let window = cx.update(|cx| {
+        input::bind(cx);
+        cx.open_window(Default::default(), |_, cx| {
+            cx.new(|cx| {
+                let mut view = Conversation::new(summary, db.clone(), cx);
+                view.loaded = true;
+                view.transcript
+                    .update(cx, |v, cx| v.replace_history(previous.rows.clone(), cx));
+                view
+            })
+        })
+        .unwrap()
+    });
+    (root, window, previous, blocker)
+}
+
+#[gpui::test]
+fn unsaved_reply_rejection_keeps_one_retry_with_attachments_and_the_new_draft(
+    cx: &mut TestAppContext,
+) {
+    let (root, window, previous, blocker) = blocked_final_reply(cx);
+    let original = root.0.join("original.png");
+    let later = root.0.join("later.png");
+    std::fs::write(&original, b"first attachment").unwrap();
+    std::fs::write(&later, b"later attachment").unwrap();
+    window
+        .update(cx, |view, _, cx| {
+            view.input
+                .update(cx, |v, cx| v.set_text("Next question".into(), cx));
+            view.attachments.push(original.clone());
+            view.send(cx);
+            assert!(view.busy);
+            view.input
+                .update(cx, |v, cx| v.set_text("Newer draft".into(), cx));
+            view.attachments.push(later.clone());
+        })
+        .unwrap();
+    for attempt in 0..2 {
+        cx.run_until_parked();
+        window
+            .update(cx, |view, _, cx| {
+                assert!(!view.busy);
+                assert!(view.follow_ups.state.paused);
+                assert_eq!(view.follow_ups.state.messages.len(), 1);
+                let message = &view.follow_ups.state.messages[0];
+                assert_eq!(message.text, "Next question");
+                assert_eq!(message.attachments.len(), 1);
+                assert_eq!(message.attachments[0].file_name(), original.file_name());
+                assert_eq!(
+                    std::fs::read(&message.attachments[0]).unwrap(),
+                    b"first attachment"
+                );
+                assert!(
+                    message
+                        .error
+                        .as_ref()
+                        .unwrap()
+                        .contains("last reply isn't saved")
+                );
+                assert_eq!(view.input.read(cx).content.as_ref(), "Newer draft");
+                assert_eq!(view.attachments, std::slice::from_ref(&later));
+                assert_eq!(view.transcript.read(cx).source_rows(), previous.rows);
+                if attempt == 0 {
+                    view.follow_ups.requested = Some(message.id.clone());
+                    view.pump_follow_ups(cx);
+                    assert!(view.busy);
+                }
+            })
+            .unwrap();
+    }
+    blocker.execute_batch("DROP TRIGGER block_reply").unwrap();
+}
+
+#[gpui::test]
+fn stopping_a_send_before_reply_replay_finishes_keeps_one_explicit_retry(cx: &mut TestAppContext) {
+    use crate::runtime::recovery;
+    cx.executor().allow_parking();
+    let (_root, window, _, blocker) = blocked_final_reply(cx);
+    let _no_clis = crate::shell::surface_tests::NoClis::new();
+    window
+        .update(cx, |view, _, cx| {
+            view.status = FORCED_STOP_STATUS.into();
+            view.show_recovery_status(recovery::watch_pending(&view.store, view.summary.id), cx);
+            assert!(recovery::is_retained_status(&view.status));
+            view.hold_turn_worker = true;
+            view.input
+                .update(cx, |input, cx| input.set_text("B".into(), cx));
+            view.send(cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |view, _, cx| {
+            assert_eq!(view.held_workers.len(), 1);
+            assert!(view.busy);
+            // B has not passed the retained reply's admission check or reached the CLI.
+            assert!(
+                !locked(&view.store)
+                    .unwrap()
+                    .load(view.summary.id)
+                    .unwrap()
+                    .rows
+                    .iter()
+                    .any(|r| r.is_prompt() && r.text == "B")
+            );
+            view.input
+                .update(cx, |field, cx| field.set_text("Later draft".into(), cx));
+            view.stop(cx);
+            view.force_stop(cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let id = window
+        .read_with(cx, |view, cx| {
+            assert!(!view.busy);
+            assert_eq!(
+                view.follow_ups.state.messages.len(),
+                1,
+                "the second Stop discarded B"
+            );
+            assert!(view.follow_ups.state.paused);
+            let message = &view.follow_ups.state.messages[0];
+            assert_eq!(message.text, "B");
+            assert!(!message.delivery_unconfirmed());
+            assert_eq!(view.input.read(cx).content, "Later draft");
+            message.id.clone()
+        })
+        .unwrap();
+    blocker.execute_batch("DROP TRIGGER block_reply").unwrap();
+    window
+        .update(cx, |view, _, cx| {
+            view.pump_follow_ups(cx);
+            assert!(
+                !view.busy,
+                "releasing the database must not resend on its own"
+            );
+            // Retry this known-unaccepted queue item.
+            view.hold_turn_worker = false;
+            view.follow_ups.requested = Some(id.clone());
+            view.pump_follow_ups(cx);
+            view.pump_follow_ups(cx);
+            assert!(view.busy);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .read_with(cx, |view, cx| {
+            let db = locked(&view.store).unwrap();
+            assert!(db.message_delivered(view.summary.id, &id).unwrap());
+            let saved = db.load(view.summary.id).unwrap().rows;
+            assert_eq!(
+                saved
+                    .iter()
+                    .filter(|r| r.is_prompt() && r.text == "B")
+                    .count(),
+                1
+            );
+            assert!(view.follow_ups.state.messages.is_empty());
+            assert_eq!(view.input.read(cx).content, "Later draft");
+            assert_eq!(
+                view.launched.iter().filter(|s| s.as_str() == "B").count(),
+                2,
+                "one held preflight and one explicit retry"
+            );
+        })
+        .unwrap();
+}
+
 #[gpui::test]
 fn deferred_coordinator_report_precedes_an_operator_report_after_stop(cx: &mut TestAppContext) {
     let window = conversation(cx);
@@ -989,7 +1205,16 @@ fn forced_stop_retries_a_failed_history_read_once_and_delivers_the_waiting_send_
                 view.force_stop(cx);
                 view.input
                     .update(cx, |i, cx| i.set_text("Send once".into(), cx));
+                view.settings.plan = true;
+                view.attachments.push("for-send.txt".into());
                 view.send(cx);
+                assert!(view.input.read(cx).content.is_empty());
+                assert!(view.attachments.is_empty());
+                assert!(!view.settings.plan);
+                view.input
+                    .update(cx, |i, cx| i.set_text("Next draft".into(), cx));
+                view.attachments.push("for-draft.txt".into());
+                view.settings.operator = true;
                 view.reveal_search(0, "First".into(), cx);
                 assert_eq!(view.history_actions.len(), 1);
                 view.store.clone()
@@ -1039,10 +1264,25 @@ fn forced_stop_retries_a_failed_history_read_once_and_delivers_the_waiting_send_
             cx.run_until_parked();
         }
         window
-            .update(cx, |view, _, _| {
+            .update(cx, |view, _, cx| {
                 assert!(view.history_actions.is_empty());
                 assert!(view.pending_search.is_none());
                 assert_eq!(view.held_workers.len(), 2);
+                assert_eq!(view.input.read(cx).content, "Next draft");
+                assert_eq!(
+                    view.attachments,
+                    [std::path::PathBuf::from("for-draft.txt")]
+                );
+                assert!(view.settings.operator);
+                assert_eq!(view.follow_ups.state.messages.len(), 1);
+                let submitted = &view.follow_ups.state.messages[0];
+                assert_eq!(submitted.text, "Send once");
+                assert_eq!(submitted.mode.as_deref(), Some("plan"));
+                assert_eq!(
+                    submitted.attachments,
+                    [std::path::PathBuf::from("for-send.txt")]
+                );
+                assert!(!view.launched.iter().any(|text| text == "Next draft"));
                 assert_eq!(
                     view.launched
                         .iter()

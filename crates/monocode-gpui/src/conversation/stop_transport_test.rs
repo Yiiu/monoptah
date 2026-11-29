@@ -1,3 +1,5 @@
+mod retained_reply;
+
 use super::*;
 use gpui::{TestAppContext, WindowHandle};
 use monocode_core::{provider::Kind, store::Store};

@@ -64,6 +64,16 @@ pub(super) struct Shared {
 /// must still refuse a source edit made by another window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct HistoryRevision([u8; 32]);
+
+/// The exact source revision a successful turn write left behind.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ReplyRecoveryRevision(Option<(native_chunks::StorageMode, ReplySource)>);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReplySource {
+    Blob(HistoryRevision),
+    Chunks(i64),
+}
 impl HistoryRevision {
     pub(crate) fn of(blocks: &[Value]) -> Self {
         let mut hash = Self::start(blocks.len());
@@ -435,6 +445,37 @@ impl Store {
             .iter()
             .any(|s| s.id == id)
             .then_some(id)
+    }
+    /// Recovery and resume must also see chats deliberately hidden from the sidebar.
+    pub fn local_session_identity(
+        &self,
+        id: i64,
+    ) -> Result<Option<super::LocalSessionIdentity>, String> {
+        let (query, key) = if let Some(shared) = &self.shared {
+            let Some(key) = shared.ids.borrow().get(&id).cloned() else {
+                return Ok(None);
+            };
+            (
+                "SELECT harness,provider_session_id,cwd FROM sessions WHERE id=?1",
+                key,
+            )
+        } else {
+            (
+                "SELECT provider,provider_id,cwd FROM native_sessions WHERE id=?1",
+                id.to_string(),
+            )
+        };
+        sql(self
+            .conn
+            .query_row(query, [&key], |row| {
+                Ok(super::LocalSessionIdentity {
+                    id: key.clone(),
+                    provider: row.get(0)?,
+                    provider_id: row.get(1)?,
+                    cwd: row.get(2)?,
+                })
+            })
+            .optional())
     }
     /// UI handles are stable hashes; the database always retains its original IDs.
     pub fn persisted_session_id(&self, id: i64) -> Result<String, String> {
@@ -1292,6 +1333,56 @@ impl Store {
         }
     }
 
+    pub fn reply_recovery_revision(&self, id: i64) -> Option<ReplyRecoveryRevision> {
+        let Some(shared) = &self.shared else {
+            return Some(ReplyRecoveryRevision(None));
+        };
+        let mode = *shared.storage_modes.borrow().get(&id)?;
+        let source = match mode {
+            native_chunks::StorageMode::Blob => {
+                ReplySource::Blob(*shared.snapshots.borrow().get(&id)?)
+            }
+            native_chunks::StorageMode::NativeChunks { .. } => {
+                ReplySource::Chunks(*shared.native_revisions.borrow().get(&id)?)
+            }
+        };
+        Some(ReplyRecoveryRevision(Some((mode, source))))
+    }
+
+    pub(super) fn shared_reply_recovery_baseline(
+        &self,
+        id: i64,
+        revision: ReplyRecoveryRevision,
+    ) -> Result<Option<Transcript>, String> {
+        let Some((expected_mode, source)) = revision.0 else {
+            return Ok(None);
+        };
+        let tx = sql(self.conn.unchecked_transaction())?;
+        let original = self.persisted_session_id(id)?;
+        let mode = native_chunks::session_storage_mode(&self.conn, &original)
+            .map_err(|error| error.to_string())?;
+        if expected_mode != mode {
+            return Ok(None);
+        }
+        let matches = match source {
+            ReplySource::Blob(expected) => {
+                let current = self.shared_blocks(id)?;
+                expected.matches(&current)
+            }
+            ReplySource::Chunks(expected) => {
+                let current = native_chunks::session_revision(&self.conn, &original)
+                    .map_err(|error| error.to_string())?;
+                current == Some(expected)
+            }
+        };
+        if !matches {
+            return Ok(None);
+        }
+        let transcript = self.shared_load(id)?;
+        sql(tx.commit())?;
+        Ok(Some(transcript))
+    }
+
     pub(super) fn shared_load(&self, id: i64) -> Result<Transcript, String> {
         let tx = if self.conn.is_autocommit() {
             Some(sql(self.conn.unchecked_transaction())?)
@@ -1719,11 +1810,40 @@ impl Store {
         }
         Ok(())
     }
-    pub(super) fn shared_write_rows(
+    pub(super) fn lock_reply_location(
         &self,
+        id: i64,
+    ) -> Result<Option<rusqlite::Transaction<'_>>, String> {
+        let Some(shared) = self.shared.as_ref() else {
+            return Ok(None);
+        };
+        let Some(conn) = &shared.extras_db else {
+            return Ok(None);
+        };
+        let tx = sql(rusqlite::Transaction::new_unchecked(
+            conn,
+            rusqlite::TransactionBehavior::Immediate,
+        ))?;
+        let key = format!("cloud-location:{id}");
+        let value: Option<String> = sql(tx
+            .query_row("SELECT value FROM settings WHERE key=?1", [&key], |row| {
+                row.get(0)
+            })
+            .optional())?;
+        let mut extras = shared.extras.borrow_mut();
+        if let Some(value) = value {
+            extras.insert(key, value);
+        } else {
+            extras.remove(&key);
+        }
+        Ok(Some(tx))
+    }
+    pub(super) fn shared_write_rows<'a>(
+        &'a self,
         id: i64,
         ranges: &[(usize, &[Row])],
         message_id: Option<&str>,
+        tx: Option<rusqlite::Transaction<'a>>,
     ) -> Result<(), String> {
         self.shared_writable()?;
         if ranges.is_empty() {
@@ -1737,9 +1857,12 @@ impl Store {
             .map_err(|error| error.to_string())?;
         self.shared_require_storage_mode(id, mode)?;
         if !matches!(mode, native_chunks::StorageMode::Blob) {
-            return self.shared_write_rows_native(id, &original, ranges, message_id);
+            return self.shared_write_rows_native(id, &original, ranges, message_id, tx);
         }
-        let tx = sql(self.conn.unchecked_transaction())?;
+        let tx = match tx {
+            Some(tx) => tx,
+            None => sql(self.conn.unchecked_transaction())?,
+        };
         let current = self.shared_blocks(id)?;
         if self
             .shared
@@ -1822,12 +1945,13 @@ impl Store {
     /// failed commit leaves all three absent together. Only the blocks the
     /// ranges touch are read and written; the middle history never enters the
     /// write set.
-    fn shared_write_rows_native(
-        &self,
+    fn shared_write_rows_native<'a>(
+        &'a self,
         id: i64,
         original: &str,
         ranges: &[(usize, &[Row])],
         message_id: Option<&str>,
+        tx: Option<rusqlite::Transaction<'a>>,
     ) -> Result<(), String> {
         // Sorted, disjoint spans: one plan regardless of caller order.
         let mut spans: Vec<(usize, usize)> = ranges
@@ -1842,10 +1966,13 @@ impl Store {
         }
         let mut sorted: Vec<_> = ranges.to_vec();
         sorted.sort_by_key(|(start, _)| *start);
-        let tx = sql(rusqlite::Transaction::new_unchecked(
-            &self.conn,
-            rusqlite::TransactionBehavior::Immediate,
-        ))?;
+        let tx = match tx {
+            Some(tx) => tx,
+            None => sql(rusqlite::Transaction::new_unchecked(
+                &self.conn,
+                rusqlite::TransactionBehavior::Immediate,
+            ))?,
+        };
         let outcome = self.shared_write_rows_native_body(id, original, &sorted, message_id)?;
         let started = std::time::Instant::now();
         let committed = sql(tx.commit()).map(|()| outcome);
