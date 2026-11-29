@@ -249,8 +249,11 @@ fn recorded_retry_error_replaces_the_old_skip_for_overlapping_peers() {
     ));
     let reopened = Store::new(f.store.root.clone());
     assert!(!reopened.skipped_path("session").exists());
+    // Active reviews use the canonical checkout path (a verbatim path on Windows).
+    let root = std::fs::canonicalize(&f.repo).unwrap();
+    let other_root = std::fs::canonicalize(&other.repo).unwrap();
     assert!(reopened
-        .active_turns(&f.repo, "peer")
+        .active_turns(&root, "peer")
         .unwrap()
         .iter()
         .any(
@@ -259,7 +262,7 @@ fn recorded_retry_error_replaces_the_old_skip_for_overlapping_peers() {
             )
         ));
     assert!(reopened
-        .active_turns(&other.repo, "peer")
+        .active_turns(&other_root, "peer")
         .unwrap()
         .is_empty());
 }
