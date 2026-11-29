@@ -223,7 +223,7 @@ impl Conversation {
     }
     /// The retiring writer has been fenced. Recover its accepted message and rows
     /// together before allowing the next worker to choose its append position.
-    fn resync_stopped_turn(&mut self, cx: &mut Context<Self>) {
+    fn resync_stopped_turn(&mut self, retry: bool, cx: &mut Context<Self>) {
         self.loading = true;
         let id = self.summary.id;
         let store = self.store.clone();
@@ -234,7 +234,14 @@ impl Conversation {
         let cursor = view.older_history_cursor();
         let sending = self.follow_ups.sending.clone();
         let anchor = self.history_preparation_anchor(cx);
+        let delay = retry.then(|| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(200))
+        });
         let work = cx.background_executor().spawn(async move {
+            if let Some(delay) = delay {
+                delay.await;
+            }
             let (history, before, delivery) = {
                 let mut store = locked(&store)?;
                 let mut history = store.load(id)?;
@@ -287,12 +294,25 @@ impl Conversation {
                         }
                         this.recovering_stop = false;
                         this.history_unloaded = false;
+                        this.status = FORCED_STOP_STATUS.into();
                         this.sync_review(cx);
+                        if let Some((row, query)) = this.pending_search.take() {
+                            this.reveal_search(row, query, cx);
+                        }
                         this.run_history_actions(cx);
                         this.pump_follow_ups(cx);
                         this.mono_flush_external(cx);
                     }
-                    Err(error) => this.status = error,
+                    Err(error) => {
+                        this.status = error;
+                        // A Send that arrived during this read already queued its action.
+                        // Retry the read once, leaving the action in place until it succeeds.
+                        if !retry
+                            && (!this.history_actions.is_empty() || this.pending_search.is_some())
+                        {
+                            this.resync_stopped_turn(true, cx);
+                        }
+                    }
                 }
                 cx.emit(SessionChanged);
                 cx.notify();
@@ -311,7 +331,7 @@ impl Conversation {
             return;
         }
         if self.recovering_stop {
-            self.resync_stopped_turn(cx);
+            self.resync_stopped_turn(false, cx);
             return;
         }
         self.loading = true;

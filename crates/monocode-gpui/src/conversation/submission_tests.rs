@@ -953,6 +953,84 @@ fn forced_stop_saves_the_optimistic_prompt_and_attachment_before_the_next_worker
 }
 
 #[gpui::test]
+fn forced_stop_retries_a_failed_history_read_once_and_delivers_the_waiting_send_once(
+    cx: &mut TestAppContext,
+) {
+    for persistent in [false, true] {
+        let window = held_turn(cx, "First request");
+        let store = window
+            .update(cx, |view, _, cx| {
+                view.stop(cx);
+                view.force_stop(cx);
+                view.input
+                    .update(cx, |i, cx| i.set_text("Send once".into(), cx));
+                view.send(cx);
+                view.reveal_search(0, "First".into(), cx);
+                assert_eq!(view.history_actions.len(), 1);
+                view.store.clone()
+            })
+            .unwrap();
+        // The background read sees the same Store-unavailable error as a failed lock.
+        // The test owns this store and can clear the error between attempts.
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _guard = store.lock().unwrap();
+                panic!("temporarily unavailable test store");
+            }))
+            .is_err()
+        );
+        cx.run_until_parked();
+        window
+            .update(cx, |view, _, _| {
+                assert!(view.loading && view.recovering_stop);
+                assert_eq!(view.held_workers.len(), 1);
+                assert_eq!(view.status, "Native session store unavailable");
+            })
+            .unwrap();
+        if !persistent {
+            store.clear_poison();
+        }
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        if persistent {
+            window
+                .update(cx, |view, _, _| {
+                    assert!(!view.loading && view.recovering_stop);
+                    assert_eq!(view.history_actions.len(), 1);
+                })
+                .unwrap();
+            // A second failure does not keep polling. A later explicit load can retry.
+            store.clear_poison();
+            cx.executor()
+                .advance_clock(std::time::Duration::from_secs(10));
+            cx.run_until_parked();
+            window
+                .update(cx, |view, _, cx| {
+                    assert_eq!(view.held_workers.len(), 1);
+                    view.load(cx);
+                })
+                .unwrap();
+            cx.run_until_parked();
+        }
+        window
+            .update(cx, |view, _, _| {
+                assert!(view.history_actions.is_empty());
+                assert!(view.pending_search.is_none());
+                assert_eq!(view.held_workers.len(), 2);
+                assert_eq!(
+                    view.launched
+                        .iter()
+                        .filter(|text| text.as_str() == "Send once")
+                        .count(),
+                    1
+                );
+            })
+            .unwrap();
+    }
+}
+
+#[gpui::test]
 fn forced_stop_restores_text_saved_into_an_existing_row(cx: &mut TestAppContext) {
     let window = held_turn(cx, "Answer before Stop");
     window

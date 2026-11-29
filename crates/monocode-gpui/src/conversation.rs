@@ -3550,13 +3550,12 @@ impl Conversation {
         })
         .detach();
     }
-    /// Stop did not reach the worker in time: end this session's agent processes
-    /// (the whole tree, also programs the agent started), fence the old worker
-    /// off the store, and settle the turn as stopped so the next message can go.
+    /// Retire this session's agent and settle its turn after the Stop grace expires.
     fn force_stop(&mut self, cx: &mut Context<Self>) {
         let id = self.summary.id;
         self.retire_agent_processes(id);
-        // From here on the old worker writes nothing: no rows, receipt or checkpoint.
+        // Refuse the old worker's next store lock. A write already holding the
+        // lock completes before recovery reads history or the next worker appends.
         crate::runtime::supersede_turn(&self.store, id);
         // Its updates, the final one included, no longer reach this view.
         self.submission_generation = self.submission_generation.wrapping_add(1);

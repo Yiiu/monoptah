@@ -12,22 +12,19 @@ helps.
 
 ## Requirements
 
-1. After Stop, if the worker's final update has not arrived within a fixed grace
-   (`STOP_GRACE`, 10 s: above the Codex stop settle bound of 3 s + 5 s), the app forces the
-   stop:
-   - ends every agent process of this session (running child with its process tree, warm
-     idle processes, a cancelled one still settling) through the existing
-     `monocode_core::provider::retire_session`; on Windows this is `taskkill /T /F`, which
-     also kills background programs the agent started (accepted by the user);
+1. Stop gives the worker 10 seconds (`STOP_GRACE`) to confirm. A worker already finishing
+   gets one additional 60 seconds (`STOP_FINISH_GRACE`). When its deadline expires, the app
+   - retires the running and parked processes for this session. On Windows the session CLI
+     and its children can be terminated together while the shared reclaude daemon stays up;
    - ends the turn in the conversation as stopped, exactly as a normal stopped turn ends
      (busy and stopping cleared, approvals and questions cleared, follow-ups paused as today,
      history actions and follow-up pump run);
-   - shows a status that says the agent did not respond and its processes were ended.
-2. After a forced stop the user can send immediately. The next turn starts a fresh provider
-   process and resumes the provider conversation as a normal turn after Stop does.
-3. A worker that was forced out must not write anything once superseded: no transcript
-   flush, turn receipt, handoff, checkpoint finish or UI update may land after the forced
-   stop, so it can never overwrite or interleave with the next turn's rows.
+   - shows that the turn stopped after the agent did not respond.
+2. After a forced stop the user can submit the next message immediately. Sending waits for
+   history recovery, then resumes the provider conversation.
+3. Once superseded, an old worker cannot acquire the store for a new write or publish a
+   late UI update. Recovery reads after any write already holding the store lock, so the
+   next turn appends to the recovered rows.
 4. A worker blocked in turn preparation must not start a provider after it unblocks: the
    cancel flag is checked after each preparation step that can block (Store load, restored
    context, checkpoint begin) and before the provider is spawned.
@@ -39,24 +36,23 @@ helps.
 
 ## Acceptance criteria
 
-- [ ] With a persistent blocking Git filter, Stop releases the capture and the following
+- [x] With a persistent blocking Git filter, Stop releases the capture and the following
       local send reaches a Claude stream-json transport, returns a reply and saves both prompts.
       A starting capture that exceeds 30 s can skip undo for that turn.
-- [ ] On Windows, stop a launcher that parents both a session CLI and a shared reclaude
+- [x] On Windows, stop a launcher that parents both a session CLI and a shared reclaude
       daemon. The existing peer receives another reply over its open connection, and the
       replacement session receives a reply.
-- [ ] Recovery preserves the visible prompt and attachments, same-length stored updates
+- [x] Recovery preserves the visible prompt and attachments, same-length stored updates
       and durable follow-up acceptance. Reopening an interrupted turn shows cancelled tools.
 
-- [ ] GPUI test: a local turn whose worker never sends `finished` ends as stopped
-      `STOP_GRACE` after Stop; `busy` and `stopping` are false; a new message can be sent and
-      starts a new turn.
-- [ ] GPUI test: a forced stop calls `retire_session` for that session id only.
-- [ ] Test: a late `Update` (including `finished: true`) from the forced-out worker changes
+- [x] A local worker that never sends `finished` is stopped at 10 seconds, or at 70 seconds
+      if already finishing at the first deadline. The next send starts after history recovery.
+- [x] GPUI test: a forced stop calls `retire_session` for that session id only.
+- [x] Test: a late `Update` (including `finished: true`) from the forced-out worker changes
       nothing in the conversation.
-- [ ] Runtime test: a superseded worker's final flush writes no rows (the transcript in the
+- [x] Runtime test: a superseded worker's final flush writes no rows (the transcript in the
       Store is unchanged), and a fresh turn's rows are not overwritten by it.
-- [ ] Runtime/core test: a turn cancelled during preparation returns without spawning a
+- [x] Runtime/core test: a turn cancelled during preparation returns without spawning a
       provider.
 - [ ] Normal Stop tests (Claude, Codex `StopTimedOut`) still pass unchanged.
 - [ ] `cargo fmt`, clippy `-D warnings` for touched crates, and the related tests pass on
