@@ -3,6 +3,8 @@ use super::*;
 use monocode_core::store::{OperatorCompletionGroup, OperatorSubscription, WorkerOutcome};
 use std::collections::VecDeque;
 
+type Report = (Vec<OperatorSubscription>, String, HashSet<String>);
+
 type Deferred = Box<dyn FnOnce(&mut Shell, &mut Window, &mut Context<Shell>)>;
 
 #[derive(Default)]
@@ -223,10 +225,9 @@ impl Shell {
 
     pub(super) fn register_operator_completion(
         &mut self,
-        caller: i64,
+        source: (i64, String),
         group: OperatorCompletionGroup,
         child: &Session,
-        request: String,
         window: &mut Window,
         cx: &mut Context<Self>,
         after: impl FnOnce(
@@ -236,6 +237,7 @@ impl Shell {
             &mut Context<Self>,
         ) + 'static,
     ) {
+        let (caller, request) = source;
         let (session, title) = (child.id, child.title.clone());
         self.after_operator_write(caller, window, cx, move |this, window, cx| {
             if this
@@ -513,7 +515,7 @@ impl Shell {
         &mut self,
         caller: i64,
         group: OperatorCompletionGroup,
-        report: Result<(Vec<OperatorSubscription>, String, HashSet<String>), String>,
+        report: Result<Report, String>,
         cx: &mut Context<Self>,
     ) {
         self.operator_completion_work
@@ -565,8 +567,11 @@ impl Shell {
             self.save_operator_completions(caller, subscriptions, cx, show_save_error);
             return;
         }
-        let id = children[0].report_id.clone();
-        if id.is_none() || !children.iter().all(|s| s.report_id == id) {
+        let reservation = children[0]
+            .report_id
+            .as_ref()
+            .filter(|id| children.iter().all(|s| s.report_id.as_ref() == Some(*id)));
+        let Some(id) = reservation.cloned() else {
             let id = format!("operator-report-{}", monocode_core::mono::new_id());
             for sub in subscriptions
                 .iter_mut()
@@ -577,7 +582,7 @@ impl Shell {
             // A reservation remains pending across drafts, failed writes, and process restarts.
             self.save_operator_completions(caller, subscriptions, cx, show_save_error);
             return;
-        }
+        };
         let pending: Vec<_> = subscriptions
             .iter()
             .filter(|s| !s.delivered && s.group != group)
@@ -589,7 +594,6 @@ impl Shell {
                 pending.join("\n")
             ));
         }
-        let id = id.unwrap();
         if !self.operator_writes.dispatched.insert((caller, id.clone())) {
             // The conversation became idle without an acceptance receipt, e.g. after
             // a failed initial transcript write. Retry without spinning in the UI.

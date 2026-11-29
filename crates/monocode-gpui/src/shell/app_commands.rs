@@ -151,7 +151,7 @@ impl Shell {
         let child = view.read(cx).summary.clone();
         let caller = call.session;
         let id = child.id;
-        self.register_operator_completion(caller, group, &child, call.request_id.clone(), window, cx, move |this, saved, _, cx| {
+        self.register_operator_completion((caller, call.request_id.clone()), group, &child, window, cx, move |this, saved, _, cx| {
             let previous = match saved {
                 Ok(previous) => previous,
                 Err(error) => {
@@ -212,10 +212,9 @@ impl Shell {
                     Ok((value, Effect::Start(start))) if call.input["notifyOnComplete"] == true => {
                         let child = start.summary.clone();
                         this.register_operator_completion(
-                            call.session,
+                            (call.session, call.request_id.clone()),
                             start.group.clone(),
                             &child,
-                            call.request_id.clone(),
                             window,
                             cx,
                             move |this, result, window, cx| {
@@ -284,7 +283,7 @@ impl Shell {
                     }
                     result => result,
                 };
-                let result = result.and_then(|(value, effect)| {
+                let result = result.map(|(value, effect)| {
                     match effect {
                         Effect::None => (),
                         Effect::Start(start) => {
@@ -299,7 +298,7 @@ impl Shell {
                     }
                     this.invalidate_chrome(cx);
                     cx.notify();
-                    Ok(value)
+                    value
                 });
                 this.finish_app_call(call, result, cx);
             });
