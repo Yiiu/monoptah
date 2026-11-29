@@ -26,21 +26,27 @@ fn conversation(cx: &mut TestAppContext) -> WindowHandle<Conversation> {
     })
 }
 
-#[gpui::test]
-fn unsaved_reply_rejection_keeps_one_retry_with_attachments_and_the_new_draft(
+struct BlockedReplyDir(std::path::PathBuf);
+impl Drop for BlockedReplyDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn blocked_final_reply(
     cx: &mut TestAppContext,
+) -> (
+    BlockedReplyDir,
+    WindowHandle<Conversation>,
+    monocode_core::transcript::Transcript,
+    rusqlite::Connection,
 ) {
     use crate::runtime::recovery;
     use monocode_core::transcript::Transcript;
 
-    struct Temp(std::path::PathBuf);
-    impl Drop for Temp {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let root =
-        Temp(std::env::temp_dir().join(format!("reply-retry-{}", monocode_core::mono::new_id())));
+    let root = BlockedReplyDir(
+        std::env::temp_dir().join(format!("reply-retry-{}", monocode_core::mono::new_id())),
+    );
     std::fs::create_dir_all(&root.0).unwrap();
     let path = root.0.join("sessions.db");
     let mut db = Store::open(&path).unwrap();
@@ -81,6 +87,14 @@ fn unsaved_reply_rejection_keeps_one_retry_with_attachments_and_the_new_draft(
         })
         .unwrap()
     });
+    (root, window, previous, blocker)
+}
+
+#[gpui::test]
+fn unsaved_reply_rejection_keeps_one_retry_with_attachments_and_the_new_draft(
+    cx: &mut TestAppContext,
+) {
+    let (root, window, previous, blocker) = blocked_final_reply(cx);
     let original = root.0.join("original.png");
     let later = root.0.join("later.png");
     std::fs::write(&original, b"first attachment").unwrap();
@@ -131,6 +145,100 @@ fn unsaved_reply_rejection_keeps_one_retry_with_attachments_and_the_new_draft(
             .unwrap();
     }
     blocker.execute_batch("DROP TRIGGER block_reply").unwrap();
+}
+
+#[gpui::test]
+fn stopping_a_send_before_reply_replay_finishes_keeps_one_explicit_retry(cx: &mut TestAppContext) {
+    use crate::runtime::recovery;
+    let (_root, window, _, blocker) = blocked_final_reply(cx);
+    let _no_clis = crate::shell::surface_tests::NoClis::new();
+    window
+        .update(cx, |view, _, cx| {
+            view.status = FORCED_STOP_STATUS.into();
+            view.show_recovery_status(recovery::watch_pending(&view.store, view.summary.id), cx);
+            assert!(recovery::is_retained_status(&view.status));
+            view.hold_turn_worker = true;
+            view.input
+                .update(cx, |input, cx| input.set_text("B".into(), cx));
+            view.send(cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |view, _, cx| {
+            assert_eq!(view.held_workers.len(), 1);
+            assert!(view.busy);
+            // B has not passed the retained reply's admission check or reached the CLI.
+            assert!(
+                !locked(&view.store)
+                    .unwrap()
+                    .load(view.summary.id)
+                    .unwrap()
+                    .rows
+                    .iter()
+                    .any(|r| r.is_prompt() && r.text == "B")
+            );
+            view.input
+                .update(cx, |field, cx| field.set_text("Later draft".into(), cx));
+            view.stop(cx);
+            view.force_stop(cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let id = window
+        .read_with(cx, |view, cx| {
+            assert!(!view.busy);
+            assert_eq!(
+                view.follow_ups.state.messages.len(),
+                1,
+                "the second Stop discarded B"
+            );
+            assert!(view.follow_ups.state.paused);
+            let message = &view.follow_ups.state.messages[0];
+            assert_eq!(message.text, "B");
+            assert!(!message.delivery_unconfirmed());
+            assert_eq!(view.input.read(cx).content, "Later draft");
+            message.id.clone()
+        })
+        .unwrap();
+    blocker.execute_batch("DROP TRIGGER block_reply").unwrap();
+    window
+        .update(cx, |view, _, cx| {
+            view.pump_follow_ups(cx);
+            assert!(
+                !view.busy,
+                "releasing the database must not resend on its own"
+            );
+            // Retry this known-unaccepted queue item.
+            view.hold_turn_worker = false;
+            view.follow_ups.requested = Some(id.clone());
+            view.pump_follow_ups(cx);
+            view.pump_follow_ups(cx);
+            assert!(view.busy);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .read_with(cx, |view, cx| {
+            let db = locked(&view.store).unwrap();
+            assert!(db.message_delivered(view.summary.id, &id).unwrap());
+            let saved = db.load(view.summary.id).unwrap().rows;
+            assert_eq!(
+                saved
+                    .iter()
+                    .filter(|r| r.is_prompt() && r.text == "B")
+                    .count(),
+                1
+            );
+            assert!(view.follow_ups.state.messages.is_empty());
+            assert_eq!(view.input.read(cx).content, "Later draft");
+            assert_eq!(
+                view.launched.iter().filter(|s| s.as_str() == "B").count(),
+                2,
+                "one held preflight and one explicit retry"
+            );
+        })
+        .unwrap();
 }
 
 #[gpui::test]

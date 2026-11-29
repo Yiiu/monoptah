@@ -1327,12 +1327,16 @@ impl Conversation {
         if self.is_remote() && self.remote_send_guard(cx) {
             return;
         }
-        let restoring_plain_send = self.recovering_stop
+        // A turn waiting to replay an older reply can itself be stopped before
+        // the worker accepts its prompt. Keep an identifiable queue item until
+        // the store confirms delivery.
+        let queue_for_recovery = (self.recovering_stop
+            || (!self.busy && crate::runtime::recovery::is_retained_status(&self.status)))
             && self.settings.mono.is_none()
             && !self.editing_last_turn.pending()
             && !self.draft_active(cx)
             && !self.input.read(cx).content.trim_start().starts_with('/');
-        if self.needs_history_restore() && !restoring_plain_send {
+        if self.needs_history_restore() && !queue_for_recovery {
             self.defer_history_action(move |this, cx| this.send_follow_up(invert, cx), cx);
             return;
         }
@@ -1415,18 +1419,20 @@ impl Conversation {
             // the outgoing provider and commits the handoff.
             self.stop(cx);
         }
-        if restoring_plain_send {
-            // Take the submitted files, text and mode before the user starts
-            // the next draft. Persist this one queue item after Stop's read.
+        if queue_for_recovery {
+            // Freeze the submitted files, text and mode while the next draft
+            // is still free to change.
             let files = std::mem::take(&mut self.attachments);
             let message = self.message(prompt, files, mode.map(str::to_owned), cx);
-            self.defer_history_action(
-                move |this, cx| {
-                    this.continue_after_stop(message.id.clone());
-                    this.queue_message(message, cx);
-                },
-                cx,
-            );
+            let enqueue = move |this: &mut Self, cx: &mut Context<Self>| {
+                this.continue_after_stop(message.id.clone());
+                this.queue_message(message, cx);
+            };
+            if self.needs_history_restore() {
+                self.defer_history_action(enqueue, cx);
+            } else {
+                enqueue(self, cx);
+            }
         } else if self.sends_as_follow_up() {
             self.enqueue_follow_up_inverted(prompt, mode.map(str::to_owned), invert, cx);
             if self.stopping || self.settings.pending_provider_switch.is_some() {
