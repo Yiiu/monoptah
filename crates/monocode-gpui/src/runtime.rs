@@ -62,6 +62,8 @@ pub(crate) struct Update {
     pub(crate) finished: bool,
     /// A completed provider turn whose final reply still needs to be written.
     pub(crate) reply_pending: bool,
+    /// A preflight check rejected this submission before it was saved or sent.
+    pub(crate) unaccepted: Option<Box<monocode_core::follow_up::Message>>,
 }
 fn publish(
     tx: &async_channel::Sender<Update>,
@@ -109,6 +111,31 @@ fn cloud_target(store: &Database, local: i64) -> Result<Option<(Session, i64)>, 
     Ok(Some((remote.summary, local)))
 }
 
+fn rejected_submission(prompt: String, settings: Settings, status: String) -> Update {
+    let mut update = remote::failed(status);
+    let mode = if settings.orchestrator {
+        Some("orchestrator")
+    } else if settings.plan {
+        Some("plan")
+    } else if settings.operator {
+        Some("operator")
+    } else {
+        None
+    };
+    update.unaccepted = Some(Box::new(monocode_core::follow_up::Message {
+        id: settings
+            .mono_message_id
+            .unwrap_or_else(monocode_core::mono::new_id),
+        text: prompt,
+        prepared_prompt: settings.prepared_prompt,
+        attachments: settings.attachments,
+        mode: mode.map(str::to_owned),
+        error: Some(update.status.clone()),
+        ..Default::default()
+    }));
+    update
+}
+
 pub(crate) fn run_turn(
     summary: Session,
     prompt: String,
@@ -149,7 +176,7 @@ pub(crate) fn run_turn(
                 };
                 let _ = store.record_cloud_sync_error(summary.id, message);
             }
-            let _ = tx.send_blocking(remote::failed(error));
+            let _ = tx.send_blocking(rejected_submission(prompt, settings, error));
             return;
         }
     }
@@ -227,13 +254,13 @@ fn run_turn_using(
     // provider. Refused before anything is configured or written, so the user sees this
     // message and not a late row-write failure.
     if let Err(error) = locked(&store).and_then(|store| store.require_local_run(summary.id)) {
-        let _ = tx.send_blocking(remote::failed(error));
+        let _ = tx.send_blocking(rejected_submission(prompt, settings, error));
         return;
     }
     if let Err(error) = recovery::save_pending(&store, summary.id) {
-        let _ = tx.send_blocking(remote::failed(format!(
-            "The last reply isn't saved yet. Wait for the save and try again. {error}"
-        )));
+        let status =
+            format!("The last reply isn't saved yet. Wait for the save and try again. {error}");
+        let _ = tx.send_blocking(rejected_submission(prompt, settings, status));
         return;
     }
     if settings.account.root.is_none() && settings.account.id != monocode_core::accounts::DEFAULT {
@@ -255,6 +282,7 @@ fn run_turn_using(
     let mut accepted_messages = Vec::new();
     let mut follow_up_issues = std::collections::BTreeMap::new();
     let mut stop_timeout = None;
+    let mut completion_save_failed = false;
     let mut provider_id = summary.provider_id.clone();
     let mut turn_start = 0;
     let mut turn_receipt: Option<(usize, monocode_core::agent::TurnInfo)> = None;
@@ -389,6 +417,7 @@ fn run_turn_using(
                 .into(),
                 finished: false,
                 reply_pending: false,
+                unaccepted: None,
             },
         )?;
         if creating_worktree {
@@ -440,6 +469,7 @@ fn run_turn_using(
                     status: "Connecting…".into(),
                     finished: false,
                     reply_pending: false,
+                    unaccepted: None,
                 },
             )?;
         }
@@ -491,6 +521,7 @@ fn run_turn_using(
                     status: "Preparing handoff…".into(),
                     finished: false,
                     reply_pending: false,
+                    unaccepted: None,
                 },
             )?;
             let root = locked(&store)?.data_dir().map(std::path::Path::to_path_buf);
@@ -554,6 +585,7 @@ fn run_turn_using(
                     status: "Connecting…".into(),
                     finished: false,
                     reply_pending: false,
+                    unaccepted: None,
                 },
             )?;
         }
@@ -594,12 +626,13 @@ fn run_turn_using(
             let mut echo = command_echo_row(&draft);
             echo.sent_at = sent_at;
             transcript.rows[start] = echo;
-            pending.changed(start);
-            locked(&store)?.write_rows_with_message(
+            pending.accept(
+                &store,
                 summary.id,
                 start,
-                &transcript.rows[start..],
+                &transcript,
                 settings.mono_message_id.as_deref(),
+                std::time::Instant::now(),
             )?;
         }
         let prompt = if raw_native_command {
@@ -903,6 +936,7 @@ fn run_turn_using(
                 let mut follow_up_delivered = Vec::new();
                 let mut follow_up_errors = Vec::new();
                 let mut boundary = false;
+                let mut provider_done = false;
                 let mut commands = None;
                 let mut provider_turn_id = None;
                 for event in events {
@@ -1170,6 +1204,7 @@ fn run_turn_using(
                         }
                         Event::UsageLimited(limit) => usage_limit = Some(limit),
                         Event::Done => {
+                            provider_done = true;
                             status = "Ready".into();
                             boundary = true;
                         }
@@ -1222,6 +1257,7 @@ fn run_turn_using(
                                 status,
                                 finished: false,
                                 reply_pending: false,
+                                unaccepted: None,
                             },
                         )
                     };
@@ -1268,6 +1304,7 @@ fn run_turn_using(
                     }).map_err(Clone::clone);
                     let _ = publication.reply.send(result);
                 }
+                completion_save_failed |= provider_done && publication_result.is_err();
                 publication_result
             })
         });
@@ -1375,6 +1412,7 @@ fn run_turn_using(
         )
     } else if let Err(error) = result
         && !cancelled
+        && !completion_save_failed
     {
         let start = final_start.min(transcript.begin("error"));
         transcript.append(&error);
@@ -1453,6 +1491,7 @@ fn run_turn_using(
         status,
         finished: true,
         reply_pending,
+        unaccepted: None,
     });
 }
 

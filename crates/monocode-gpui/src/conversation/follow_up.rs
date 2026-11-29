@@ -312,7 +312,10 @@ impl Conversation {
             .iter_mut()
             .find(|m| m.id == id)
         {
-            if message.error.as_deref() == Some(error.as_str()) {
+            if message.error.as_deref() == Some(error.as_str())
+                && self.follow_ups.sending.as_deref() != Some(id)
+                && self.follow_ups.requested.as_deref() != Some(id)
+            {
                 return;
             }
             let stage = if error == monocode_core::follow_up::DELIVERY_UNCONFIRMED {

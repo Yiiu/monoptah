@@ -184,6 +184,15 @@ impl DiskFull {
 
 #[test]
 fn final_reply_survives_a_failed_database_write() {
+    check_completed_reply_recovery("codex", "Answer me");
+}
+
+#[test]
+fn a_claude_command_echo_keeps_the_recovery_revision_for_its_answer() {
+    check_completed_reply_recovery("claude", "/goal answer me");
+}
+
+fn check_completed_reply_recovery(provider: &str, prompt: &str) {
     let fixture = Fixture(std::env::temp_dir().join(format!(
         "monocode-runtime-full-{}-{}",
         std::process::id(),
@@ -197,20 +206,28 @@ fn final_reply_survives_a_failed_database_write() {
 import json, os, sys, time
 def send(value):
     print(json.dumps(value), flush=True)
+def wait_for_full_disk():
+    deadline = time.monotonic() + 4
+    while not os.path.exists('disk-full'):
+        assert time.monotonic() < deadline, 'The disk never filled'
+        time.sleep(0.01)
 for line in sys.stdin:
     value = json.loads(line)
     method = value.get('method')
-    if method == 'initialize':
+    if value.get('type') == 'control_request':
+        send({'type':'control_response','response':{'subtype':'success','request_id':value['request_id'],'response':{}}})
+    elif value.get('type') == 'user':
+        wait_for_full_disk()
+        send({'type':'assistant','message':{'role':'assistant','content':[{'type':'text','text':'The whole answer'}]}})
+        send({'type':'result','subtype':'success','result':'The whole answer'})
+        break
+    elif method == 'initialize':
         send({'id': value['id'], 'result': {}})
     elif method == 'thread/start':
         send({'id': value['id'], 'result': {'thread': {'id': 'thread'}}})
     elif method == 'turn/start':
         send({'id': value['id'], 'result': {'turn': {'id': 'turn'}}})
-        # Answer only once the disk has filled up.
-        deadline = time.monotonic() + 4
-        while not os.path.exists('disk-full'):
-            assert time.monotonic() < deadline, 'The disk never filled'
-            time.sleep(0.01)
+        wait_for_full_disk()
         send({'method': 'item/agentMessage/delta', 'params': {'itemId': 'answer', 'delta': 'The whole answer'}})
         send({'method': 'turn/completed', 'params': {'turn': {'status': 'completed'}}})
         break
@@ -220,7 +237,12 @@ for line in sys.stdin:
     std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
     let path = fixture.0.join("sessions.db");
     let store = Store::open_monocode(&path).unwrap();
-    let summary = store.create("codex", fixture.0.to_str().unwrap()).unwrap();
+    let summary = store.create(provider, fixture.0.to_str().unwrap()).unwrap();
+    if provider == "claude" {
+        store
+            .save_setting("provider-commands:claude", r#"["goal"]"#)
+            .unwrap();
+    }
     let session = summary.id;
     let store = Arc::new(Mutex::new(store));
     let disk = DiskFull::new(&path);
@@ -248,7 +270,7 @@ for line in sys.stdin:
         });
         (worker, receive)
     };
-    let (worker, receive) = turn(summary.clone(), "Answer me", Some(binary));
+    let (worker, receive) = turn(summary.clone(), prompt, Some(binary));
     let mut filled = false;
     let mut saw_reply = false;
     let last = loop {
@@ -267,6 +289,10 @@ for line in sys.stdin:
     worker.join().unwrap();
     assert!(last.status.contains("Saving failed"), "{}", last.status);
     assert!(
+        last.reply_pending,
+        "provider completion survived the failed boundary save"
+    );
+    assert!(
         last.status.contains(recovery::REPLY_RETAINED),
         "{}",
         last.status
@@ -275,7 +301,15 @@ for line in sys.stdin:
     let saved = || locked(&store).unwrap().load(session).unwrap().rows;
     let before = saved();
     assert!(!before.iter().any(|row| row.text == "The whole answer"));
-    assert_eq!(before[0].text, "Answer me", "the prompt was saved");
+    if provider == "claude" {
+        assert_eq!(before[0].role, "interjection");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&before[0].text).unwrap()["text"],
+            prompt
+        );
+    } else {
+        assert_eq!(before[0].text, prompt, "the prompt was saved");
+    }
     let journal = fixture
         .0
         .join("sessions.db.gpui-unsaved")

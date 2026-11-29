@@ -239,15 +239,14 @@ impl Conversation {
         let preview = self.load_history_preview(cx);
         let work = cx.background_executor().spawn(async move {
             preview.await;
-            let (mut history, turns, before) = {
+            let (history, recovery) = crate::runtime::recovery::load_history(&store, id)?;
+            let (turns, before) = {
                 let store = locked(&store)?;
                 (
-                    store.load(id)?,
                     store.agent_settings(id)?.unwrap_or_default().turns,
                     store.history_before(id)?,
                 )
             };
-            let recovery = crate::runtime::recovery::show_pending(&store, id, &mut history.rows);
             Ok::<_, String>((
                 crate::transcript::PreparedHistory::at(history.rows, mono, anchor),
                 turns,
@@ -274,7 +273,7 @@ impl Conversation {
                         });
                         this.history_unloaded = false;
                         this.sync_review(cx);
-                        this.status = recovery.unwrap_or("Ready").into();
+                        this.show_recovery_status(recovery, cx);
                         if let Some((row, query)) = this.pending_search.take() {
                             this.reveal_search(row, query, cx);
                         }
@@ -290,6 +289,44 @@ impl Conversation {
         })
         .detach();
     }
+    pub(super) fn show_recovery_status(
+        &mut self,
+        notice: Option<crate::runtime::recovery::PendingNotice>,
+        cx: &mut Context<Self>,
+    ) {
+        self.status = notice.as_ref().map_or("Ready", |n| n.status).into();
+        if let Some(notice) = notice {
+            self.watch_reply_save(Some(notice), cx);
+        }
+    }
+
+    // A settled journal can have been saved or superseded by a newer
+    // history. Read the durable rows again before dismissing its warning.
+    pub(super) fn watch_reply_save(
+        &self,
+        notice: Option<crate::runtime::recovery::PendingNotice>,
+        cx: &mut Context<Self>,
+    ) {
+        let generation = self.submission_generation;
+        let warning = self.status.clone();
+        cx.spawn(async move |this, cx| {
+            if let Some(notice) = notice {
+                let _ = notice.settled.recv().await;
+            }
+            let _ = this.update(cx, |this, cx| {
+                if this.submission_generation == generation
+                    && !this.busy
+                    && !this.loading
+                    && this.status == warning
+                    && crate::runtime::recovery::is_retained_status(&this.status)
+                {
+                    this.history_unloaded = true;
+                    this.reload_history(cx);
+                }
+            });
+        })
+        .detach();
+    }
 }
 
 #[cfg(test)]
@@ -298,6 +335,49 @@ mod tests {
     use gpui::TestAppContext;
     use monocode_core::{store::Store, transcript::Row};
     use std::sync::Mutex;
+
+    #[gpui::test]
+    fn saving_a_retained_reply_clears_only_the_warning_for_its_turn(cx: &mut TestAppContext) {
+        use crate::runtime::recovery::{PendingNotice, REPLY_IN_MEMORY};
+        let mut store = Store::open(Path::new(":memory:")).unwrap();
+        let session = store.create("claude", "/project").unwrap();
+        let row = Row {
+            role: "assistant".into(),
+            text: "Recovered reply".into(),
+            first: true,
+            sent_at: None,
+        };
+        store
+            .write_rows(session.id, 0, std::slice::from_ref(&row))
+            .unwrap();
+        let chat = cx.new(|cx| Conversation::new(session, Arc::new(Mutex::new(store)), cx));
+        let watch = |cx: &mut TestAppContext| {
+            let (saved, settled) = async_channel::bounded(1);
+            chat.update(cx, |chat, cx| {
+                chat.loaded = true;
+                chat.show_recovery_status(
+                    Some(PendingNotice {
+                        status: REPLY_IN_MEMORY,
+                        settled,
+                    }),
+                    cx,
+                );
+            });
+            saved
+        };
+        let saved = watch(cx);
+        drop(saved);
+        cx.run_until_parked();
+        chat.read_with(cx, |chat, cx| {
+            assert_eq!(chat.status, "Ready");
+            assert_eq!(chat.transcript.read(cx).source_rows(), &[row]);
+        });
+        let old_save = watch(cx);
+        chat.update(cx, |chat, _| chat.submission_generation += 1);
+        drop(old_save);
+        cx.run_until_parked();
+        chat.read_with(cx, |chat, _| assert_eq!(chat.status, REPLY_IN_MEMORY));
+    }
 
     #[gpui::test]
     fn history_eviction_keeps_live_state_and_pins_drafts_running_and_failed_saves(

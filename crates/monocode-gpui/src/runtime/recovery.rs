@@ -1,13 +1,18 @@
 //! Recovery for a final local reply that the transcript store could not commit.
+#[cfg(test)]
+mod replay_tests;
 use super::{Database, Row, Store, locked};
-use monocode_core::files::remote_write::sha256_hex;
+use monocode_core::{files::remote_write::sha256_hex, store::ReplyReplay, transcript::Transcript};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::{Arc, LazyLock, Mutex},
+    sync::{
+        Arc, LazyLock, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -23,7 +28,7 @@ fn owner(db: &Store, id: i64) -> Result<Option<Owner>, String> {
     let Some(summary) = db.sessions()?.into_iter().find(|summary| summary.id == id) else {
         return Ok(None);
     };
-    if db.require_local_run(id).is_err() {
+    if db.cloud_location(id)?.is_cloud() {
         return Ok(None);
     }
     Ok(Some(Owner {
@@ -46,12 +51,15 @@ struct Reply {
 struct Pending {
     reply: Reply,
     journal: Option<PathBuf>,
-    journaled: bool,
+    journaled: AtomicBool,
+    writer: Mutex<()>,
+    settled: (async_channel::Sender<()>, async_channel::Receiver<()>),
 }
 
 type Key = (usize, i64);
-type Entry = Arc<Mutex<Pending>>;
-static PENDING: LazyLock<Mutex<HashMap<Key, Entry>>> = LazyLock::new(Default::default);
+type Entry = Arc<Pending>;
+type Registry = HashMap<Key, VecDeque<Entry>>;
+static PENDING: LazyLock<Mutex<Registry>> = LazyLock::new(Default::default);
 pub(crate) const REPLY_RETAINED: &str = "The reply is kept and will be saved again.";
 pub(crate) const REPLY_IN_MEMORY: &str =
     "The reply is kept in memory and will be saved again. Keep the app open until it saves.";
@@ -64,8 +72,21 @@ fn key(store: &Database, session: i64) -> Key {
     (Arc::as_ptr(store) as usize, session)
 }
 
-fn pending() -> std::sync::MutexGuard<'static, HashMap<Key, Entry>> {
+fn pending() -> std::sync::MutexGuard<'static, Registry> {
     PENDING.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+fn first(store: &Database, session: i64) -> Option<Entry> {
+    pending().get(&key(store, session))?.front().cloned()
+}
+
+pub(crate) struct PendingNotice {
+    pub(crate) status: &'static str,
+    pub(crate) settled: async_channel::Receiver<()>,
+}
+
+pub(crate) fn watch_pending(store: &Database, session: i64) -> Option<PendingNotice> {
+    Some(first(store, session)?.notice())
 }
 
 fn journal_dir(db: &Store) -> Option<PathBuf> {
@@ -101,7 +122,7 @@ fn apply(rows: &mut Vec<Row>, ranges: &[(usize, Vec<Row>)]) -> bool {
 
 /// Keep the exact pending row ranges. Confirm that the saved user turns and
 /// unaffected rows still belong to this run before taking a recovery baseline.
-pub(super) fn retain(
+pub(crate) fn retain(
     store: &Database,
     session: i64,
     expected: monocode_core::store::ReplyRecoveryRevision,
@@ -159,27 +180,55 @@ pub(super) fn retain(
             journal,
         )
     };
-    let mut entry = Pending {
-        reply,
-        journal,
-        journaled: false,
-    };
+    let entry = Pending::new(reply, journal, false);
     entry.write_journal();
-    let journaled = entry.journaled;
-    let entry = Arc::new(Mutex::new(entry));
-    pending().insert(key(store, session), entry.clone());
-    retry_later(store.clone(), session, entry);
+    let journaled = entry.journaled.load(Ordering::Acquire);
+    if entry.enqueue(store, session) {
+        retry_later(store.clone(), session);
+    }
     Ok(Some(journaled))
 }
 
 impl Pending {
-    fn write_journal(&mut self) {
-        if self.journaled {
+    fn new(reply: Reply, journal: Option<PathBuf>, journaled: bool) -> Self {
+        Self {
+            reply,
+            journal,
+            journaled: AtomicBool::new(journaled),
+            writer: Mutex::new(()),
+            settled: async_channel::bounded(1),
+        }
+    }
+    fn notice(&self) -> PendingNotice {
+        PendingNotice {
+            status: if self.journaled.load(Ordering::Acquire) {
+                REPLY_RETAINED
+            } else {
+                REPLY_IN_MEMORY
+            },
+            settled: self.settled.1.clone(),
+        }
+    }
+    fn enqueue(self, store: &Database, session: i64) -> bool {
+        let mut registry = pending();
+        let queue = registry.entry(key(store, session)).or_default();
+        if self.journal.is_some() && queue.iter().any(|entry| entry.journal == self.journal) {
+            return false;
+        }
+        let first = queue.is_empty();
+        queue.push_back(Arc::new(self));
+        first
+    }
+    fn write_journal(&self) {
+        if self.journaled.load(Ordering::Acquire) {
             return;
         }
         if let Some(path) = &self.journal {
-            self.journaled = serde_json::to_vec(&self.reply)
-                .is_ok_and(|json| write_private(path, &json).is_ok());
+            self.journaled.store(
+                serde_json::to_vec(&self.reply)
+                    .is_ok_and(|json| write_private(path, &json).is_ok()),
+                Ordering::Release,
+            );
         }
     }
 }
@@ -227,54 +276,54 @@ fn write_private(path: &Path, contents: &[u8]) -> io::Result<()> {
 /// row of the final turn. A newer history keeps its rows and the journal is
 /// set aside. A replay interrupted after commit is safe to resume.
 pub(super) fn save_pending(store: &Database, session: i64) -> Result<(), String> {
-    let Some(entry) = pending().get(&key(store, session)).cloned() else {
-        return Ok(());
-    };
-    save_entry(store, session, &entry)
+    while let Some(entry) = first(store, session) {
+        save_entry(store, session, &entry)?;
+    }
+    Ok(())
 }
 
 fn save_entry(store: &Database, session: i64, entry: &Entry) -> Result<(), String> {
-    let mut reply = entry.lock().unwrap_or_else(|error| error.into_inner());
-    if !pending()
-        .get(&key(store, session))
-        .is_some_and(|current| Arc::ptr_eq(current, entry))
-    {
+    let _writer = entry
+        .writer
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if !first(store, session).is_some_and(|current| Arc::ptr_eq(&current, entry)) {
         return Ok(());
     }
-    let valid = (|| {
-        let mut db = locked(store)?;
-        if owner(&db, session)?.as_ref() != Some(&reply.reply.owner) {
-            return Ok(false);
-        }
-        let mut saved = db.load(session)?.rows;
-        let before = revision(&saved)?;
-        if before == reply.reply.after {
-            return Ok(true);
-        }
-        if before != reply.reply.before
-            || !apply(&mut saved, &reply.reply.ranges)
-            || revision(&saved)? != reply.reply.after
-        {
-            return Ok(false);
-        }
-        let ranges: Vec<_> = reply
-            .reply
-            .ranges
-            .iter()
-            .map(|(start, rows)| (*start, rows.as_slice()))
-            .collect();
-        db.write_row_ranges(session, &ranges)?;
-        Ok::<_, String>(true)
-    })();
+    let ranges: Vec<_> = entry
+        .reply
+        .ranges
+        .iter()
+        .map(|(start, rows)| (*start, rows.as_slice()))
+        .collect();
+    let valid = locked(store).and_then(|db| {
+        db.replay_reply_rows(session, &ranges, |db| {
+            if owner(db, session)?.as_ref() != Some(&entry.reply.owner) {
+                return Ok(ReplyReplay::Conflict);
+            }
+            let mut saved = db.load(session)?.rows;
+            let before = revision(&saved)?;
+            if before == entry.reply.after {
+                return Ok(ReplyReplay::AlreadySaved);
+            }
+            if before != entry.reply.before
+                || !apply(&mut saved, &entry.reply.ranges)
+                || revision(&saved)? != entry.reply.after
+            {
+                return Ok(ReplyReplay::Conflict);
+            }
+            Ok(ReplyReplay::Apply)
+        })
+    });
     let valid = match valid {
         Ok(valid) => valid,
         Err(error) => {
             // Space can free for the journal before SQLite can commit.
-            reply.write_journal();
+            entry.write_journal();
             return Err(error);
         }
     };
-    if let Some(path) = &reply.journal {
+    if let Some(path) = &entry.journal {
         let result = if valid {
             fs::remove_file(path)
         } else {
@@ -289,21 +338,25 @@ fn save_entry(store: &Database, session: i64, entry: &Entry) -> Result<(), Strin
         }
     }
     let mut registry = pending();
-    if registry
-        .get(&key(store, session))
-        .is_some_and(|current| Arc::ptr_eq(current, entry))
+    let key = key(store, session);
+    if let Some(queue) = registry.get_mut(&key)
+        && queue.front().is_some_and(|head| Arc::ptr_eq(head, entry))
     {
-        registry.remove(&key(store, session));
+        queue.pop_front();
+        entry.settled.0.close();
+        if queue.is_empty() {
+            registry.remove(&key);
+        }
     }
     Ok(())
 }
 
-fn retry_later(store: Database, session: i64, entry: Entry) {
+fn retry_later(store: Database, session: i64) {
     std::thread::spawn(move || {
         let mut delay = Duration::from_secs(1);
         loop {
             std::thread::sleep(delay);
-            if save_entry(&store, session, &entry).is_ok() {
+            if save_pending(&store, session).is_ok() {
                 break;
             }
             delay = (delay * 2).min(Duration::from_secs(60));
@@ -311,32 +364,44 @@ fn retry_later(store: Database, session: i64, entry: Entry) {
     });
 }
 
-pub(crate) fn show_pending(
+pub(crate) fn load_history(
     store: &Database,
     session: i64,
-    rows: &mut Vec<Row>,
-) -> Option<&'static str> {
-    let entry = pending().get(&key(store, session)).cloned()?;
-    let reply = entry.lock().unwrap_or_else(|error| error.into_inner());
-    if revision(rows).is_ok_and(|before| before == reply.reply.before) {
+) -> Result<(Transcript, Option<PendingNotice>), String> {
+    // Replay must acquire this store lock before committing. Read the immutable
+    // overlay before releasing it so a retry cannot disappear between both reads.
+    let db = locked(store)?;
+    let mut transcript = db.load(session)?;
+    let notice = overlay(store, session, &mut transcript.rows);
+    Ok((transcript, notice))
+}
+
+fn overlay(store: &Database, session: i64, rows: &mut Vec<Row>) -> Option<PendingNotice> {
+    let entry = first(store, session)?;
+    if revision(rows).is_ok_and(|before| before == entry.reply.before) {
         let mut restored = rows.clone();
-        if apply(&mut restored, &reply.reply.ranges) {
+        if apply(&mut restored, &entry.reply.ranges) {
             *rows = restored;
-            return Some(if reply.journaled {
-                REPLY_RETAINED
-            } else {
-                REPLY_IN_MEMORY
-            });
+            return Some(entry.notice());
         }
     }
     None
 }
 
 #[cfg(all(test, unix))]
+pub(super) fn show_pending(
+    store: &Database,
+    session: i64,
+    rows: &mut Vec<Row>,
+) -> Option<&'static str> {
+    overlay(store, session, rows).map(|notice| notice.status)
+}
+
+#[cfg(all(test, unix))]
 pub(super) fn forget_pending(store: &Database, session: i64) {
-    let existing = pending().get(&key(store, session)).cloned();
+    let existing = first(store, session);
     if let Some(existing) = existing {
-        let _settled = existing.lock().unwrap();
+        let _settled = existing.writer.lock().unwrap();
         pending().remove(&key(store, session));
     }
 }
@@ -374,21 +439,12 @@ pub(crate) fn recover_journals(store: &Database) {
         else {
             continue;
         };
-        let entry = Pending {
-            reply,
-            journal: Some(path),
-            journaled: true,
-        };
-        let mut registry = pending();
-        let std::collections::hash_map::Entry::Vacant(slot) = registry.entry(key(store, session))
-        else {
-            continue;
-        };
-        let entry = Arc::new(Mutex::new(entry));
-        slot.insert(entry.clone());
-        drop(registry);
-        if save_pending(store, session).is_err() {
-            retry_later(store.clone(), session, entry);
+        let entry = Pending::new(reply, Some(path), true);
+        if entry.enqueue(store, session) && save_pending(store, session).is_err() {
+            retry_later(store.clone(), session);
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

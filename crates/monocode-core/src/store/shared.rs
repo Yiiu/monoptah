@@ -1779,11 +1779,40 @@ impl Store {
         }
         Ok(())
     }
-    pub(super) fn shared_write_rows(
+    pub(super) fn lock_reply_location(
         &self,
+        id: i64,
+    ) -> Result<Option<rusqlite::Transaction<'_>>, String> {
+        let Some(shared) = self.shared.as_ref() else {
+            return Ok(None);
+        };
+        let Some(conn) = &shared.extras_db else {
+            return Ok(None);
+        };
+        let tx = sql(rusqlite::Transaction::new_unchecked(
+            conn,
+            rusqlite::TransactionBehavior::Immediate,
+        ))?;
+        let key = format!("cloud-location:{id}");
+        let value: Option<String> = sql(tx
+            .query_row("SELECT value FROM settings WHERE key=?1", [&key], |row| {
+                row.get(0)
+            })
+            .optional())?;
+        let mut extras = shared.extras.borrow_mut();
+        if let Some(value) = value {
+            extras.insert(key, value);
+        } else {
+            extras.remove(&key);
+        }
+        Ok(Some(tx))
+    }
+    pub(super) fn shared_write_rows<'a>(
+        &'a self,
         id: i64,
         ranges: &[(usize, &[Row])],
         message_id: Option<&str>,
+        tx: Option<rusqlite::Transaction<'a>>,
     ) -> Result<(), String> {
         self.shared_writable()?;
         if ranges.is_empty() {
@@ -1797,9 +1826,12 @@ impl Store {
             .map_err(|error| error.to_string())?;
         self.shared_require_storage_mode(id, mode)?;
         if !matches!(mode, native_chunks::StorageMode::Blob) {
-            return self.shared_write_rows_native(id, &original, ranges, message_id);
+            return self.shared_write_rows_native(id, &original, ranges, message_id, tx);
         }
-        let tx = sql(self.conn.unchecked_transaction())?;
+        let tx = match tx {
+            Some(tx) => tx,
+            None => sql(self.conn.unchecked_transaction())?,
+        };
         let current = self.shared_blocks(id)?;
         if self
             .shared
@@ -1882,12 +1914,13 @@ impl Store {
     /// failed commit leaves all three absent together. Only the blocks the
     /// ranges touch are read and written; the middle history never enters the
     /// write set.
-    fn shared_write_rows_native(
-        &self,
+    fn shared_write_rows_native<'a>(
+        &'a self,
         id: i64,
         original: &str,
         ranges: &[(usize, &[Row])],
         message_id: Option<&str>,
+        tx: Option<rusqlite::Transaction<'a>>,
     ) -> Result<(), String> {
         // Sorted, disjoint spans: one plan regardless of caller order.
         let mut spans: Vec<(usize, usize)> = ranges
@@ -1902,10 +1935,13 @@ impl Store {
         }
         let mut sorted: Vec<_> = ranges.to_vec();
         sorted.sort_by_key(|(start, _)| *start);
-        let tx = sql(rusqlite::Transaction::new_unchecked(
-            &self.conn,
-            rusqlite::TransactionBehavior::Immediate,
-        ))?;
+        let tx = match tx {
+            Some(tx) => tx,
+            None => sql(rusqlite::Transaction::new_unchecked(
+                &self.conn,
+                rusqlite::TransactionBehavior::Immediate,
+            ))?,
+        };
         let outcome = self.shared_write_rows_native_body(id, original, &sorted, message_id)?;
         let started = std::time::Instant::now();
         let committed = sql(tx.commit()).map(|()| outcome);

@@ -24,6 +24,113 @@ fn conversation(cx: &mut TestAppContext) -> WindowHandle<Conversation> {
 }
 
 #[gpui::test]
+fn unsaved_reply_rejection_keeps_one_retry_with_attachments_and_the_new_draft(
+    cx: &mut TestAppContext,
+) {
+    use crate::runtime::recovery;
+    use monocode_core::transcript::Transcript;
+
+    struct Temp(std::path::PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let root =
+        Temp(std::env::temp_dir().join(format!("reply-retry-{}", monocode_core::mono::new_id())));
+    std::fs::create_dir_all(&root.0).unwrap();
+    let path = root.0.join("sessions.db");
+    let mut db = Store::open(&path).unwrap();
+    let mut summary = db.create("codex", root.0.to_str().unwrap()).unwrap();
+    summary.has_messages = true;
+    let session = summary.id;
+    let mut previous = Transcript::default();
+    previous.begin("user");
+    previous.append("First question");
+    db.write_rows(session, 0, &previous.rows).unwrap();
+    let revision = db.reply_recovery_revision(session).unwrap();
+    let answer = previous.begin("assistant");
+    previous.append("Retained first answer");
+    let blocker = rusqlite::Connection::open(&path).unwrap();
+    blocker.execute_batch("CREATE TRIGGER block_reply BEFORE INSERT ON native_rows BEGIN SELECT RAISE(FAIL,'test disk full'); END;").unwrap();
+    let db = Arc::new(Mutex::new(db));
+    assert!(
+        recovery::retain(
+            &db,
+            session,
+            revision,
+            &previous.rows,
+            &[(answer, &previous.rows[answer..])]
+        )
+        .unwrap()
+        .is_some()
+    );
+    let window = cx.update(|cx| {
+        input::bind(cx);
+        cx.open_window(Default::default(), |_, cx| {
+            cx.new(|cx| {
+                let mut view = Conversation::new(summary, db.clone(), cx);
+                view.loaded = true;
+                view.transcript
+                    .update(cx, |v, cx| v.replace_history(previous.rows.clone(), cx));
+                view
+            })
+        })
+        .unwrap()
+    });
+    let original = root.0.join("original.png");
+    let later = root.0.join("later.png");
+    std::fs::write(&original, b"first attachment").unwrap();
+    std::fs::write(&later, b"later attachment").unwrap();
+    window
+        .update(cx, |view, _, cx| {
+            view.input
+                .update(cx, |v, cx| v.set_text("Next question".into(), cx));
+            view.attachments.push(original.clone());
+            view.send(cx);
+            assert!(view.busy);
+            view.input
+                .update(cx, |v, cx| v.set_text("Newer draft".into(), cx));
+            view.attachments.push(later.clone());
+        })
+        .unwrap();
+    for attempt in 0..2 {
+        cx.run_until_parked();
+        window
+            .update(cx, |view, _, cx| {
+                assert!(!view.busy);
+                assert!(view.follow_ups.state.paused);
+                assert_eq!(view.follow_ups.state.messages.len(), 1);
+                let message = &view.follow_ups.state.messages[0];
+                assert_eq!(message.text, "Next question");
+                assert_eq!(message.attachments.len(), 1);
+                assert_eq!(message.attachments[0].file_name(), original.file_name());
+                assert_eq!(
+                    std::fs::read(&message.attachments[0]).unwrap(),
+                    b"first attachment"
+                );
+                assert!(
+                    message
+                        .error
+                        .as_ref()
+                        .unwrap()
+                        .contains("last reply isn't saved")
+                );
+                assert_eq!(view.input.read(cx).content.as_ref(), "Newer draft");
+                assert_eq!(view.attachments, std::slice::from_ref(&later));
+                assert_eq!(view.transcript.read(cx).source_rows(), previous.rows);
+                if attempt == 0 {
+                    view.follow_ups.requested = Some(message.id.clone());
+                    view.pump_follow_ups(cx);
+                    assert!(view.busy);
+                }
+            })
+            .unwrap();
+    }
+    blocker.execute_batch("DROP TRIGGER block_reply").unwrap();
+}
+
+#[gpui::test]
 fn compact_clears_the_submitted_command_as_soon_as_it_starts(cx: &mut TestAppContext) {
     let window = conversation(cx);
     window

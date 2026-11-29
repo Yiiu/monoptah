@@ -522,6 +522,7 @@ mod persistence_safety_tests {
             status: "Streaming".into(),
             finished: false,
             reply_pending: false,
+            unaccepted: None,
         }
     }
 

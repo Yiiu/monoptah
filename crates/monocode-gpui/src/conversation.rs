@@ -1012,16 +1012,13 @@ impl Conversation {
             );
             (
                 (|| {
-                    let (mut history, local) = {
-                        let db = locked(&store)?;
-                        (
-                            db.load(id)?,
-                            recover_goal.is_some()
-                                && db
-                                    .cloud_location(id)
-                                    .is_ok_and(|location| !location.is_cloud()),
-                        )
-                    };
+                    let (mut history, recovery) =
+                        crate::runtime::recovery::load_history(&store, id)?;
+                    let local = recover_goal.is_some()
+                        && recovery.is_none()
+                        && locked(&store)?
+                            .cloud_location(id)
+                            .is_ok_and(|location| !location.is_cloud());
                     if local
                         && let Some((session, cwd, root)) = recover_goal
                         && let Ok(config) = &settings
@@ -1049,8 +1046,6 @@ impl Conversation {
                             )?;
                         }
                     }
-                    let recovery =
-                        crate::runtime::recovery::show_pending(&store, id, &mut history.rows);
                     let edits = if mono {
                         Vec::new()
                     } else {
@@ -1139,7 +1134,7 @@ impl Conversation {
                             v.install_prepared_history(history, cx);
                             v.set_history_pager(before.ok().flatten(), Some(pager));
                         });
-                        this.status = recovery.unwrap_or("Ready").into();
+                        this.show_recovery_status(recovery, cx);
                         this.loaded = true;
                         if let Some((row, query)) = this.pending_search.take() {
                             this.reveal_search(row, query, cx);
@@ -1402,7 +1397,7 @@ impl Conversation {
         self.planning_orchestration = self.settings.orchestrator;
         self.orchestration_plan = None;
         self.orchestration_error = None;
-        self.launch_prompt(prompt, cx);
+        self.launch_prompt_from(prompt, true, cx);
         if self.busy && mode.is_some() {
             self.clear_submitted_mode(cx);
         }
@@ -1576,6 +1571,10 @@ impl Conversation {
         )
     }
     fn launch_prompt(&mut self, prompt: String, cx: &mut Context<Self>) {
+        self.launch_prompt_from(prompt, false, cx)
+    }
+
+    fn launch_prompt_from(&mut self, prompt: String, from_composer: bool, cx: &mut Context<Self>) {
         if self.reset_in_progress() {
             self.status = "Resetting to local. Send again in a moment.".into();
             cx.notify();
@@ -1626,7 +1625,7 @@ impl Conversation {
             self.defer_history_action(
                 move |this, cx| {
                     let outer = std::mem::replace(&mut this.mobile_no_wake, no_wake);
-                    this.launch_prompt(prompt, cx);
+                    this.launch_prompt_from(prompt, from_composer, cx);
                     this.mobile_no_wake = outer;
                 },
                 cx,
@@ -1752,15 +1751,20 @@ impl Conversation {
             settings.worktree_base = settings.worktree_base.or(self.branch.clone());
             self.status = "Creating worktree…".into();
         }
-        if settings.mono.is_none()
+        let optimistic_start = if settings.mono.is_none()
             && settings
                 .remote_action
                 .as_ref()
                 .is_none_or(|action| action["type"] == "send")
         {
-            self.transcript
-                .update(cx, |view, cx| view.submit_prompt(&prompt, &settings, cx));
-        }
+            Some(self.transcript.update(cx, |view, cx| {
+                let at = view.source_rows().len();
+                view.submit_prompt(&prompt, &settings, cx);
+                at
+            }))
+        } else {
+            None
+        };
         if settings.orchestrator {
             settings.plan = true;
             settings.operator = false;
@@ -1871,6 +1875,26 @@ impl Conversation {
                             Some(monocode_core::provider::TurnActivity::Completed)
                         ) && update.activity
                             == Some(monocode_core::provider::TurnActivity::Running);
+                        let admission_rejected = update.unaccepted.is_some();
+                        if let Some(message) = update.unaccepted {
+                            if let Some(at) = optimistic_start {
+                                this.transcript.update(cx, |view, cx| {
+                                    if view.source_rows().get(at).is_some_and(|row| {
+                                        row.is_prompt() && row.text == message.text
+                                    }) {
+                                        let rows = view.source_rows()[..at].to_vec();
+                                        view.replace_history(rows, cx);
+                                    }
+                                });
+                            }
+                            if from_composer {
+                                // The final error pauses and saves the queue below. Its
+                                // original submission stays separate from the current draft.
+                                this.follow_ups.state.messages.insert(0, *message);
+                            } else if this.follow_ups.sending.as_ref() == Some(&message.id) {
+                                this.fail_follow_up(&message.id, update.status.clone(), cx);
+                            }
+                        }
                         this.transcript.update(cx, |v, cx| {
                             if woke {
                                 v.streaming(true, cx);
@@ -2032,6 +2056,15 @@ impl Conversation {
                                 Outcome::Failed
                             });
                             this.agent_turn = None;
+                            if update.reply_pending {
+                                this.watch_reply_save(
+                                    crate::runtime::recovery::watch_pending(
+                                        &this.store,
+                                        this.summary.id,
+                                    ),
+                                    cx,
+                                );
+                            }
                             if this.is_remote() {
                                 this.settings.remote_action = None;
                                 this.remote_state.refreshing = false;
@@ -2086,7 +2119,8 @@ impl Conversation {
                             // view's copy next, so it must agree.
                             let stopped = stopping || this.notification_cancelled;
                             this.transcript.update(cx, |view, _| {
-                                if let Some(turn) = view.active_turn()
+                                if !admission_rejected
+                                    && let Some(turn) = view.active_turn()
                                     && let Some(info) = view.turns.get_mut(&turn)
                                 {
                                     info.model_id = model_id;
