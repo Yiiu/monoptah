@@ -64,7 +64,7 @@ pub struct Store {
 
 #[derive(Default)]
 struct Availability {
-    skipped: HashMap<String, RunningSkip>,
+    skipped: HashMap<(String, String), RunningSkip>,
     undo_roots: Vec<PathBuf>,
 }
 
@@ -86,16 +86,65 @@ impl Drop for UndoReservation<'_> {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum CheckpointStart {
     FinishAfterTurn,
-    Skipped,
+    Skipped(SkippedTurn),
 }
 
 struct RunningSkip {
     root: PathBuf,
+    // Preparation can be cancelled before a provider starts. Once claimed,
+    // only a terminal provider turn or process retirement releases this entry.
+    preparing: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+}
+
+impl RunningSkip {
+    fn running(&self) -> bool {
+        !self.preparing.as_ref().is_some_and(|stopped| stopped())
+    }
+}
+
+/// Ownership of a skipped turn follows a provider that can edit the checkout,
+/// including a cancelled CLI still settling after the UI worker returns.
+pub struct SkippedTurn {
+    store: Store,
+    session: String,
     turn: String,
-    stopped: Arc<dyn Fn() -> bool + Send + Sync>,
+}
+
+impl std::fmt::Debug for SkippedTurn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SkippedTurn")
+            .field("session", &self.session)
+            .field("turn", &self.turn)
+            .finish()
+    }
+}
+
+impl SkippedTurn {
+    pub(crate) fn start_writing(&self) -> Result<(), String> {
+        let mut state = self
+            .store
+            .availability
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let entry = state
+            .skipped
+            .get_mut(&(self.session.clone(), self.turn.clone()))
+            .ok_or("Skipped checkpoint ownership was lost")?;
+        if !entry.running() {
+            return Err("Stopped".into());
+        }
+        entry.preparing = None;
+        Ok(())
+    }
+}
+
+impl Drop for SkippedTurn {
+    fn drop(&mut self) {
+        let _ = self.store.finish_skipped_turn(&self.session, &self.turn);
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -230,13 +279,12 @@ impl Store {
                     cwd: path_to_js(&root),
                     owner: Some(TurnOwner::current()),
                 };
-                write_json(&self.skipped_path(session), &skipped)?;
+                publish_skipped(&self.skipped_path(session), &skipped, write_json)?;
                 state.skipped.insert(
-                    session.to_owned(),
+                    (session.to_owned(), turn.to_owned()),
                     RunningSkip {
                         root: root_key,
-                        turn: turn.to_owned(),
-                        stopped,
+                        preparing: Some(stopped),
                     },
                 );
             }
@@ -256,12 +304,14 @@ impl Store {
                 }
                 Ok(())
             };
-            if let Err(error) = mark_peers() {
-                self.finish_skipped_turn(session, turn)?;
-                return Err(error);
-            }
+            let guard = SkippedTurn {
+                store: self.clone(),
+                session: session.to_owned(),
+                turn: turn.to_owned(),
+            };
+            mark_peers()?;
             record(Phase::CheckpointSkipped);
-            return Ok(CheckpointStart::Skipped);
+            return Ok(CheckpointStart::Skipped(guard));
         }
         if let Err(error) = result {
             // Only a failure already recorded for this exact turn is safe to
@@ -283,33 +333,24 @@ impl Store {
         Ok(CheckpointStart::FinishAfterTurn)
     }
 
-    pub fn finish_skipped_turn(&self, session: &str, turn: &str) -> Result<(), String> {
-        validate_id(session, "session")?;
+    fn finish_skipped_turn(&self, session: &str, turn: &str) -> Result<(), String> {
         let mut state = self.availability.lock().unwrap_or_else(|e| e.into_inner());
         if state
             .skipped
-            .get(session)
-            .is_some_and(|entry| entry.turn == turn)
+            .remove(&(session.to_owned(), turn.to_owned()))
+            .is_some()
         {
-            let path = self.skipped_path(session);
-            if let Some(mut skipped) = read_skipped(&path)? {
-                if skipped.turn == turn {
-                    skipped.owner = None;
-                    write_json(&path, &skipped)?;
-                }
-            }
-            state.skipped.remove(session);
+            release_skipped_owner(&self.skipped_path(session), turn)?;
         }
         Ok(())
     }
 
     fn clear_skipped_if_current(&self, session: &str, expected: &str) -> Result<(), String> {
-        let mut state = self.availability.lock().unwrap_or_else(|e| e.into_inner());
+        let _state = self.availability.lock().unwrap_or_else(|e| e.into_inner());
         cancellation::check()?;
         let path = self.skipped_path(session);
         if read_skipped(&path)?.is_some_and(|skip| skip.turn == expected) {
             std::fs::remove_file(path).map_err(|e| e.to_string())?;
-            state.skipped.remove(session);
         }
         Ok(())
     }
@@ -321,7 +362,7 @@ impl Store {
         if state
             .skipped
             .values()
-            .any(|skip| overlaps(&skip.root, &root) && !(skip.stopped)())
+            .any(|skip| overlaps(&skip.root, &root) && skip.running())
         {
             return Err("Another turn is running in this checkout".into());
         }
@@ -505,6 +546,7 @@ impl Store {
         };
         let mut turn = RecordedTurn {
             id: id.into(),
+            previous_skip: skipped.as_ref().map(|s| s.turn.clone()),
             before: pending.as_ref().and_then(|turn| turn.before.clone()),
             after: None,
             head: if let Some(pending) = &pending {
@@ -528,6 +570,9 @@ impl Store {
         cancellation::check()?;
         let previous = review.active.replace(turn.clone());
         write_review(&dir, &review)?;
+        // Skips already writing at this boundary can finish during the snapshot.
+        // Later skips find the published turn and leave its turn-specific shared marker.
+        turn.shared |= !self.active_turns(&root, session_id)?.is_empty();
         let capture = (|| {
             review.repo = String::from_utf8(discovered?)
                 .map_err(|e| e.to_string())?
@@ -572,7 +617,9 @@ impl Store {
         }
         review.active = Some(turn.clone());
         write_review(&dir, &review)?;
-        if let Some(skipped) = skipped.filter(|_| turn.before.is_some() && turn.error.is_none()) {
+        // The durable review (including a recorded capture failure) now describes
+        // this turn. Only its predecessor may be retired here.
+        if let Some(skipped) = skipped {
             self.clear_skipped_if_current(session_id, &skipped.turn)?;
         }
         match turn.error {
@@ -802,6 +849,18 @@ impl Store {
     ) -> Result<Vec<(PathBuf, Option<TurnReview>)>, String> {
         let root = review_comparison_path(root);
         let mut active = Vec::new();
+        // A later baseline can replace the session's on-disk skip marker
+        // while a previous provider is still draining. Count every live
+        // generation, including one belonging to the replacement's session.
+        let state = self.availability.lock().unwrap_or_else(|e| e.into_inner());
+        if state
+            .skipped
+            .values()
+            .any(|skip| skip.running() && overlaps(&root, &skip.root))
+        {
+            active.push((self.root.clone(), None));
+        }
+        drop(state);
         if !self.root.exists() {
             return Ok(active);
         }
@@ -810,21 +869,31 @@ impl Store {
             if entry.file_name() == except {
                 continue;
             }
-            if let Some(skipped) = read_skipped(&entry.path().join("skipped-checkpoint.json"))? {
+            let skipped = read_skipped(&entry.path().join("skipped-checkpoint.json"))?;
+            if let Some(skipped) = &skipped {
                 let other = review_comparison_path(Path::new(&skipped.cwd));
                 let owner_running = skipped.owner.as_ref().is_some_and(TurnOwner::running);
                 let session = entry.file_name();
                 let state = self.availability.lock().unwrap_or_else(|e| e.into_inner());
-                let stopped_here = state
+                let owned_here = state
                     .skipped
-                    .get(session.to_string_lossy().as_ref())
-                    .is_some_and(|entry| entry.turn == skipped.turn && (entry.stopped)());
-                if owner_running && !stopped_here && overlaps(&root, &other) {
+                    .contains_key(&(session.to_string_lossy().into_owned(), skipped.turn.clone()));
+                if owner_running && !owned_here && overlaps(&root, &other) {
                     active.push((entry.path(), None));
                 }
-                continue;
             }
             if let Some(review) = read_review(&entry.path())? {
+                // The marker hides older generations, but not the pending review
+                // explicitly replacing it while its new baseline is captured.
+                if skipped.is_some_and(|skipped| {
+                    review
+                        .active
+                        .as_ref()
+                        .and_then(|turn| turn.previous_skip.as_ref())
+                        != Some(&skipped.turn)
+                }) {
+                    continue;
+                }
                 let other = review_comparison_path(Path::new(&review.cwd));
                 // A turn whose process exited never finishes; it must not
                 // mark this checkout's later turns as shared.
@@ -1092,6 +1161,8 @@ fn completed_turn(review: &TurnReview) -> Result<&RecordedTurn, String> {
 #[serde(rename_all = "camelCase")]
 struct RecordedTurn {
     id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    previous_skip: Option<String>,
     before: Option<String>,
     after: Option<String>,
     head: Option<String>,
@@ -2088,6 +2159,29 @@ fn read_blob(root: &Path, blob: Option<&Blob>) -> Result<FileState, String> {
         root,
         &["cat-file", "blob", &blob.oid],
     )?))
+}
+
+/// The caller holds the availability lock. A directory sync can fail after
+/// rename has already made this owner visible to peers.
+fn publish_skipped(
+    path: &Path,
+    skipped: &SkippedBaseline,
+    publish: impl FnOnce(&Path, &SkippedBaseline) -> Result<(), String>,
+) -> Result<(), String> {
+    if let Err(error) = publish(path, skipped) {
+        release_skipped_owner(path, &skipped.turn)
+            .map_err(|cleanup| format!("{error}; clearing skipped checkpoint owner: {cleanup}"))?;
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn release_skipped_owner(path: &Path, turn: &str) -> Result<(), String> {
+    if let Some(mut skipped) = read_skipped(path)?.filter(|s| s.turn == turn && s.owner.is_some()) {
+        skipped.owner = None;
+        write_json(path, &skipped)?;
+    }
+    Ok(())
 }
 
 fn read_skipped(path: &Path) -> Result<Option<SkippedBaseline>, String> {

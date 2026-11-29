@@ -313,6 +313,8 @@ pub(crate) struct Conversation {
     /// Sessions whose agent processes a forced stop ended.
     #[cfg(test)]
     pub(super) retired_sessions: Vec<i64>,
+    #[cfg(test)]
+    retire_test_processes: bool,
     /// The running local turn's lease: shows when its worker is past the provider.
     turn_lease: Option<crate::runtime::TurnLease>,
     notification_cancelled: bool,
@@ -888,6 +890,8 @@ impl Conversation {
             held_workers: Vec::new(),
             #[cfg(test)]
             retired_sessions: Vec::new(),
+            #[cfg(test)]
+            retire_test_processes: false,
             turn_lease: None,
             notification_cancelled: false,
             draft_hint: false,
@@ -1935,14 +1939,7 @@ impl Conversation {
                                 .update(cx, |view, _| view.record_provider_turn(id));
                         }
                         if let Some(id) = update.provider_id {
-                            if let Some(pending) = this.settings.pending_provider_switch.as_mut()
-                                && pending.from == source_provider
-                                && pending.account.id == source_account
-                            {
-                                pending.provider_id = Some(id);
-                            } else if source_selected {
-                                this.summary.provider_id = Some(id);
-                            }
+                            this.set_provider_binding(&source_provider, &source_account, Some(id));
                         }
                         if let Some(handoff) = update.handoff {
                             this.settings.pending_provider_switch = None;
@@ -2157,11 +2154,15 @@ impl Conversation {
         if !self.recovering_stop
             && let Some(id) = self.follow_ups.sending.clone()
         {
-            self.fail_follow_up(
-                &id,
-                "The turn ended before this message was accepted".into(),
-                cx,
-            );
+            if stopping && !self.is_remote() && self.cloud_location.located.is_none() {
+                self.stopped_before_receipt(&id, cx);
+            } else {
+                self.fail_follow_up(
+                    &id,
+                    "The turn ended before this message was accepted".into(),
+                    cx,
+                );
+            }
         }
         if self.status != "Ready" && !self.follow_ups.state.messages.is_empty() {
             self.follow_ups.state.paused = true;
@@ -2193,11 +2194,25 @@ impl Conversation {
             self.finish_orchestration_plan(cx);
         }
         self.settings.turns = self.transcript.read(cx).window_turns();
-        self.save_settings(cx);
+        // Recovery reads the worker's last persisted handoff and binding before saving
+        // these stopped turn receipts. A stale view could otherwise erase the resume ID.
+        if !self.recovering_stop {
+            self.save_settings(cx);
+        }
         self.refresh_git(cx);
         self.run_history_actions(cx);
         self.mono_flush_external(cx);
         cx.emit(SessionChanged);
+    }
+    fn set_provider_binding(&mut self, provider: &str, account: &str, id: Option<String>) {
+        if let Some(pending) = self.settings.pending_provider_switch.as_mut()
+            && pending.from == provider
+            && pending.account.id == account
+        {
+            pending.provider_id = id;
+        } else if self.summary.provider == provider && self.settings.account.id == account {
+            self.summary.provider_id = id;
+        }
     }
     fn begin_turn(&mut self, cx: &mut Context<Self>) {
         self.submission_generation = self.submission_generation.wrapping_add(1);
@@ -3599,8 +3614,12 @@ impl Conversation {
         // Tests record the call: a real retire would signal processes of other tests
         // that run in this process with the same session id.
         #[cfg(test)]
-        self.retired_sessions.push(id);
-        #[cfg(not(test))]
+        {
+            self.retired_sessions.push(id);
+            if !self.retire_test_processes {
+                return;
+            }
+        }
         monocode_core::provider::retire_session(id);
     }
     // Composer.tsx in the inset layout: a frosted, rounded box holding the

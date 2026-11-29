@@ -242,15 +242,16 @@ impl Conversation {
             if let Some(delay) = delay {
                 delay.await;
             }
-            let (history, before, delivery) = {
+            let (history, before, delivery, binding, settings) = {
                 let mut store = locked(&store)?;
                 let mut history = store.load(id)?;
                 let before = store.history_before(id)?;
+                let binding = store.local_provider_binding(id)?;
+                let settings = store.agent_settings(id)?.unwrap_or_default();
                 if before == cursor {
                     let merged = reconcile_stopped_rows(&mut history.rows, start, &shown);
-                    let cancelled = cancel_stopped_tools(&mut history.rows, start, &shown, || {
-                        Ok(store.agent_settings(id)?.unwrap_or_default().turns)
-                    })?;
+                    let cancelled =
+                        cancel_stopped_tools(&mut history.rows, start, &shown, &settings.turns);
                     if let Some(changed) = merged.into_iter().chain(cancelled).min() {
                         store.write_rows(id, changed, &history.rows[changed..])?;
                     }
@@ -262,12 +263,14 @@ impl Conversation {
                             .map(|accepted| (message, accepted))
                     })
                     .transpose()?;
-                (history, before, delivery)
+                (history, before, delivery, binding, settings)
             };
             Ok::<_, String>((
                 crate::transcript::PreparedHistory::at(history.rows, mono, anchor),
                 before,
                 delivery,
+                binding,
+                settings,
             ))
         });
         cx.spawn(async move |this, cx| {
@@ -275,7 +278,28 @@ impl Conversation {
             let _ = this.update(cx, |this, cx| {
                 this.loading = false;
                 match result {
-                    Ok((history, before, delivery)) => {
+                    Ok((history, before, delivery, (provider, provider_id), settings)) => {
+                        // An incoming turn can have completed its handoff on disk before
+                        // the view saw the update. Replaying that handoff would reset its
+                        // newly captured session ID. A newer user selection owns its switch.
+                        if this.summary.provider == provider
+                            && this.settings.account.id == settings.account.id
+                            && this.settings.revision == settings.revision
+                            && this.settings.pending_provider_switch.is_some()
+                            && settings.pending_provider_switch.is_none()
+                        {
+                            this.settings.pending_provider_switch = None;
+                            this.settings.handoff = settings.handoff;
+                        }
+                        this.set_provider_binding(&provider, &settings.account.id, provider_id);
+                        if let Some(pending) = settings.pending_provider_switch {
+                            this.set_provider_binding(
+                                &pending.from,
+                                &pending.account.id,
+                                pending.provider_id,
+                            );
+                        }
+                        this.save_settings(cx);
                         let pager = this.history_pager();
                         this.transcript.update(cx, |view, cx| {
                             view.restore_prepared_history(history, cx);
@@ -285,11 +309,7 @@ impl Conversation {
                             if accepted {
                                 this.follow_up_delivered(&id, cx);
                             } else {
-                                this.fail_follow_up(
-                                    &id,
-                                    "The turn ended before this message was accepted".into(),
-                                    cx,
-                                );
+                                this.stopped_before_receipt(&id, cx);
                             }
                         }
                         this.recovering_stop = false;
@@ -438,26 +458,20 @@ fn cancel_stopped_tools(
     rows: &mut [monocode_core::transcript::Row],
     start: usize,
     shown: &[monocode_core::transcript::Row],
-    load_turns: impl FnOnce() -> Result<
-        std::collections::HashMap<usize, monocode_core::agent::TurnInfo>,
-        String,
-    >,
-) -> Result<Option<usize>, String> {
-    let Some(tail) = rows.get_mut(start..) else {
-        return Ok(None);
-    };
+    turns: &std::collections::HashMap<usize, monocode_core::agent::TurnInfo>,
+) -> Option<usize> {
+    let tail = rows.get_mut(start..)?;
     if !shown
         .first()
         .is_some_and(|r| r.is_prompt() && tail.first() == Some(r))
     {
-        return Ok(None);
+        return None;
     }
     let mut end = tail.len();
     let unseen: Vec<_> = (1..end)
         .filter(|&i| tail[i].first && tail[i].is_prompt() && shown.get(i) != Some(&tail[i]))
         .collect();
     if !unseen.is_empty() {
-        let turns = load_turns()?;
         let receipt =
             |i: usize| start + i + tail[i..].iter().take_while(|row| row.is_prompt()).count();
         let root = receipt(0);
@@ -472,7 +486,7 @@ fn cancel_stopped_tools(
             changed.get_or_insert(start + i);
         }
     }
-    Ok(changed)
+    changed
 }
 
 #[cfg(test)]

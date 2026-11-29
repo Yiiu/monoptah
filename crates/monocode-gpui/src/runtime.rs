@@ -370,7 +370,6 @@ fn run_leased_turn_using(
     let mut handoff_accepted = false;
     // SessionReview's recorded turn: its project and id, once the baseline is taken.
     let mut checkpoint: Option<(String, String)> = None;
-    let mut skipped_checkpoint = None;
     let mut created_worktree = None;
     lease.record(Phase::RestoreContextStart);
     let mut context = restored_context(&store, &summary, Some(&settings))
@@ -822,6 +821,7 @@ fn run_leased_turn_using(
             prompt
         };
         let cwd = settings.worktree_cwd.as_deref().unwrap_or(&summary.cwd);
+        let mut skipped_checkpoint = None;
         if settings.mono.is_none()
             && cwd != "~"
             && let Some((store, budget)) = turn_checkpoint()
@@ -855,8 +855,8 @@ fn run_leased_turn_using(
             // A skipped baseline owns no final capture. In particular, a gate
             // that never opened at startup cannot block delivery of the reply.
             match result? {
-                monocode_core::checkpoint::CheckpointStart::Skipped => {
-                    skipped_checkpoint = Some((store, id))
+                monocode_core::checkpoint::CheckpointStart::Skipped(guard) => {
+                    skipped_checkpoint = Some(guard)
                 }
                 monocode_core::checkpoint::CheckpointStart::FinishAfterTurn => {
                     checkpoint = Some((cwd.to_owned(), id))
@@ -1001,7 +1001,7 @@ fn run_leased_turn_using(
         lease.record(Phase::ProviderRunStart);
         let run = || {
             let mut phase_status = "Streaming…";
-            provider::run_with_controls(request, cancel.clone(), Some(controls), |mut events| {
+            let emit = |mut events: Vec<Event>| {
                 // Freeze streaming after Stop, while still committing any delivery
                 // evidence the retiring provider can supply.
                 let stopping = cancel.load(Ordering::Relaxed);
@@ -1009,7 +1009,8 @@ fn run_leased_turn_using(
                     events.retain(|event| {
                         matches!(
                             event,
-                            Event::FollowUp(_)
+                            Event::SessionId(_)
+                                | Event::FollowUp(_)
                                 | Event::FollowUpFailed { .. }
                                 | Event::FollowUpUnknown { .. }
                                 | Event::StopTimedOut { .. }
@@ -1213,10 +1214,8 @@ fn run_leased_turn_using(
                                     pending.provider_id = Some(id.clone());
                                     store.save_agent_settings(summary.id, &settings)?;
                                 } else if settings.account.id == source_account
-                                    && store.sessions()?.iter().any(|session| {
-                                        session.id == summary.id
-                                            && session.provider == summary.provider
-                                    })
+                                    && store.local_provider_binding(summary.id)?.0
+                                        == summary.provider
                                 {
                                     store.provider_id(summary.id, &id)?;
                                 }
@@ -1428,7 +1427,14 @@ fn run_leased_turn_using(
                     let _ = publication.reply.send(result);
                 }
                 publication_result
-            })
+            };
+            provider::run_with_checkpoint(
+                request,
+                cancel.clone(),
+                Some(controls),
+                skipped_checkpoint,
+                emit,
+            )
         };
         let result = lease.trace_scope(|| monocode_core::process::owned_by(summary.id, run));
         if result.is_ok()
@@ -1511,9 +1517,6 @@ fn run_leased_turn_using(
             row.text = serde_json::to_string(&tool).unwrap();
             final_start = final_start.min(ix);
         }
-    }
-    if let Some((store, turn)) = skipped_checkpoint {
-        let _ = store.finish_skipped_turn(&summary.id.to_string(), &turn);
     }
     if let Some((cwd, id)) = &checkpoint
         && let Some((store, _)) = turn_checkpoint()

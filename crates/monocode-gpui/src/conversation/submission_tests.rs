@@ -1126,6 +1126,128 @@ fn forced_stop_persists_cancelled_tools_only_for_the_interrupted_turn(cx: &mut T
 }
 
 #[gpui::test]
+fn forced_stop_recovers_the_persisted_id_only_for_the_matching_provider_and_account(
+    cx: &mut TestAppContext,
+) {
+    // The worker saved a different Claude ID while the old view still showed its
+    // previous one. If another provider or account is armed, that ID belongs to
+    // the outgoing side of the handoff.
+    for (selected, account, switched) in [
+        ("claude", "first", false),
+        ("codex", "first", true),
+        ("claude", "second", true),
+    ] {
+        let window = held_turn(cx, "First prompt");
+        window
+            .update(cx, |view, _, cx| {
+                view.summary.provider = selected.into();
+                view.settings.account.id = account.into();
+                view.summary.provider_id = Some("stale-active".into());
+                if switched {
+                    view.settings.pending_provider_switch =
+                        Some(monocode_core::agent::ProviderSwitch {
+                            from: "claude".into(),
+                            account: monocode_core::accounts::Profile {
+                                id: "first".into(),
+                                ..Default::default()
+                            },
+                            provider_id: Some("stale-outgoing".into()),
+                            ..Default::default()
+                        });
+                }
+                let mut saved = view.settings.clone();
+                let active_id = if let Some(source) = saved.pending_provider_switch.as_mut() {
+                    source.provider_id = Some("saved-claude".into());
+                    "selected-session"
+                } else {
+                    "saved-claude"
+                };
+                {
+                    let db = locked(&view.store).unwrap();
+                    db.change_provider(view.summary.id, selected).unwrap();
+                    db.save_agent_settings(view.summary.id, &saved).unwrap();
+                    db.provider_id(view.summary.id, active_id).unwrap();
+                }
+                view.stop(cx);
+                view.force_stop(cx);
+                view.defer_history_action(
+                    move |this, _| {
+                        assert_eq!(this.summary.provider_id.as_deref(), Some(active_id));
+                        if switched {
+                            assert_eq!(
+                                this.settings
+                                    .pending_provider_switch
+                                    .as_ref()
+                                    .unwrap()
+                                    .provider_id
+                                    .as_deref(),
+                                Some("saved-claude")
+                            );
+                        }
+                    },
+                    cx,
+                );
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |view, _, _| {
+                assert!(!view.recovering_stop);
+                assert!(view.history_actions.is_empty());
+                if switched {
+                    let saved = locked(&view.store)
+                        .unwrap()
+                        .agent_settings(view.summary.id)
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(
+                        saved
+                            .pending_provider_switch
+                            .unwrap()
+                            .provider_id
+                            .as_deref(),
+                        Some("saved-claude")
+                    );
+                }
+            })
+            .unwrap();
+    }
+}
+
+#[gpui::test]
+fn forced_stop_keeps_a_completed_handoff_from_resetting_the_new_session(cx: &mut TestAppContext) {
+    let window = held_turn(cx, "Switched request");
+    window
+        .update(cx, |view, _, cx| {
+            view.summary.provider = "claude".into();
+            view.settings.pending_provider_switch = Some(monocode_core::agent::ProviderSwitch {
+                from: "codex".into(),
+                ..Default::default()
+            });
+            // The worker completed the handoff and received the new provider's ID.
+            // Both UI updates were missed.
+            let mut saved = view.settings.clone();
+            saved.pending_provider_switch = None;
+            {
+                let db = locked(&view.store).unwrap();
+                db.change_provider(view.summary.id, "claude").unwrap();
+                db.save_agent_settings(view.summary.id, &saved).unwrap();
+                db.provider_id(view.summary.id, "incoming-claude").unwrap();
+            }
+            view.stop(cx);
+            view.force_stop(cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |view, _, _| {
+            assert_eq!(view.summary.provider_id.as_deref(), Some("incoming-claude"));
+            assert!(view.settings.pending_provider_switch.is_none());
+        })
+        .unwrap();
+}
+
+#[gpui::test]
 fn forced_stop_removes_an_acknowledged_steer_and_keeps_new_queue_entries(cx: &mut TestAppContext) {
     use monocode_core::follow_up::Message;
     let window = held_turn(cx, "Previous request");

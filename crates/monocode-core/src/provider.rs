@@ -1519,7 +1519,17 @@ pub fn run_with_controls(
     controls: Option<mpsc::Receiver<Control>>,
     emit: impl FnMut(Vec<Event>) -> Result<(), String>,
 ) -> Result<(), String> {
-    run_process(request, cancel, controls, false, emit).map(|_| ())
+    run_with_checkpoint(request, cancel, controls, None, emit)
+}
+
+pub fn run_with_checkpoint(
+    request: Request,
+    cancel: Arc<AtomicBool>,
+    controls: Option<mpsc::Receiver<Control>>,
+    skipped: Option<crate::checkpoint::SkippedTurn>,
+    emit: impl FnMut(Vec<Event>) -> Result<(), String>,
+) -> Result<(), String> {
+    run_operation(request, cancel, controls, Operation::Turn(skipped), emit).map(|_| ())
 }
 
 /// A bounded, separate conversation for titles and other background text work.
@@ -1580,7 +1590,7 @@ pub(crate) fn catalog_for(kind: Kind, account: crate::accounts::Profile) -> Resu
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
         .unwrap_or(std::env::current_dir().map_err(|e| e.to_string())?);
-    run_process(
+    run_operation(
         Request {
             kind,
             binary,
@@ -1596,20 +1606,17 @@ pub(crate) fn catalog_for(kind: Kind, account: crate::accounts::Profile) -> Resu
         },
         Arc::new(AtomicBool::new(false)),
         None,
-        true,
+        Operation::Models,
         |_| Ok(()),
     )?
     .ok_or_else(|| format!("{} returned no model catalog", kind.label()))
 }
 
-fn run_process(
-    request: Request,
-    cancel: Arc<AtomicBool>,
-    controls: Option<mpsc::Receiver<Control>>,
-    probe: bool,
-    emit: impl FnMut(Vec<Event>) -> Result<(), String>,
-) -> Result<Option<Value>, String> {
-    run_operation(request, cancel, controls, probe, false, false, emit)
+enum Operation {
+    Turn(Option<crate::checkpoint::SkippedTurn>),
+    Models,
+    Compact,
+    Commands,
 }
 
 /// The arguments a new chat session of `kind` starts its CLI with, for the launch preview
@@ -1700,9 +1707,7 @@ fn run_operation(
     request: Request,
     cancel: Arc<AtomicBool>,
     controls: Option<mpsc::Receiver<Control>>,
-    probe: bool,
-    compact: bool,
-    command_probe: bool,
+    operation: Operation,
     mut emit: impl FnMut(Vec<Event>) -> Result<(), String>,
 ) -> Result<Option<Value>, String> {
     // Before the cancel check and any spawn: see `process::begin_turn`.
@@ -1710,7 +1715,17 @@ fn run_operation(
     if cancel.load(Ordering::Relaxed) {
         return Err("Stopped".into());
     }
+    let probe = matches!(operation, Operation::Models);
+    let compact = matches!(operation, Operation::Compact);
+    let command_probe = matches!(operation, Operation::Commands);
+    let skipped_checkpoint = match operation {
+        Operation::Turn(skipped) => skipped,
+        _ => None,
+    };
     if request.kind == Kind::OpenCode {
+        if let Some(skip) = &skipped_checkpoint {
+            skip.start_writing()?;
+        }
         return opencode::run(request, cancel, controls, probe, compact, emit);
     }
     let trace = TurnTrace::current();
@@ -1895,6 +1910,9 @@ fn run_operation(
         return Err("Stopped".into());
     }
     let eligible = !probe && !command_probe && !request.settings.text_only;
+    if let Some(skip) = &skipped_checkpoint {
+        skip.start_writing()?;
+    }
     let cached = eligible
         .then(|| parked::take(&parked::key_for(&request, &launch)))
         .flatten();
@@ -1917,6 +1935,7 @@ fn run_operation(
             false,
         )
     };
+    wire.skipped_checkpoint = skipped_checkpoint;
     let rx = &wire.rx;
     let tail = &wire.tail;
     let mut stdin = &mut wire.stdin;

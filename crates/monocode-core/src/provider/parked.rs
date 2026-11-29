@@ -54,6 +54,7 @@ pub(super) struct Wire {
     /// The most recent turn using this process. A warm checkout rebinds it.
     pub trace: Option<TurnTrace>,
     pub end_reason: ProcessEnd,
+    pub(super) skipped_checkpoint: Option<crate::checkpoint::SkippedTurn>,
     reader: Option<thread::JoinHandle<()>>,
     stderr_reader: Option<thread::JoinHandle<()>>,
     writer: Option<thread::JoinHandle<()>>,
@@ -187,6 +188,7 @@ impl Wire {
             reader: Some(reader),
             stderr_reader: Some(stderr_reader),
             writer: Some(writer),
+            skipped_checkpoint: None,
             terminated: false,
             #[cfg(windows)]
             pipes,
@@ -278,6 +280,7 @@ impl Drop for Wire {
             self.stderr_reader.take(),
         ];
         let held = (self._registration.take(), self._account.take());
+        let skipped_checkpoint = self.skipped_checkpoint.take();
         let terminated = self.terminated;
         let trace = self.trace.take();
         // The explicitly terminated child was already waited on.
@@ -292,6 +295,7 @@ impl Drop for Wire {
             } else {
                 process::retire_pid_with_status(pid)
             };
+            drop(skipped_checkpoint);
             record_end(trace, pid, reason, status.and_then(|s| s.code()), &tail);
             for t in threads.into_iter().flatten() {
                 let _ = t.join();
@@ -581,6 +585,7 @@ fn insert_parked(mut wire: Wire, mut protocol: Protocol) -> Option<Wire> {
         return Some(wire);
     }
     // Now parked successfully, even if it was settling after an interrupted turn.
+    wire.skipped_checkpoint.take();
     wire.end_reason = ProcessEnd::Retired;
     pool.push(Parked {
         wire,

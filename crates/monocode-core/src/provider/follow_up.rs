@@ -119,10 +119,11 @@ impl Protocol {
                     request.prompt.clone()
                 };
                 let uuid = uuid::Uuid::new_v4().to_string();
-                write_json(
-                    stdin,
-                    json!({"type":"user","uuid":uuid,"session_id":"","parent_tool_use_id":null,"message":{"role":"user","content":request.claude_content(&prompt)?}}),
-                )?;
+                let frame = json!({"type":"user","uuid":uuid,"session_id":"","parent_tool_use_id":null,"message":{"role":"user","content":request.claude_content(&prompt)?}});
+                // The complete frame may already be in Claude's pipe when flush fails.
+                if write_json(stdin, frame).is_err() {
+                    return Ok(vec![Event::FollowUpUnknown { id: message.id }]);
+                }
                 self.claude_unstarted_steers.insert(uuid);
                 if self.claude_result_seen {
                     self.claude_resume_at = Some(Instant::now() + CLAUDE_CONTINUATION_GRACE);
@@ -459,6 +460,37 @@ mod tests {
             "the reply without an echoed client id still settles its own request"
         );
     }
+    #[test]
+    fn claude_steer_is_unconfirmed_when_the_frame_was_written_but_flush_failed() {
+        #[derive(Default)]
+        struct Pipe(Vec<u8>);
+        impl Write for Pipe {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.write(bytes)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+        }
+        let mut pipe = Pipe::default();
+        let message = Message {
+            id: "sent-once".into(),
+            text: "Only once".into(),
+            ..Default::default()
+        };
+        let events = protocol(Kind::Claude).steer(message, &mut pipe).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&pipe.0).unwrap()["type"],
+            "user"
+        );
+        assert_eq!(
+            events,
+            [Event::FollowUpUnknown {
+                id: "sent-once".into()
+            }]
+        );
+    }
+
     #[test]
     fn claude_and_pi_use_their_existing_stream_protocols() {
         for kind in [Kind::Claude, Kind::Pi, Kind::Omp] {

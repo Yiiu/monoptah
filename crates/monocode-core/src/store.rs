@@ -1636,6 +1636,19 @@ impl Store {
             .map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())
     }
+    /// The current local provider and its resume ID, including sessions hidden from the sidebar.
+    pub fn local_provider_binding(&self, id: i64) -> Result<(String, Option<String>), String> {
+        let query = if self.shared.is_some() {
+            "SELECT harness,provider_session_id FROM sessions WHERE id=?1"
+        } else {
+            "SELECT provider,provider_id FROM native_sessions WHERE id=?1"
+        };
+        self.conn
+            .query_row(query, [self.persisted_session_id(id)?], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .map_err(|e| e.to_string())
+    }
     pub fn provider_id(&self, id: i64, provider_id: &str) -> Result<(), String> {
         if self.shared.is_some() {
             return self.shared_patch(

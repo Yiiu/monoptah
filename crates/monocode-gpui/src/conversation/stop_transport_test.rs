@@ -31,8 +31,10 @@ impl Project {
         fs::write(
             &script,
             r#"#!/usr/bin/env python3
-import json, pathlib, re, sys, time, uuid
-session = str(uuid.uuid4())
+import json, os, pathlib, re, sys, time, uuid
+here = pathlib.Path(__file__).parent
+mode = next((flag for flag in ("--resume", "--session-id") if flag in sys.argv), "new")
+session = str(uuid.uuid4()) if mode == "new" else sys.argv[sys.argv.index(mode) + 1]
 def emit(frame):
     print(json.dumps(frame), flush=True)
 for line in sys.stdin:
@@ -40,9 +42,20 @@ for line in sys.stdin:
     if msg["type"] == "control_request":
         emit({"type":"control_response","response":{"subtype":"success","request_id":msg["request_id"],"response":{}}})
     if msg["type"] == "user":
-        marker = re.search(r"check-[abc]\b", json.dumps(msg["message"]["content"])).group()
+        marker = re.search(r"check-[a-e]\b", json.dumps(msg["message"]["content"])).group()
+        with (here / "wire-receipts").open("a", encoding="utf-8") as receipts:
+            receipts.write(f"{marker} {mode} {session} {os.getpid()}\n")
+        if marker == "check-d":
+            assert "--no-session-persistence" not in sys.argv
+            (here / "original-session").write_text(session)
+            emit({"type":"system","subtype":"init","session_id":session})
+            emit({"type":"assistant","session_id":session,"message":{"role":"assistant","content":[{"type":"text","text":"partial reply"}]}})
+            # Keep this turn open while the test invokes the conversation's Stop.
+            continue
+        if marker == "check-e":
+            assert "--no-session-persistence" not in sys.argv
+            assert mode == "--resume" and (here / "original-session").read_text() == session
         if marker == "check-b":
-            here = pathlib.Path(__file__).parent
             emit({"type":"system","subtype":"init","session_id":session})
             (here / "prompt-read").touch()
             deadline = time.monotonic() + 30
@@ -53,7 +66,8 @@ for line in sys.stdin:
         answer = "received " + marker
         emit({"type":"assistant","session_id":session,"message":{"role":"assistant","content":[{"type":"text","text":answer}]}})
         emit({"type":"result","subtype":"success","session_id":session,"result":answer})
-        break
+        if marker != "check-a" or "--no-session-persistence" in sys.argv:
+            break
 "#,
         )
         .unwrap();
@@ -66,7 +80,7 @@ for line in sys.stdin:
         #[cfg(windows)]
         {
             let wrapper = self.0.join("claude-test.cmd");
-            fs::write(&wrapper, "@python -u \"%~dp0reply.py\"\r\n").unwrap();
+            fs::write(&wrapper, "@python -u \"%~dp0reply.py\" %*\r\n").unwrap();
             wrapper
         }
     }
@@ -239,6 +253,151 @@ fn phases<'a>(text: &'a str, turn: &str) -> Vec<&'a str> {
         .collect()
 }
 
+// Withhold worker updates to exercise the race between saving the provider's
+// identity and the view consuming it. The worker, store, and CLI are real.
+fn unpublished_worker(
+    window: &WindowHandle<Conversation>,
+    cx: &mut TestAppContext,
+    checkpoints: monocode_core::checkpoint::Store,
+    prompt: &'static str,
+) -> std::thread::JoinHandle<Option<String>> {
+    window
+        .read_with(cx, |v, _| {
+            let lease = v.turn_lease.clone().unwrap();
+            let (summary, settings, store, cancel) = (
+                v.summary.clone(),
+                v.settings.clone(),
+                v.store.clone(),
+                v.cancel.clone(),
+            );
+            std::thread::spawn(move || {
+                let (_control, controls) = std::sync::mpsc::channel();
+                let (updates, unpublished) = async_channel::unbounded();
+                crate::runtime::with_test_checkpoint(checkpoints, Duration::from_secs(45), || {
+                    crate::runtime::run_leased_turn(
+                        lease,
+                        summary,
+                        prompt.into(),
+                        settings,
+                        controls,
+                        store,
+                        cancel,
+                        updates,
+                    );
+                });
+                std::iter::from_fn(|| unpublished.try_recv().ok())
+                    .last()
+                    .map(|update| update.status)
+            })
+        })
+        .unwrap()
+}
+
+fn stop_unpublished_worker(window: &WindowHandle<Conversation>, cx: &mut TestAppContext) {
+    window
+        .update(cx, |v, _, cx| {
+            v.stop(cx);
+            v.hold_turn_worker = false;
+            assert!(v.stopping);
+        })
+        .unwrap();
+    cx.executor().advance_clock(STOP_GRACE);
+    cx.run_until_parked();
+    cx.executor().advance_clock(STOP_FINISH_GRACE);
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn forced_stop_resumes_the_live_claude_session_and_delivers_the_next_prompt_once(
+    cx: &mut TestAppContext,
+) {
+    // Keep the neighbour's CLI alive between turns so an overbroad Stop is observable.
+    struct ResetIdleLimit;
+    impl Drop for ResetIdleLimit {
+        fn drop(&mut self) {
+            monocode_core::provider::configure_idle_agents(0);
+        }
+    }
+    let _reset = ResetIdleLimit;
+    monocode_core::provider::configure_idle_agents(2);
+    let project = Project::new();
+    let transport = project.install_transport();
+    let _restore = crate::shell::surface_tests::NoClis::new();
+    unsafe { std::env::set_var("MONOCODE_CLAUDE_BINARY", transport) };
+    let store = Arc::new(Mutex::new(
+        Store::open_monocode(&project.0.join("test.db")).unwrap(),
+    ));
+    cx.update(input::bind);
+    let stuck = chat(cx, &store, &project);
+    let neighbour = chat(cx, &store, &project);
+    neighbour
+        .update(cx, |v, _, _| v.settings.text_only = false)
+        .unwrap();
+    let session = stuck
+        .update(cx, |v, _, _| {
+            v.settings.text_only = false;
+            v.retire_test_processes = true;
+            v.hold_turn_worker = true;
+            v.summary.id
+        })
+        .unwrap();
+    send(&stuck, "check-d", cx);
+    let worker = unpublished_worker(
+        &stuck,
+        cx,
+        monocode_core::checkpoint::Store::new(project.0.join("checkpoints")),
+        "check-d",
+    );
+    let deadline = Instant::now() + Duration::from_secs(25);
+    let original = loop {
+        let saved = locked(&store).unwrap().sessions().unwrap();
+        if let Some(id) = saved
+            .into_iter()
+            .find(|s| s.id == session)
+            .unwrap()
+            .provider_id
+            && project.0.join("original-session").is_file()
+        {
+            break id;
+        }
+        assert!(
+            Instant::now() < deadline && !worker.is_finished(),
+            "Claude session ID was never saved"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(
+        stuck
+            .read_with(cx, |v, _| v.summary.provider_id.is_none())
+            .unwrap()
+    );
+    send(&neighbour, "check-a", cx);
+    expect_reply(&neighbour, "check-a", cx);
+    stop_unpublished_worker(&stuck, cx);
+    worker.join().unwrap();
+    send(&stuck, "check-e", cx);
+    expect_reply(&stuck, "check-e", cx);
+    send(&neighbour, "check-c", cx);
+    expect_reply(&neighbour, "check-c", cx);
+
+    let receipts = fs::read_to_string(project.0.join("wire-receipts")).unwrap();
+    let entries: Vec<_> = receipts
+        .lines()
+        .map(|s| s.split_whitespace().collect::<Vec<_>>())
+        .collect();
+    assert_eq!(entries.len(), 4, "{receipts}");
+    assert_eq!(entries[0][..3], ["check-d", "--session-id", &original]);
+    assert_eq!(entries[2][..3], ["check-e", "--resume", &original]);
+    assert_eq!(&entries[1][..2], ["check-a", "--session-id"]);
+    assert_ne!(entries[1][2], original);
+    assert_eq!(entries[3][0], "check-c");
+    assert_eq!(entries[3][2], entries[1][2]);
+    assert_eq!(
+        entries[3][3], entries[1][3],
+        "Stop replaced the neighbour's process"
+    );
+}
+
 fn exercise_stop_and_retry(cx: &mut TestAppContext, log: &Path) -> (String, String) {
     let project = Project::new();
     let transport = project.install_transport();
@@ -268,41 +427,7 @@ fn exercise_stop_and_retry(cx: &mut TestAppContext, log: &Path) -> (String, Stri
 
     // Run the blocked worker on a real OS thread. Withhold its updates so Stop
     // must also take the UI deadline path, even when the Git cleanup succeeds.
-    let worker_checkpoints = checkpoints.clone();
-    let worker = stuck
-        .read_with(cx, |v, _| {
-            let lease = v.turn_lease.clone().unwrap();
-            let (summary, settings, store, cancel) = (
-                v.summary.clone(),
-                v.settings.clone(),
-                v.store.clone(),
-                v.cancel.clone(),
-            );
-            std::thread::spawn(move || {
-                let (_control, controls) = std::sync::mpsc::channel();
-                let (updates, unpublished) = async_channel::unbounded();
-                crate::runtime::with_test_checkpoint(
-                    worker_checkpoints,
-                    Duration::from_secs(45),
-                    || {
-                        crate::runtime::run_leased_turn(
-                            lease,
-                            summary,
-                            "stopped before delivery".into(),
-                            settings,
-                            controls,
-                            store,
-                            cancel,
-                            updates,
-                        );
-                    },
-                );
-                std::iter::from_fn(|| unpublished.try_recv().ok())
-                    .last()
-                    .map(|update| update.status)
-            })
-        })
-        .unwrap();
+    let worker = unpublished_worker(&stuck, cx, checkpoints.clone(), "stopped before delivery");
     let attempts = affected_project.0.join(".git/attempts");
     let deadline = Instant::now() + Duration::from_secs(30);
     while !attempts.exists() {
@@ -323,19 +448,7 @@ fn exercise_stop_and_retry(cx: &mut TestAppContext, log: &Path) -> (String, Stri
     assert!(blocked.contains(&"checkpoint_start"));
     assert!(!blocked.contains(&"prompt_written"));
 
-    stuck
-        .update(cx, |v, _, cx| {
-            v.stop(cx);
-            v.hold_turn_worker = false;
-            assert!(v.stopping);
-        })
-        .unwrap();
-    cx.executor().advance_clock(STOP_GRACE);
-    cx.run_until_parked();
-    // Real Git cleanup races the view's virtual clock. If the worker entered
-    // finalization before the first timer fired, Stop grants its finish grace.
-    cx.executor().advance_clock(STOP_FINISH_GRACE);
-    cx.run_until_parked();
+    stop_unpublished_worker(&stuck, cx);
     worker.join().unwrap();
     stuck
         .read_with(cx, |v, _| {
