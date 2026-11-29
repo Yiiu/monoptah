@@ -221,6 +221,62 @@ impl Conversation {
         }
         suspended
     }
+    /// After a forced stop: when the store holds rows past the shown ones, show the
+    /// stored rows instead, so the next turn (which appends after the store's rows)
+    /// patches contiguously. Otherwise the view stays as it is, keeping a prompt the
+    /// stuck worker never saved. Only rows: the view's turn receipts (with the stop)
+    /// are newer than the stored ones until its settings save lands. Sends wait
+    /// meanwhile, through `needs_history_restore`; a failed read leaves the history
+    /// unloaded, so the next `load` reloads it fully.
+    pub(super) fn resync_history_from_store(&mut self, cx: &mut Context<Self>) {
+        if self.is_remote() || self.loading {
+            return;
+        }
+        self.history_unloaded = true;
+        self.loading = true;
+        let id = self.summary.id;
+        let store = self.store.clone();
+        let mono = self.settings.mono.is_some();
+        let anchor = self.history_preparation_anchor(cx);
+        let work = cx.background_executor().spawn(async move {
+            let (history, before) = {
+                let store = locked(&store)?;
+                (store.load(id)?, store.history_before(id)?)
+            };
+            let stored = history.rows.len();
+            Ok::<_, String>((
+                crate::transcript::PreparedHistory::at(history.rows, mono, anchor),
+                before,
+                stored,
+            ))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.loading = false;
+                match result {
+                    Ok((history, before, stored)) => {
+                        if stored > this.transcript.read(cx).source_rows().len() {
+                            let pager = this.history_pager();
+                            this.transcript.update(cx, |view, cx| {
+                                view.restore_prepared_history(history, cx);
+                                view.set_history_pager(before, Some(pager));
+                            });
+                        }
+                        this.history_unloaded = false;
+                        this.sync_review(cx);
+                        this.run_history_actions(cx);
+                        this.pump_follow_ups(cx);
+                        this.mono_flush_external(cx);
+                    }
+                    Err(error) => this.status = error,
+                }
+                cx.emit(SessionChanged);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
     /// Restore only the payload. A history cache miss must not replace live
     /// settings, queued state, composer text, attachments or provider controls.
     pub(super) fn reload_history(&mut self, cx: &mut Context<Self>) {

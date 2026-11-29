@@ -84,15 +84,50 @@ pub fn terminate(child: &mut std::process::Child) {
         libc::kill(-(child.id() as i32), libc::SIGKILL);
     }
     #[cfg(windows)]
-    {
-        let mut kill = Command::new("taskkill");
-        kill.args(["/PID", &child.id().to_string(), "/T", "/F"]);
-        use std::os::windows::process::CommandExt;
-        kill.creation_flags(CREATE_NO_WINDOW);
-        let _ = kill.status();
-    }
+    kill_tree(child.id());
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// How long a `taskkill` of a process tree may run. The callers include a provider
+/// worker that a Stop is waiting for, so it must never block without a bound.
+#[cfg(windows)]
+const TASKKILL_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// `taskkill /T /F` of `pid` and its tree, given at most `TASKKILL_LIMIT`.
+#[cfg(windows)]
+fn kill_tree(pid: u32) {
+    use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
+    let mut kill = Command::new("taskkill");
+    kill.args(["/PID", &pid.to_string(), "/T", "/F"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    kill.creation_flags(CREATE_NO_WINDOW);
+    if let Ok(mut child) = kill.spawn() {
+        wait_bounded(&mut child, TASKKILL_LIMIT);
+    }
+}
+
+/// Wait for `child` for at most `limit`, then kill and reap it. True when it
+/// exited by itself.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn wait_bounded(child: &mut std::process::Child, limit: std::time::Duration) -> bool {
+    let deadline = std::time::Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return true,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20))
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
 }
 
 /// How long a provider whose stdin was closed may take to exit by itself.
@@ -367,11 +402,7 @@ pub(crate) fn retire_session_processes(snapshot: Vec<u32>, already_retiring: Vec
         #[cfg(windows)]
         for pid in &pids {
             if is_registered(*pid) {
-                let mut c = Command::new("taskkill");
-                c.args(["/PID", &pid.to_string(), "/T", "/F"]);
-                use std::os::windows::process::CommandExt;
-                c.creation_flags(CREATE_NO_WINDOW);
-                let _ = c.status();
+                kill_tree(*pid);
             }
         }
         #[cfg(not(any(unix, windows)))]
@@ -411,13 +442,7 @@ pub fn shutdown_all() {
             libc::kill(-(pid as i32), libc::SIGKILL);
         }
         #[cfg(windows)]
-        {
-            let mut c = Command::new("taskkill");
-            c.args(["/PID", &pid.to_string(), "/T", "/F"]);
-            use std::os::windows::process::CommandExt;
-            c.creation_flags(CREATE_NO_WINDOW);
-            let _ = c.status();
-        }
+        kill_tree(pid);
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
     while !active()
@@ -563,6 +588,49 @@ mod tests {
                 String::from_utf8_lossy(&output.stdout)
             );
         }
+    }
+}
+
+#[cfg(all(test, any(unix, windows)))]
+mod bounded_wait_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn sleeper(seconds: u32) -> std::process::Child {
+        #[cfg(windows)]
+        let mut command = {
+            // `timeout` needs a console; ping waits about a second per echo.
+            let mut command = Command::new("ping");
+            command.args(["-n", &(seconds + 1).to_string(), "127.0.0.1"]);
+            command
+        };
+        #[cfg(unix)]
+        let mut command = {
+            let mut command = Command::new("sleep");
+            command.arg(seconds.to_string());
+            command
+        };
+        configure_child(&mut command);
+        command
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        command.spawn().unwrap()
+    }
+
+    #[test]
+    fn a_child_past_its_limit_is_killed_and_reaped() {
+        let mut child = sleeper(30);
+        let started = Instant::now();
+        assert!(!wait_bounded(&mut child, Duration::from_millis(300)));
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(child.try_wait().unwrap().is_some(), "reaped");
+    }
+
+    #[test]
+    fn a_child_that_exits_in_time_reports_it() {
+        let mut child = sleeper(0);
+        assert!(wait_bounded(&mut child, Duration::from_secs(20)));
     }
 }
 

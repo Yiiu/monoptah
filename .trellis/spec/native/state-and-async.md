@@ -102,6 +102,42 @@ Child processes are owned by core: quitting calls `monos::begin_quit` and then
 `stop_processes`), and `process::guard` kills CLIs left by a crashed run. Do not spawn
 long-lived processes directly from a view; go through the core service that owns them.
 
+### Stop is bounded
+
+- `Conversation::stop` sets the cancel flag and shows "Stopping…". The turn settles through
+  the worker's final `Update { finished: true }`, as before.
+- For a local turn (not remote, not cloud-mirrored) Stop also arms a `STOP_GRACE` (10 s)
+  timer, guarded by `submission_generation`. When the worker has not finished by then,
+  `force_stop` runs `monocode_core::provider::retire_session(id)`. On Windows that is
+  `taskkill /T /F`, which also ends programs the agent started. It then calls
+  `runtime::supersede_turn`, bumps `submission_generation` and settles the turn as stopped
+  with `FORCED_STOP_STATUS`. The worker's final update and the forced stop both go through
+  `settle_turn`. Do not add a third settle path.
+- Slow is not stuck: the worker calls `lease.mark_finishing()` once its provider phase is
+  over (only the checkpoint finish, final save and receipt are left). At `STOP_GRACE` such a
+  worker gets one more `STOP_FINISH_GRACE` (60 s) before the forced stop. A worker still in
+  preparation is forced at `STOP_GRACE`.
+- After a forced stop the store can hold rows the view never saw (a follow-up the stopping
+  agent accepted). `force_stop` calls `resync_history_from_store`, which marks the history
+  unloaded, reads the store and, only when the store holds more rows than the view, restores
+  the stored rows (not the turn receipts, which the view still holds newer). Sends wait for it
+  through `needs_history_restore`, so the next turn's updates never patch past the view's end.
+- Only a launched turn (`launch_prompt`) holds `turn_lease`; `settle_turn` clears it. Stop
+  arms the deadline only while it is set, so a `/compact` is never force-settled as a turn.
+- Worker fencing: `launch_prompt` claims a `runtime::TurnLease` on the UI thread before it
+  spawns the worker. Every store access in `run_leased_turn_using` goes through
+  `lease.lock(&store)`, which refuses after the lock is held once the lease is superseded. The
+  same applies to `PendingSave` (`fenced_by`), `save_turn_receipt` and the checkpoint
+  begin and finish, which are checked inside `exclusive`. A superseded worker never sends its
+  final update. A new store write in the worker must use `lease.lock`, never `locked`.
+- Between preparation steps that can block, the worker calls `stop_requested(&cancel)?`.
+  That happens after the prompt is accepted, around the checkpoint capture and before the
+  provider runs, so a stopped turn never starts its provider. The prompt is saved before the
+  first check, because a Stop before the worker runs keeps the optimistic message.
+- Tests: `conversation::submission_tests` (`hold_turn_worker` keeps a turn's update channel
+  instead of starting a worker, and `retired_sessions` records forced retires) and
+  `runtime::stop_tests`.
+
 ## Agent activity and turn receipts
 
 - Read `Shell::agent_status(id)` for user-facing activity, counts, filters and mobile
