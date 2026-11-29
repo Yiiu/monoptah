@@ -50,6 +50,7 @@ pub mod tool;
 pub mod transcript;
 pub mod tui_hook;
 pub mod tui_launch;
+pub mod turn_log;
 pub mod usage;
 pub mod user_links;
 pub mod visual;

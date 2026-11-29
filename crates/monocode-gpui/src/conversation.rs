@@ -41,6 +41,8 @@ pub(crate) use remote::CloudResumed;
 pub(crate) mod remote_plans;
 mod response_menu;
 #[cfg(test)]
+mod stop_transport_test;
+#[cfg(test)]
 mod submission_tests;
 mod title;
 mod worktree_naming;
@@ -57,7 +59,7 @@ use crate::{
         menu_popover, popover,
     },
     response_actions::{Request as ResponseRequest, Transfer},
-    runtime::{Database, locked, run_turn},
+    runtime::{Database, locked},
     theme::*,
     transcript::TranscriptView,
 };
@@ -263,6 +265,8 @@ pub(crate) struct Conversation {
     status: String,
     loaded: bool,
     history_unloaded: bool,
+    /// Sends wait for the interrupted turn's rows and delivery receipt to be reconciled.
+    recovering_stop: bool,
     history_actions: std::collections::VecDeque<history::HistoryAction>,
     pending_search: Option<(usize, String)>,
     loading: bool,
@@ -300,6 +304,19 @@ pub(crate) struct Conversation {
     /// For each run that started, whether it was marked no-wake.
     #[cfg(test)]
     pub(super) launched_no_wake: Vec<bool>,
+    /// Tests: a local turn starts no worker; its update channel is kept here instead,
+    /// so the turn never finishes unless the test sends the final update.
+    #[cfg(test)]
+    pub(super) hold_turn_worker: bool,
+    #[cfg(test)]
+    pub(super) held_workers: Vec<async_channel::Sender<crate::runtime::Update>>,
+    /// Sessions whose agent processes a forced stop ended.
+    #[cfg(test)]
+    pub(super) retired_sessions: Vec<i64>,
+    #[cfg(test)]
+    retire_test_processes: bool,
+    /// The running local turn's lease: shows when its worker is past the provider.
+    turn_lease: Option<crate::runtime::TurnLease>,
     notification_cancelled: bool,
     /// The store's saved-draft flag, until the conversation loads its own.
     pub(crate) draft_hint: bool,
@@ -844,6 +861,7 @@ impl Conversation {
             status: "Loading conversation…".into(),
             loaded: false,
             history_unloaded: false,
+            recovering_stop: false,
             history_actions: Default::default(),
             pending_search: None,
             loading: false,
@@ -866,6 +884,15 @@ impl Conversation {
             launched: Vec::new(),
             #[cfg(test)]
             launched_no_wake: Vec::new(),
+            #[cfg(test)]
+            hold_turn_worker: false,
+            #[cfg(test)]
+            held_workers: Vec::new(),
+            #[cfg(test)]
+            retired_sessions: Vec::new(),
+            #[cfg(test)]
+            retire_test_processes: false,
+            turn_lease: None,
             notification_cancelled: false,
             draft_hint: false,
             model: std::env::var(format!(
@@ -1646,6 +1673,14 @@ impl Conversation {
             self.account_unavailable(cx);
             return;
         }
+        // Start foreground diagnostics before account, prompt and worker preparation.
+        let provider = if !self.is_remote() && self.cloud_location.located.is_none() {
+            Kind::parse(&self.summary.provider)
+        } else {
+            None
+        };
+        let lease = crate::runtime::TurnLease::claim(&self.store, self.summary.id, provider);
+        self.turn_lease = Some(lease.clone());
         self.settings.usage_limit = None;
         self.attach_account(cx);
         let worktree_message = if prompt.trim().is_empty() {
@@ -1797,19 +1832,32 @@ impl Conversation {
         }
         #[cfg(test)]
         self.launched_no_wake.push(no_wake);
-        cx.background_executor()
-            .spawn(async move {
-                crate::runtime::remote::run_without_waking(no_wake, || {
-                    if let Some(client) = remote_client {
-                        crate::runtime::remote::run_with_client(
-                            client, summary, prompt, settings, control_rx, store, cancel, tx,
-                        );
-                    } else {
-                        run_turn(summary, prompt, settings, control_rx, store, cancel, tx);
-                    }
+        #[cfg(test)]
+        let tx = if remote_client.is_none() && self.hold_turn_worker {
+            self.held_workers.push(tx);
+            None
+        } else {
+            Some(tx)
+        };
+        #[cfg(not(test))]
+        let tx = Some(tx);
+        if let Some(tx) = tx {
+            cx.background_executor()
+                .spawn(async move {
+                    crate::runtime::remote::run_without_waking(no_wake, || {
+                        if let Some(client) = remote_client {
+                            crate::runtime::remote::run_with_client(
+                                client, summary, prompt, settings, control_rx, store, cancel, tx,
+                            );
+                        } else {
+                            crate::runtime::run_leased_turn(
+                                lease, summary, prompt, settings, control_rx, store, cancel, tx,
+                            );
+                        }
+                    })
                 })
-            })
-            .detach();
+                .detach();
+        }
         cx.spawn(async move |this, cx| {
             while let Ok(update) = rx.recv().await {
                 // Land each update on the spinners' 30Hz beat: the reply then
@@ -1891,14 +1939,7 @@ impl Conversation {
                                 .update(cx, |view, _| view.record_provider_turn(id));
                         }
                         if let Some(id) = update.provider_id {
-                            if let Some(pending) = this.settings.pending_provider_switch.as_mut()
-                                && pending.from == source_provider
-                                && pending.account.id == source_account
-                            {
-                                pending.provider_id = Some(id);
-                            } else if source_selected {
-                                this.summary.provider_id = Some(id);
-                            }
+                            this.set_provider_binding(&source_provider, &source_account, Some(id));
                         }
                         if let Some(handoff) = update.handoff {
                             this.settings.pending_provider_switch = None;
@@ -2029,88 +2070,14 @@ impl Conversation {
                             this.status = "Waiting for your answer".into();
                         }
                         if finished {
-                            use monocode_core::agent_status::Outcome;
-                            this.agent_outcome = Some(if stopping || this.notification_cancelled {
-                                Outcome::Interrupted
-                            } else if this.status == "Ready" {
-                                Outcome::Completed
-                            } else {
-                                Outcome::Failed
-                            });
-                            this.agent_turn = None;
-                            if this.is_remote() {
-                                this.settings.remote_action = None;
-                                this.remote_state.refreshing = false;
-                            }
-                            this.summary.updated_at = monocode_core::time::now_ms();
-                            this.busy = false;
-                            this.stopping = false;
-                            this.clear_background();
-                            if this.is_remote() {
-                                this.refresh_remote_snapshot(cx);
-                            }
-                            this.preparing_worktree = false;
-                            if !stopping && let Some(limit) = update.usage_limit {
-                                this.settings.usage_limit = Some(limit);
-                            }
-                            if !this.is_remote() {
-                                this.detect_usage_limit(cx);
-                            }
-                            this.review
-                                .update(cx, |review, cx| review.set_busy(false, cx));
-                            this.follow_ups.ready = false;
-                            if this.follow_ups.resuming {
-                                this.follow_ups.resuming = false;
-                                if !stopping && this.status == "Ready" {
-                                    this.follow_ups.state.paused = false;
-                                    for message in &mut this.follow_ups.state.messages {
-                                        if !message.delivery_unconfirmed() {
-                                            message.error = None;
-                                        }
-                                    }
-                                    this.save_follow_ups(cx);
-                                }
-                            }
-                            if let Some(id) = this.follow_ups.sending.clone() {
-                                this.fail_follow_up(
-                                    &id,
-                                    "The turn ended before this message was accepted".into(),
-                                    cx,
-                                );
-                            }
-                            if this.status != "Ready" && !this.follow_ups.state.messages.is_empty()
-                            {
-                                this.follow_ups.state.paused = true;
-                                this.save_follow_ups(cx);
-                            }
-                            this.approvals.clear();
-                            this.cancel_questions(cx);
-                            this.controls = None;
-                            this.transcript.update(cx, |v, cx| v.streaming(false, cx));
-                            let model_id = turn_model_id.clone();
-                            // The runtime saved the receipt's stop; settings save the
-                            // view's copy next, so it must agree.
-                            let stopped = stopping || this.notification_cancelled;
-                            this.transcript.update(cx, |view, _| {
-                                if let Some(turn) = view.active_turn()
-                                    && let Some(info) = view.turns.get_mut(&turn)
-                                {
-                                    info.model_id = model_id;
-                                    info.stopped = stopped;
-                                }
-                            });
-                            if stopping {
-                                this.planning_orchestration = false;
-                                this.orchestration_progress = None;
-                            } else {
-                                this.finish_orchestration_plan(cx);
-                            }
-                            this.settings.turns = this.transcript.read(cx).window_turns();
-                            this.save_settings(cx);
-                            this.refresh_git(cx);
-                            this.run_history_actions(cx);
-                            this.mono_flush_external(cx);
-                            cx.emit(SessionChanged);
+                            this.settle_turn(
+                                SettledTurn {
+                                    stopping,
+                                    usage_limit: update.usage_limit,
+                                    model_id: Some(turn_model_id.clone()),
+                                },
+                                cx,
+                            );
                         } else if incoming_notification_input
                             || mono_queue_changed
                             || needed_approval != this.needs_approval()
@@ -2133,6 +2100,119 @@ impl Conversation {
         .detach();
         cx.emit(SessionChanged);
         cx.notify();
+    }
+    /// Ends the running turn in the view: the worker's final update, or a stop the
+    /// worker never confirmed (`force_stop`). One path, so both settle the same way.
+    fn settle_turn(&mut self, turn: SettledTurn, cx: &mut Context<Self>) {
+        let SettledTurn {
+            stopping,
+            usage_limit,
+            model_id,
+        } = turn;
+        use monocode_core::agent_status::Outcome;
+        self.agent_outcome = Some(if stopping || self.notification_cancelled {
+            Outcome::Interrupted
+        } else if self.status == "Ready" {
+            Outcome::Completed
+        } else {
+            Outcome::Failed
+        });
+        self.agent_turn = None;
+        if self.is_remote() {
+            self.settings.remote_action = None;
+            self.remote_state.refreshing = false;
+        }
+        self.summary.updated_at = monocode_core::time::now_ms();
+        self.busy = false;
+        self.stopping = false;
+        self.clear_background();
+        if self.is_remote() {
+            self.refresh_remote_snapshot(cx);
+        }
+        self.preparing_worktree = false;
+        if !stopping && let Some(limit) = usage_limit {
+            self.settings.usage_limit = Some(limit);
+        }
+        if !self.is_remote() {
+            self.detect_usage_limit(cx);
+        }
+        self.review
+            .update(cx, |review, cx| review.set_busy(false, cx));
+        self.follow_ups.ready = false;
+        if self.follow_ups.resuming {
+            self.follow_ups.resuming = false;
+            if !stopping && self.status == "Ready" {
+                self.follow_ups.state.paused = false;
+                for message in &mut self.follow_ups.state.messages {
+                    if !message.delivery_unconfirmed() {
+                        message.error = None;
+                    }
+                }
+                self.save_follow_ups(cx);
+            }
+        }
+        if !self.recovering_stop
+            && let Some(id) = self.follow_ups.sending.clone()
+        {
+            if stopping && !self.is_remote() && self.cloud_location.located.is_none() {
+                self.stopped_before_receipt(&id, cx);
+            } else {
+                self.fail_follow_up(
+                    &id,
+                    "The turn ended before this message was accepted".into(),
+                    cx,
+                );
+            }
+        }
+        if self.status != "Ready" && !self.follow_ups.state.messages.is_empty() {
+            self.follow_ups.state.paused = true;
+            self.save_follow_ups(cx);
+        }
+        self.approvals.clear();
+        self.cancel_questions(cx);
+        self.controls = None;
+        // No turn runs now: a later Stop (a compaction) must not read this lease.
+        self.turn_lease = None;
+        self.transcript.update(cx, |v, cx| v.streaming(false, cx));
+        // The runtime saved the receipt's stop; settings save the
+        // view's copy next, so it must agree.
+        let stopped = stopping || self.notification_cancelled;
+        self.transcript.update(cx, |view, _| {
+            if let Some(turn) = view.active_turn()
+                && let Some(info) = view.turns.get_mut(&turn)
+            {
+                if let Some(model_id) = model_id {
+                    info.model_id = model_id;
+                }
+                info.stopped = stopped;
+            }
+        });
+        if stopping {
+            self.planning_orchestration = false;
+            self.orchestration_progress = None;
+        } else {
+            self.finish_orchestration_plan(cx);
+        }
+        self.settings.turns = self.transcript.read(cx).window_turns();
+        // Recovery reads the worker's last persisted handoff and binding before saving
+        // these stopped turn receipts. A stale view could otherwise erase the resume ID.
+        if !self.recovering_stop {
+            self.save_settings(cx);
+        }
+        self.refresh_git(cx);
+        self.run_history_actions(cx);
+        self.mono_flush_external(cx);
+        cx.emit(SessionChanged);
+    }
+    fn set_provider_binding(&mut self, provider: &str, account: &str, id: Option<String>) {
+        if let Some(pending) = self.settings.pending_provider_switch.as_mut()
+            && pending.from == provider
+            && pending.account.id == account
+        {
+            pending.provider_id = id;
+        } else if self.summary.provider == provider && self.settings.account.id == account {
+            self.summary.provider_id = id;
+        }
     }
     fn begin_turn(&mut self, cx: &mut Context<Self>) {
         self.submission_generation = self.submission_generation.wrapping_add(1);
@@ -2157,6 +2237,27 @@ impl Conversation {
         self.summary.has_messages = true;
     }
 }
+
+/// How a turn ended, for `Conversation::settle_turn`.
+struct SettledTurn {
+    /// The user pressed Stop before the turn ended.
+    stopping: bool,
+    /// A usage limit the provider reported.
+    usage_limit: Option<monocode_core::usage::Limit>,
+    /// The model the turn ran on, for its receipt. `None` keeps the recorded one.
+    model_id: Option<Option<String>>,
+}
+
+/// How long Stop waits for a local turn's worker to confirm before it ends the turn
+/// itself. Above the Codex stop bound (3 s for the interrupt reply, 5 s for the turn
+/// to end), so a normal stop always settles through the worker.
+pub(crate) const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The second wait for a worker that was already past its provider at `STOP_GRACE`.
+pub(crate) const STOP_FINISH_GRACE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The status after Stop had to end a turn whose worker never confirmed.
+pub(crate) const FORCED_STOP_STATUS: &str = "Turn stopped after the agent did not respond";
 
 impl EventEmitter<SessionChanged> for Conversation {}
 impl EventEmitter<AgentProgress> for Conversation {}
@@ -3405,6 +3506,9 @@ impl Conversation {
         if !self.busy || self.stopping {
             return;
         }
+        if let Some(lease) = &self.turn_lease {
+            lease.record(monocode_core::turn_log::Phase::StopRequested);
+        }
         self.stopping = true;
         self.agent_outcome = Some(monocode_core::agent_status::Outcome::Interrupted);
         self.busy = false;
@@ -3427,8 +3531,96 @@ impl Conversation {
             .update(cx, |view, cx| view.stop_streaming(cx));
         self.review
             .update(cx, |review, cx| review.set_busy(false, cx));
+        // A local worker can be blocked where it never sees the cancel flag. Remote and
+        // cloud turns talk to a Host, which settles their stop itself. Only a launched
+        // turn holds a lease: a compaction does not settle through `settle_turn`, which
+        // would mark the previous turn's receipt stopped.
+        if !self.is_remote() && self.cloud_location.located.is_none() && self.turn_lease.is_some() {
+            self.arm_stop_deadline(STOP_GRACE, false, cx);
+        }
         cx.emit(SessionChanged);
         cx.notify();
+    }
+    /// After `grace` without the worker's final update, end the turn anyway. A worker
+    /// already past its provider (checkpoint, final save) gets `STOP_FINISH_GRACE`
+    /// once more first: it is slow, not stuck.
+    fn arm_stop_deadline(
+        &mut self,
+        grace: std::time::Duration,
+        extended: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let generation = self.submission_generation;
+        let timer = cx.background_executor().timer(grace);
+        cx.spawn(async move |this, cx| {
+            timer.await;
+            let _ = this.update(cx, |this, cx| {
+                // The worker settled, or another turn started, in the meantime.
+                if !this.stopping || this.submission_generation != generation {
+                    return;
+                }
+                let finishing = this
+                    .turn_lease
+                    .as_ref()
+                    .is_some_and(crate::runtime::TurnLease::finishing);
+                if finishing && !extended {
+                    this.arm_stop_deadline(STOP_FINISH_GRACE, true, cx);
+                } else {
+                    this.force_stop(cx);
+                }
+            });
+        })
+        .detach();
+    }
+    /// Retire this session's agent and settle its turn after the Stop grace expires.
+    fn force_stop(&mut self, cx: &mut Context<Self>) {
+        let retired = self.turn_lease.clone();
+        if let Some(lease) = &retired {
+            lease.record(monocode_core::turn_log::Phase::ForcedStop);
+        }
+        let id = self.summary.id;
+        self.retire_agent_processes(id);
+        // Refuse the old worker's next store lock. A write already holding the
+        // lock completes before recovery reads history or the next worker appends.
+        crate::runtime::supersede_turn(&self.store, id);
+        // Its updates, the final one included, no longer reach this view.
+        self.submission_generation = self.submission_generation.wrapping_add(1);
+        self.status = FORCED_STOP_STATUS.into();
+        self.transcript
+            .update(cx, |view, cx| view.stop_streaming(cx));
+        // The old worker may have saved rows it never published (a follow-up the
+        // stopping agent accepted). The next turn appends after the store's rows, so
+        // the view takes them from the store before anything else may send.
+        self.recovering_stop = true;
+        self.history_unloaded = true;
+        self.settle_turn(
+            SettledTurn {
+                stopping: true,
+                usage_limit: None,
+                model_id: None,
+            },
+            cx,
+        );
+        self.reload_history(cx);
+        if let Some(lease) = retired {
+            lease.record(monocode_core::turn_log::Phase::TurnEnded(
+                monocode_core::agent_status::Outcome::Interrupted,
+            ));
+        }
+        self.pump_follow_ups(cx);
+        cx.notify();
+    }
+    fn retire_agent_processes(&mut self, id: i64) {
+        // Tests record the call: a real retire would signal processes of other tests
+        // that run in this process with the same session id.
+        #[cfg(test)]
+        {
+            self.retired_sessions.push(id);
+            if !self.retire_test_processes {
+                return;
+            }
+        }
+        monocode_core::provider::retire_session(id);
     }
     // Composer.tsx in the inset layout: a frosted, rounded box holding the
     // field and its toolbar, with the workspace bar sitting under it.

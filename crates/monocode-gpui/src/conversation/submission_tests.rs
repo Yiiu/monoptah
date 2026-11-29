@@ -1,6 +1,9 @@
 use super::*;
 use gpui::{TestAppContext, WindowHandle};
-use monocode_core::{store::Store, transcript::attachments};
+use monocode_core::{
+    store::Store,
+    transcript::{Row, attachments},
+};
 use std::sync::Mutex;
 
 fn conversation(cx: &mut TestAppContext) -> WindowHandle<Conversation> {
@@ -652,4 +655,695 @@ fn re_sending_an_edited_last_turn_adds_no_note_images(cx: &mut TestAppContext) {
         })
         .unwrap();
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A local turn whose worker never answers, as when it is blocked before the
+/// prompt reaches the agent.
+fn held_turn(cx: &mut TestAppContext, prompt: &str) -> WindowHandle<Conversation> {
+    let window = conversation(cx);
+    window
+        .update(cx, |view, _, cx| {
+            view.hold_turn_worker = true;
+            view.input
+                .update(cx, |input, cx| input.set_text(prompt.into(), cx));
+            view.send(cx);
+            assert!(view.busy);
+            assert_eq!(view.held_workers.len(), 1);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+}
+
+#[gpui::test]
+fn stop_ends_a_turn_whose_worker_never_answers_and_the_next_message_sends(cx: &mut TestAppContext) {
+    let window = held_turn(cx, "Stuck turn");
+    let id = window
+        .update(cx, |view, _, cx| {
+            view.stop(cx);
+            assert!(view.stopping);
+            view.summary.id
+        })
+        .unwrap();
+    cx.executor()
+        .advance_clock(STOP_GRACE - std::time::Duration::from_millis(1));
+    cx.run_until_parked();
+    window
+        .update(cx, |view, _, _| {
+            assert!(view.stopping, "the worker still has time to confirm");
+            assert!(view.retired_sessions.is_empty());
+        })
+        .unwrap();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(1));
+    cx.run_until_parked();
+    window
+        .update(cx, |view, _, cx| {
+            assert!(!view.busy);
+            assert!(!view.stopping);
+            assert_eq!(view.status, FORCED_STOP_STATUS);
+            assert_eq!(view.retired_sessions, [id], "only this session's agents");
+            assert_eq!(
+                view.agent_outcome,
+                Some(monocode_core::agent_status::Outcome::Interrupted)
+            );
+            assert!(view.controls.is_none());
+            let transcript = view.transcript.read(cx);
+            let turn = transcript.active_turn().unwrap();
+            assert!(transcript.turns[&turn].stopped);
+            // The next message starts a new turn at once.
+            view.input
+                .update(cx, |input, cx| input.set_text("Next message".into(), cx));
+            view.send(cx);
+            assert!(view.busy);
+            assert_eq!(view.held_workers.len(), 2);
+            assert!(view.follow_ups.state.messages.is_empty());
+        })
+        .unwrap();
+    cx.run_until_parked();
+    // The forced-out worker wakes up and reports its end: nothing changes.
+    let status = window
+        .update(cx, |view, _, cx| {
+            let late = crate::runtime::final_update_for_test("Late failure");
+            view.held_workers[0].try_send(late).unwrap();
+            (
+                view.status.clone(),
+                view.transcript.read(cx).source_rows().to_vec(),
+            )
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |view, _, cx| {
+            assert!(view.busy, "the new turn keeps running");
+            assert_eq!(view.status, status.0);
+            assert_eq!(view.transcript.read(cx).source_rows(), status.1);
+            assert_eq!(view.retired_sessions, [id]);
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn a_stop_the_worker_confirms_in_time_is_never_forced(cx: &mut TestAppContext) {
+    let window = held_turn(cx, "Answering turn");
+    window
+        .update(cx, |view, _, cx| {
+            view.stop(cx);
+            let mut done = crate::runtime::final_update_for_test("Ready");
+            done.start = view.transcript.read(cx).source_rows().len();
+            view.held_workers[0].try_send(done).unwrap();
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.executor().advance_clock(STOP_GRACE * 2);
+    cx.run_until_parked();
+    window
+        .update(cx, |view, _, _| {
+            assert!(!view.stopping);
+            assert_eq!(view.status, "Ready");
+            assert!(view.retired_sessions.is_empty());
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn a_worker_past_its_provider_gets_the_finish_grace_before_it_is_forced(cx: &mut TestAppContext) {
+    let window = held_turn(cx, "Slow settle");
+    window
+        .update(cx, |view, _, cx| {
+            view.stop(cx);
+            // The worker is saving its checkpoint and rows: slow, not stuck.
+            view.turn_lease.as_ref().unwrap().mark_finishing();
+        })
+        .unwrap();
+    cx.executor().advance_clock(STOP_GRACE);
+    cx.run_until_parked();
+    window
+        .update(cx, |view, _, _| {
+            assert!(view.stopping, "not forced at STOP_GRACE");
+            assert!(view.retired_sessions.is_empty());
+        })
+        .unwrap();
+    cx.executor()
+        .advance_clock(STOP_FINISH_GRACE - std::time::Duration::from_millis(1));
+    cx.run_until_parked();
+    window
+        .update(cx, |view, _, _| assert!(view.stopping))
+        .unwrap();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(1));
+    cx.run_until_parked();
+    window
+        .update(cx, |view, _, _| {
+            assert!(!view.stopping);
+            assert_eq!(view.status, FORCED_STOP_STATUS);
+            assert_eq!(view.retired_sessions, [view.summary.id]);
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn a_worker_still_before_its_provider_is_forced_at_the_first_grace(cx: &mut TestAppContext) {
+    let window = held_turn(cx, "Stuck in preparation");
+    window
+        .update(cx, |view, _, cx| {
+            view.stop(cx);
+            assert!(!view.turn_lease.as_ref().unwrap().finishing());
+        })
+        .unwrap();
+    cx.executor().advance_clock(STOP_GRACE);
+    cx.run_until_parked();
+    window
+        .update(cx, |view, _, _| {
+            assert!(!view.stopping);
+            assert_eq!(view.status, FORCED_STOP_STATUS);
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn a_forced_stop_shows_saved_rows_the_worker_never_published_before_the_next_turn(
+    cx: &mut TestAppContext,
+) {
+    let window = held_turn(cx, "Stuck turn");
+    let row = |role: &str, text: &str| Row {
+        role: role.into(),
+        text: text.into(),
+        first: true,
+        sent_at: None,
+    };
+    // The stopping agent accepted a queued message: the worker saved it, then hung
+    // before it could publish it.
+    let stored = vec![
+        row("user", "Stuck turn"),
+        row("assistant", ""),
+        row("user", "Accepted follow-up"),
+        row("reasoning", "Thinking"),
+        row("assistant", "Partial answer"),
+    ];
+    window
+        .update(cx, |view, _, cx| {
+            locked(&view.store)
+                .unwrap()
+                .write_rows(view.summary.id, 0, &stored)
+                .unwrap();
+            assert_eq!(view.transcript.read(cx).source_rows().len(), 2);
+            view.stop(cx);
+            // What the grace timer runs (covered above); called here so the send
+            // below lands while the view still reads the store.
+            view.force_stop(cx);
+            assert_eq!(view.status, FORCED_STOP_STATUS);
+            assert!(view.needs_history_restore());
+            view.input
+                .update(cx, |input, cx| input.set_text("Next message".into(), cx));
+            view.send(cx);
+            assert_eq!(view.held_workers.len(), 1, "not started before the restore");
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |view, _, cx| {
+            assert!(view.busy);
+            assert_eq!(view.held_workers.len(), 2);
+            let saved = locked(&view.store)
+                .unwrap()
+                .load(view.summary.id)
+                .unwrap()
+                .rows;
+            assert_eq!(saved.len(), stored.len());
+            let rows = view.transcript.read(cx).source_rows();
+            assert_eq!(
+                rows[..stored.len()],
+                saved[..],
+                "the store's rows come first"
+            );
+            assert_eq!(rows[stored.len()].text, "Next message");
+            // The new worker's first update starts after the stored rows.
+            let mut first = crate::runtime::final_update_for_test("Connecting…");
+            first.finished = false;
+            first.start = stored.len();
+            first.rows = vec![row("user", "Next message"), row("assistant", "")];
+            view.held_workers[1].try_send(first).unwrap();
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |view, _, cx| {
+            let saved = locked(&view.store)
+                .unwrap()
+                .load(view.summary.id)
+                .unwrap()
+                .rows;
+            let rows = view.transcript.read(cx).source_rows();
+            assert_eq!(rows.len(), stored.len() + 2);
+            assert_eq!(rows[..stored.len()], saved[..]);
+            assert_eq!(rows[stored.len()].text, "Next message");
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn forced_stop_saves_the_optimistic_prompt_and_attachment_before_the_next_worker_appends(
+    cx: &mut TestAppContext,
+) {
+    let window = conversation(cx);
+    let file = std::env::current_exe().unwrap();
+    window
+        .update(cx, |view, _, cx| {
+            view.hold_turn_worker = true;
+            // The picker has already validated this attachment.
+            view.settings.attachments = vec![file.clone()];
+            view.launch_prompt("Keep my attachment".into(), cx);
+            view.settings.attachments.clear();
+            assert!(
+                locked(&view.store)
+                    .unwrap()
+                    .load(view.summary.id)
+                    .unwrap()
+                    .rows
+                    .is_empty()
+            );
+            view.stop(cx);
+            view.force_stop(cx);
+            // This worker actually loads the store, chooses its append offset and publishes its rows.
+            view.hold_turn_worker = false;
+            view.input
+                .update(cx, |i, cx| i.set_text("Next request".into(), cx));
+            view.send(cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |view, _, cx| {
+            let stored = locked(&view.store)
+                .unwrap()
+                .load(view.summary.id)
+                .unwrap()
+                .rows;
+            let prompts: Vec<_> = stored
+                .iter()
+                .filter(|r| r.is_prompt())
+                .map(|r| r.text.as_str())
+                .collect();
+            assert_eq!(prompts, ["Keep my attachment", "Next request"]);
+            assert_eq!(attachments::paths(&stored[1]).unwrap(), [file]);
+            assert_eq!(view.transcript.read(cx).source_rows(), stored);
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn forced_stop_retries_a_failed_history_read_once_and_delivers_the_waiting_send_once(
+    cx: &mut TestAppContext,
+) {
+    for persistent in [false, true] {
+        let window = held_turn(cx, "First request");
+        let store = window
+            .update(cx, |view, _, cx| {
+                view.stop(cx);
+                view.force_stop(cx);
+                view.input
+                    .update(cx, |i, cx| i.set_text("Send once".into(), cx));
+                view.send(cx);
+                view.reveal_search(0, "First".into(), cx);
+                assert_eq!(view.history_actions.len(), 1);
+                view.store.clone()
+            })
+            .unwrap();
+        // The background read sees the same Store-unavailable error as a failed lock.
+        // The test owns this store and can clear the error between attempts.
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _guard = store.lock().unwrap();
+                panic!("temporarily unavailable test store");
+            }))
+            .is_err()
+        );
+        cx.run_until_parked();
+        window
+            .update(cx, |view, _, _| {
+                assert!(view.loading && view.recovering_stop);
+                assert_eq!(view.held_workers.len(), 1);
+                assert_eq!(view.status, "Native session store unavailable");
+            })
+            .unwrap();
+        if !persistent {
+            store.clear_poison();
+        }
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        if persistent {
+            window
+                .update(cx, |view, _, _| {
+                    assert!(!view.loading && view.recovering_stop);
+                    assert_eq!(view.history_actions.len(), 1);
+                })
+                .unwrap();
+            // A second failure does not keep polling. A later explicit load can retry.
+            store.clear_poison();
+            cx.executor()
+                .advance_clock(std::time::Duration::from_secs(10));
+            cx.run_until_parked();
+            window
+                .update(cx, |view, _, cx| {
+                    assert_eq!(view.held_workers.len(), 1);
+                    view.load(cx);
+                })
+                .unwrap();
+            cx.run_until_parked();
+        }
+        window
+            .update(cx, |view, _, _| {
+                assert!(view.history_actions.is_empty());
+                assert!(view.pending_search.is_none());
+                assert_eq!(view.held_workers.len(), 2);
+                assert_eq!(
+                    view.launched
+                        .iter()
+                        .filter(|text| text.as_str() == "Send once")
+                        .count(),
+                    1
+                );
+            })
+            .unwrap();
+    }
+}
+
+#[gpui::test]
+fn forced_stop_restores_text_saved_into_an_existing_row(cx: &mut TestAppContext) {
+    let window = held_turn(cx, "Answer before Stop");
+    window
+        .update(cx, |view, _, cx| {
+            let mut saved = view.transcript.read(cx).source_rows().to_vec();
+            saved.last_mut().unwrap().text = "Already saved answer".into();
+            locked(&view.store)
+                .unwrap()
+                .write_rows(view.summary.id, 0, &saved)
+                .unwrap();
+            view.stop(cx);
+            view.force_stop(cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |view, _, cx| {
+            assert_eq!(
+                view.transcript.read(cx).source_rows().last().unwrap().text,
+                "Already saved answer"
+            );
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn forced_stop_persists_cancelled_tools_only_for_the_interrupted_turn(cx: &mut TestAppContext) {
+    let row = |role: &str, text: String| Row {
+        role: role.into(),
+        text,
+        first: true,
+        sent_at: None,
+    };
+    let tool = |state: &str, output: &str| {
+        row(
+            "tool",
+            serde_json::json!({
+                "id": "call", "name": "Bash", "input": "{}", "output": output, "state": state,
+                "futureMetadata": [7]
+            })
+            .to_string(),
+        )
+    };
+    let old_tool = tool("running", "old turn");
+    let finished = tool("completed", "verified");
+    let another_tool = tool("running", "other turn");
+    let window = conversation(cx);
+    window
+        .update(cx, |view, _, cx| {
+            let older = vec![row("user", "Earlier request".into()), old_tool.clone()];
+            locked(&view.store)
+                .unwrap()
+                .write_rows(view.summary.id, 0, &older)
+                .unwrap();
+            view.transcript.update(cx, |v, cx| v.patch(0, older, cx));
+            view.hold_turn_worker = true;
+            view.launch_prompt("Interrupted request".into(), cx);
+            let mut stored = view.transcript.read(cx).source_rows().to_vec();
+            stored.extend([
+                finished.clone(),
+                tool("running", "partial output"),
+                row("user", "Another window's request".into()),
+                another_tool.clone(),
+            ]);
+            locked(&view.store)
+                .unwrap()
+                .write_rows(view.summary.id, 0, &stored)
+                .unwrap();
+            view.stop(cx);
+            view.force_stop(cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |view, _, cx| {
+            let saved = locked(&view.store)
+                .unwrap()
+                .load(view.summary.id)
+                .unwrap()
+                .rows;
+            assert_eq!(saved, view.transcript.read(cx).source_rows());
+            let tools: Vec<_> = saved.iter().filter(|r| r.role == "tool").collect();
+            assert_eq!(tools.len(), 4);
+            assert_eq!(tools[0], &old_tool);
+            assert_eq!(tools[1], &finished);
+            let cancelled: serde_json::Value = serde_json::from_str(&tools[2].text).unwrap();
+            assert_eq!(cancelled["state"], "cancelled");
+            assert_eq!(cancelled["output"], "partial output");
+            assert_eq!(cancelled["futureMetadata"], serde_json::json!([7]));
+            assert_eq!(tools[3], &another_tool);
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn forced_stop_recovers_the_persisted_id_only_for_the_matching_provider_and_account(
+    cx: &mut TestAppContext,
+) {
+    // The worker saved a different Claude ID while the old view still showed its
+    // previous one. If another provider or account is armed, that ID belongs to
+    // the outgoing side of the handoff.
+    for (selected, account, switched) in [
+        ("claude", "first", false),
+        ("codex", "first", true),
+        ("claude", "second", true),
+    ] {
+        let window = held_turn(cx, "First prompt");
+        window
+            .update(cx, |view, _, cx| {
+                view.summary.provider = selected.into();
+                view.settings.account.id = account.into();
+                view.summary.provider_id = Some("stale-active".into());
+                if switched {
+                    view.settings.pending_provider_switch =
+                        Some(monocode_core::agent::ProviderSwitch {
+                            from: "claude".into(),
+                            account: monocode_core::accounts::Profile {
+                                id: "first".into(),
+                                ..Default::default()
+                            },
+                            provider_id: Some("stale-outgoing".into()),
+                            ..Default::default()
+                        });
+                }
+                let mut saved = view.settings.clone();
+                let active_id = if let Some(source) = saved.pending_provider_switch.as_mut() {
+                    source.provider_id = Some("saved-claude".into());
+                    "selected-session"
+                } else {
+                    "saved-claude"
+                };
+                {
+                    let db = locked(&view.store).unwrap();
+                    db.change_provider(view.summary.id, selected).unwrap();
+                    db.save_agent_settings(view.summary.id, &saved).unwrap();
+                    db.provider_id(view.summary.id, active_id).unwrap();
+                }
+                view.stop(cx);
+                view.force_stop(cx);
+                view.defer_history_action(
+                    move |this, _| {
+                        assert_eq!(this.summary.provider_id.as_deref(), Some(active_id));
+                        if switched {
+                            assert_eq!(
+                                this.settings
+                                    .pending_provider_switch
+                                    .as_ref()
+                                    .unwrap()
+                                    .provider_id
+                                    .as_deref(),
+                                Some("saved-claude")
+                            );
+                        }
+                    },
+                    cx,
+                );
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |view, _, _| {
+                assert!(!view.recovering_stop);
+                assert!(view.history_actions.is_empty());
+                if switched {
+                    let saved = locked(&view.store)
+                        .unwrap()
+                        .agent_settings(view.summary.id)
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(
+                        saved
+                            .pending_provider_switch
+                            .unwrap()
+                            .provider_id
+                            .as_deref(),
+                        Some("saved-claude")
+                    );
+                }
+            })
+            .unwrap();
+    }
+}
+
+#[gpui::test]
+fn forced_stop_keeps_a_completed_handoff_from_resetting_the_new_session(cx: &mut TestAppContext) {
+    let window = held_turn(cx, "Switched request");
+    window
+        .update(cx, |view, _, cx| {
+            view.summary.provider = "claude".into();
+            view.settings.pending_provider_switch = Some(monocode_core::agent::ProviderSwitch {
+                from: "codex".into(),
+                ..Default::default()
+            });
+            // The worker completed the handoff and received the new provider's ID.
+            // Both UI updates were missed.
+            let mut saved = view.settings.clone();
+            saved.pending_provider_switch = None;
+            {
+                let db = locked(&view.store).unwrap();
+                db.change_provider(view.summary.id, "claude").unwrap();
+                db.save_agent_settings(view.summary.id, &saved).unwrap();
+                db.provider_id(view.summary.id, "incoming-claude").unwrap();
+            }
+            view.stop(cx);
+            view.force_stop(cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |view, _, _| {
+            assert_eq!(view.summary.provider_id.as_deref(), Some("incoming-claude"));
+            assert!(view.settings.pending_provider_switch.is_none());
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn forced_stop_removes_an_acknowledged_steer_and_keeps_new_queue_entries(cx: &mut TestAppContext) {
+    use monocode_core::follow_up::Message;
+    let window = held_turn(cx, "Previous request");
+    window
+        .update(cx, |view, _, cx| {
+            let message = Message {
+                id: "sent".into(),
+                text: "Steered request".into(),
+                ..Default::default()
+            };
+            view.follow_ups.sending = Some(message.id.clone());
+            view.follow_ups.state.messages.push(message.clone());
+            let mut rows = view.transcript.read(cx).source_rows().to_vec();
+            rows.push(Row {
+                role: "user".into(),
+                text: message.text,
+                first: true,
+                sent_at: None,
+            });
+            // Acceptance happened in the worker. Its UI notification never arrived.
+            locked(&view.store)
+                .unwrap()
+                .write_rows_with_message(view.summary.id, 0, &rows, Some(&message.id))
+                .unwrap();
+            view.stop(cx);
+            view.force_stop(cx);
+            assert!(
+                view.follow_ups.state.messages[0].error.is_none(),
+                "no premature Retry"
+            );
+            view.follow_ups.state.messages.push(Message {
+                id: "later".into(),
+                text: "Unsent request".into(),
+                ..Default::default()
+            });
+            view.save_follow_ups(cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |view, _, cx| {
+            let queued = &view.follow_ups.state.messages;
+            assert_eq!(queued.len(), 1);
+            assert_eq!(queued[0].id, "later");
+            assert!(queued[0].error.is_none());
+            assert!(view.follow_ups.sending.is_none());
+            assert_eq!(
+                locked(&view.store)
+                    .unwrap()
+                    .follow_ups(view.summary.id)
+                    .unwrap()
+                    .messages,
+                *queued
+            );
+            assert_eq!(
+                view.transcript
+                    .read(cx)
+                    .source_rows()
+                    .iter()
+                    .filter(|r| r.text == "Steered request")
+                    .count(),
+                1
+            );
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn a_stop_while_no_turn_runs_never_force_settles_the_finished_turn(cx: &mut TestAppContext) {
+    let window = held_turn(cx, "Finished turn");
+    window
+        .update(cx, |view, _, cx| {
+            let mut done = crate::runtime::final_update_for_test("Ready");
+            done.start = view.transcript.read(cx).source_rows().len();
+            view.held_workers[0].try_send(done).unwrap();
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |view, _, cx| {
+            assert!(
+                view.turn_lease.is_none(),
+                "the settled turn's lease is gone"
+            );
+            // A compaction: busy, but no launched turn and no lease.
+            view.busy = true;
+            view.stop(cx);
+            assert!(view.stopping);
+        })
+        .unwrap();
+    cx.executor().advance_clock(STOP_GRACE + STOP_FINISH_GRACE);
+    cx.run_until_parked();
+    window
+        .update(cx, |view, _, _| {
+            assert!(view.retired_sessions.is_empty());
+            assert!(view.stopping, "the compaction's own worker settles it");
+        })
+        .unwrap();
 }

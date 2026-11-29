@@ -2,6 +2,7 @@
 //! Blocking work belongs to a worker; never call `run` from a render/input handler.
 use crate::agent::{AccessMode, Approval, Control, Decision, Settings, TurnMetrics};
 use crate::tool::{ToolCall, ToolState};
+use crate::turn_log::{Phase, ProcessEnd, TurnTrace};
 use crate::{process, transcript::snapshot_remainder};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -36,6 +37,8 @@ mod limits;
 mod opencode;
 mod parked;
 mod pi;
+#[cfg(all(test, any(unix, windows)))]
+mod turn_log_tests;
 pub fn configure_idle_agents(limit: usize) {
     parked::configure(limit);
     opencode::configure(limit);
@@ -54,10 +57,11 @@ pub fn retire_session(session: i64) {
     process::bump_epoch(session);
     // The sweeps lock the pools and a Windows `Wire` drop blocks: never on the caller.
     // Snapshot now: a turn started after this call must not be signalled.
-    let snapshot = process::session_pids(session);
+    let snapshot = process::session_processes(session);
     thread::spawn(move || {
-        let mut retiring = parked::retire_session(session);
-        retiring.extend(opencode::retire_session(session));
+        let pids: std::collections::HashSet<u32> = snapshot.iter().map(|p| p.pid).collect();
+        let mut retiring = parked::retire_session(session, &pids);
+        retiring.extend(opencode::retire_session(session, &pids));
         process::retire_session_processes(snapshot, retiring);
     });
 }
@@ -1515,7 +1519,17 @@ pub fn run_with_controls(
     controls: Option<mpsc::Receiver<Control>>,
     emit: impl FnMut(Vec<Event>) -> Result<(), String>,
 ) -> Result<(), String> {
-    run_process(request, cancel, controls, false, emit).map(|_| ())
+    run_with_checkpoint(request, cancel, controls, None, emit)
+}
+
+pub fn run_with_checkpoint(
+    request: Request,
+    cancel: Arc<AtomicBool>,
+    controls: Option<mpsc::Receiver<Control>>,
+    skipped: Option<crate::checkpoint::SkippedTurn>,
+    emit: impl FnMut(Vec<Event>) -> Result<(), String>,
+) -> Result<(), String> {
+    run_operation(request, cancel, controls, Operation::Turn(skipped), emit).map(|_| ())
 }
 
 /// A bounded, separate conversation for titles and other background text work.
@@ -1576,7 +1590,7 @@ pub(crate) fn catalog_for(kind: Kind, account: crate::accounts::Profile) -> Resu
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
         .unwrap_or(std::env::current_dir().map_err(|e| e.to_string())?);
-    run_process(
+    run_operation(
         Request {
             kind,
             binary,
@@ -1592,20 +1606,17 @@ pub(crate) fn catalog_for(kind: Kind, account: crate::accounts::Profile) -> Resu
         },
         Arc::new(AtomicBool::new(false)),
         None,
-        true,
+        Operation::Models,
         |_| Ok(()),
     )?
     .ok_or_else(|| format!("{} returned no model catalog", kind.label()))
 }
 
-fn run_process(
-    request: Request,
-    cancel: Arc<AtomicBool>,
-    controls: Option<mpsc::Receiver<Control>>,
-    probe: bool,
-    emit: impl FnMut(Vec<Event>) -> Result<(), String>,
-) -> Result<Option<Value>, String> {
-    run_operation(request, cancel, controls, probe, false, false, emit)
+enum Operation {
+    Turn(Option<crate::checkpoint::SkippedTurn>),
+    Models,
+    Compact,
+    Commands,
 }
 
 /// The arguments a new chat session of `kind` starts its CLI with, for the launch preview
@@ -1696,9 +1707,7 @@ fn run_operation(
     request: Request,
     cancel: Arc<AtomicBool>,
     controls: Option<mpsc::Receiver<Control>>,
-    probe: bool,
-    compact: bool,
-    command_probe: bool,
+    operation: Operation,
     mut emit: impl FnMut(Vec<Event>) -> Result<(), String>,
 ) -> Result<Option<Value>, String> {
     // Before the cancel check and any spawn: see `process::begin_turn`.
@@ -1706,8 +1715,22 @@ fn run_operation(
     if cancel.load(Ordering::Relaxed) {
         return Err("Stopped".into());
     }
+    let probe = matches!(operation, Operation::Models);
+    let compact = matches!(operation, Operation::Compact);
+    let command_probe = matches!(operation, Operation::Commands);
+    let skipped_checkpoint = match operation {
+        Operation::Turn(skipped) => skipped,
+        _ => None,
+    };
     if request.kind == Kind::OpenCode {
+        if let Some(skip) = &skipped_checkpoint {
+            skip.start_writing()?;
+        }
         return opencode::run(request, cancel, controls, probe, compact, emit);
+    }
+    let trace = TurnTrace::current();
+    if let Some(trace) = &trace {
+        trace.record(Phase::ProcessLookup);
     }
     let claude_new_session = (request.kind == Kind::Claude
         && request.provider_id.is_none()
@@ -1887,10 +1910,14 @@ fn run_operation(
         return Err("Stopped".into());
     }
     let eligible = !probe && !command_probe && !request.settings.text_only;
+    if let Some(skip) = &skipped_checkpoint {
+        skip.start_writing()?;
+    }
     let cached = eligible
         .then(|| parked::take(&parked::key_for(&request, &launch)))
         .flatten();
-    let (mut wire, mut protocol, warm) = if let Some(cached) = cached {
+    let (mut wire, mut protocol, warm) = if let Some(mut cached) = cached {
+        cached.wire.reuse_for_turn(trace.clone());
         let mut protocol = Protocol::new(request);
         protocol.acp = cached.protocol.acp;
         protocol.pi = cached.protocol.pi;
@@ -1908,6 +1935,7 @@ fn run_operation(
             false,
         )
     };
+    wire.skipped_checkpoint = skipped_checkpoint;
     let rx = &wire.rx;
     let tail = &wire.tail;
     let mut stdin = &mut wire.stdin;
@@ -1957,6 +1985,10 @@ fn run_operation(
         let started = Instant::now();
         let mut ready_emitted = false;
         let mut interrupted = false;
+        let mut first_frame = trace.as_ref();
+        let mut first_response = trace.as_ref();
+        #[cfg(windows)]
+        let mut last_exit_check = Instant::now();
         loop {
             let mut activity_changed = false;
             if cancel.load(Ordering::Relaxed) && !interrupted {
@@ -2033,6 +2065,18 @@ fn run_operation(
                         }
                         Err(e) => return Err(format!("Invalid provider JSON: {e}")),
                     };
+                    // Only real stdout reaches this point. Warm Claude startup
+                    // feeds a synthetic initialize acknowledgment to the parser.
+                    if let Some(trace) = first_frame.take() {
+                        trace.record(Phase::FirstFrame);
+                    }
+                    let main_reply = first_response.is_some()
+                        && protocol.claude_prompt_sent
+                        && value["parent_tool_use_id"].is_null()
+                        && value["isReplay"] != true
+                        && value["message"]["model"] != "<synthetic>"
+                        && (matches!(value["type"].as_str(), Some("assistant" | "stream_event"))
+                            || claude_turn_result(&value));
                     if std::env::var_os("MONOCODE_NATIVE_TRACE").is_some() {
                         let method = value["method"].as_str().unwrap_or("");
                         let item = &value["params"]["item"];
@@ -2059,6 +2103,17 @@ fn run_operation(
                         Err(_) if interrupted => return Err("Stopped".into()),
                         Err(error) => return Err(error),
                     };
+                    if main_reply
+                        && events.iter().any(|event| match event {
+                            Event::Text(s) | Event::Reasoning(s) => !s.is_empty(),
+                            Event::Tool(_) => true,
+                            _ => false,
+                        })
+                    {
+                        if let Some(trace) = first_response.take() {
+                            trace.record(Phase::FirstResponse);
+                        }
+                    }
                     for event in events {
                         if controls.is_none() || interrupted {
                             if let Event::Approval(approval) = &event {
@@ -2126,7 +2181,23 @@ fn run_operation(
                         String::from_utf8_lossy(&tail.lock().unwrap())
                     ));
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    // On Windows an inherited stdout pipe can outlive the CLI.
+                    // Its pinned process handle still reports the actual exit.
+                    #[cfg(windows)]
+                    if wire.trace.is_some() && last_exit_check.elapsed() >= Duration::from_secs(1) {
+                        last_exit_check = Instant::now();
+                        if let Ok(Some(status)) = wire.child.try_wait() {
+                            parked::record_end(
+                                wire.trace.take(),
+                                wire.child.id(),
+                                ProcessEnd::Exited,
+                                status.code(),
+                                tail,
+                            );
+                        }
+                    }
+                }
             }
             if !pending.is_empty()
                 && (last_emit.elapsed() >= TICK
@@ -2169,6 +2240,9 @@ fn run_operation(
         }
     })();
     let cancelled = cancel.load(Ordering::Relaxed);
+    if cancelled {
+        wire.end_reason = ProcessEnd::Stopped;
+    }
     let codex_stop = cancelled && protocol.request.kind == Kind::Codex;
     // A cancellation can arrive while the caller is publishing a batch.
     // Settle it here as well as when the receive loop sees it directly.

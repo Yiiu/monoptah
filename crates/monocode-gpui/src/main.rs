@@ -76,7 +76,6 @@ mod metal_tests;
 mod mobile;
 mod modal;
 mod monos;
-#[cfg(target_os = "macos")]
 mod native_log;
 mod notes;
 mod notifications;
@@ -551,10 +550,8 @@ fn main() {
             Default::default()
         });
     let db = Arc::new(Mutex::new(db));
-    // GPUI reports frame stalls through `log`; keep warnings where a Finder launch can't lose them.
-    #[cfg(target_os = "macos")]
     native_log::install(&database.with_file_name("gpui-hangs"));
-    // Elsewhere there is no watchdog log; keep upstream's file logger.
+    // Preserve the upstream GPUI warning log alongside the typed turn diagnostics.
     #[cfg(not(target_os = "macos"))]
     app_log::init();
     // Kills login CLIs an earlier crashed run left behind and starts recording new ones.

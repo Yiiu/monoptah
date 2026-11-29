@@ -19,6 +19,8 @@ pub(super) struct PendingSave {
     last_flush: Instant,
     interval: Duration,
     context_owner: Option<(String, String)>,
+    /// The turn these saves belong to: none of them lands once it is superseded.
+    lease: Option<TurnLease>,
 }
 
 impl PendingSave {
@@ -34,6 +36,23 @@ impl PendingSave {
                 Duration::ZERO
             },
             context_owner: None,
+            lease: None,
+        }
+    }
+
+    /// Refuse every save once `lease` is superseded (a forced stop or a newer turn).
+    pub(super) fn fenced_by(mut self, lease: TurnLease) -> Self {
+        self.lease = Some(lease);
+        self
+    }
+
+    fn lock<'a>(
+        &self,
+        store: &'a Database,
+    ) -> Result<std::sync::MutexGuard<'a, monocode_core::store::Store>, String> {
+        match &self.lease {
+            Some(lease) => lease.lock(store),
+            None => locked(store),
         }
     }
 
@@ -130,7 +149,7 @@ impl PendingSave {
             return Ok(());
         }
         let wait = Instant::now();
-        let mut store = locked(store)?;
+        let mut store = self.lock(store)?;
         let acquired = Instant::now();
         let _ = store.take_save_sample();
         let ranges = self.pending_ranges(transcript);
@@ -190,7 +209,7 @@ impl PendingSave {
     ) -> Result<(), String> {
         let from = self.pending_from().map_or(from, |old| old.min(from));
         let wait = Instant::now();
-        let mut store = locked(store)?;
+        let mut store = self.lock(store)?;
         let acquired = Instant::now();
         let result =
             store.write_rows_with_message(session, from, &transcript.rows[from..], message);
@@ -246,11 +265,12 @@ pub(super) fn publish_then_flush(
 
 pub(super) fn save_turn_receipt(
     store: &Database,
+    lease: &TurnLease,
     session: i64,
     turn: usize,
     info: monocode_core::agent::TurnInfo,
 ) -> Result<(), String> {
-    let store = locked(store)?;
+    let store = lease.lock(store)?;
     // The picker/composer may have changed during the run. Update only its
     // immutable turn receipts, using the latest settings revision.
     let mut settings = store.agent_settings(session)?.unwrap_or_default();
@@ -682,6 +702,7 @@ mod tests {
         let started_at = transcript.rows[0].sent_at.unwrap();
         save_turn_receipt(
             &store,
+            &TurnLease::claim(&store, id, None),
             id,
             1,
             monocode_core::agent::TurnInfo {

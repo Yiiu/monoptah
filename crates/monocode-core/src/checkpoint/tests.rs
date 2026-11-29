@@ -41,6 +41,633 @@ impl Drop for Fixture {
     }
 }
 
+#[test]
+fn interrupted_final_checkpoint_keeps_the_baseline_for_the_next_turn() {
+    let f = Fixture::new();
+    f.store.begin_turn("session", f.cwd(), "original").unwrap();
+    f.write("a.txt", "edited during original turn\n");
+    let finish = cancellation::during(
+        || true,
+        None,
+        || f.store.finish_turn("session", f.cwd(), "original"),
+    );
+    assert_eq!(finish, Err("Stopped".into()));
+    let original = read_review(&f.store.session_dir("session"))
+        .unwrap()
+        .unwrap()
+        .active
+        .unwrap();
+    assert_eq!(original.id, "original");
+    assert!(original.before.is_some());
+    f.store.begin_turn("session", f.cwd(), "next").unwrap();
+    f.store.finish_turn("session", f.cwd(), "next").unwrap();
+    let files = f.store.status("session", f.cwd()).unwrap().files;
+    assert!(files.iter().any(|f| f.relative == "a.txt"));
+}
+
+#[test]
+fn restarting_after_a_skipped_owner_exits_preserves_the_neighbors_undo() {
+    let f = Fixture::new();
+    // A real child waits for stdin. Closing the pipe also cleans it up on panic.
+    let mut owner = Command::new("git")
+        .args(["hash-object", "--stdin"])
+        .current_dir(&f.repo)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = owner.id();
+    let crate::process::owner::Owner::Alive(started) = crate::process::owner::process_owner(pid)
+    else {
+        panic!("the owner must be waiting for stdin");
+    };
+    let owner_id = TurnOwner {
+        pid,
+        launch: "a-different-launch".into(),
+        started,
+    };
+    assert!(owner_id.running());
+    #[cfg(windows)]
+    {
+        assert!(owner_id.started.is_some());
+        let reused = TurnOwner {
+            started: Some("earlier process".into()),
+            ..owner_id.clone()
+        };
+        assert!(
+            !reused.running(),
+            "a reused Windows PID is a different owner"
+        );
+    }
+    write_json(
+        &f.store.skipped_path("old-session"),
+        &SkippedBaseline {
+            turn: "old-turn".into(),
+            cwd: path_to_js(&std::fs::canonicalize(&f.repo).unwrap()),
+            owner: Some(owner_id.clone()),
+        },
+    )
+    .unwrap();
+    drop(owner.stdin.take());
+    assert!(owner.wait().unwrap().success());
+    assert!(!owner_id.running());
+
+    let reopened = Store::new(f.store.root.clone());
+    reopened.begin_turn("neighbor", f.cwd(), "new").unwrap();
+    f.write("a.txt", "neighbor edit\n");
+    reopened.finish_turn("neighbor", f.cwd(), "new").unwrap();
+    let status = reopened.status("neighbor", f.cwd()).unwrap();
+    assert!(status
+        .files
+        .iter()
+        .any(|file| file.relative == "a.txt" && file.undoable));
+    reopened.undo("neighbor", f.cwd(), Some("a.txt")).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(f.repo.join("a.txt")).unwrap(),
+        "original\n"
+    );
+}
+
+#[test]
+fn skip_publication_error_after_rename_disowns_only_that_turn() {
+    let f = Fixture::new();
+    let path = f.store.skipped_path("session");
+    let marker = |id: &str| SkippedBaseline {
+        cwd: f.cwd().into(),
+        turn: id.into(),
+        owner: Some(TurnOwner::current()),
+    };
+    let publish = |value: &SkippedBaseline, published: &SkippedBaseline| {
+        publish_skipped(&path, value, |path, _| {
+            write_json(path, published)?;
+            Err("directory sync failed".into())
+        })
+    };
+    let err = publish(&marker("aborted"), &marker("aborted")).unwrap_err();
+    assert!(err.contains("directory sync failed"));
+    assert!(read_skipped(&path).unwrap().unwrap().owner.is_none());
+    publish(&marker("aborted"), &marker("newer")).unwrap_err();
+    let newer = read_skipped(&path).unwrap().unwrap();
+    assert_eq!(newer.turn, "newer");
+    assert!(newer.owner.unwrap().running());
+}
+
+#[test]
+fn skip_finishing_after_the_before_snapshot_keeps_only_overlapping_reviews_shared() {
+    for overlap in [false, true] {
+        let f = Fixture::new();
+        let other = Fixture::new();
+        let skipped_root = if overlap { &f } else { &other };
+        let CheckpointStart::Skipped(skip) = f
+            .store
+            .begin_turn_with_budget(
+                "skip",
+                skipped_root.cwd(),
+                "skipped",
+                Duration::ZERO,
+                || false,
+                Vec::new,
+            )
+            .unwrap()
+        else {
+            panic!("expected a skipped checkpoint")
+        };
+        skip.start_writing().unwrap();
+        let guard = Arc::new(Mutex::new(Some(skip)));
+        let released = guard.clone();
+        let before = f
+            .repo
+            .join(".git")
+            .join(turn_ref("peer", "review", "before"));
+        let edit = skipped_root.repo.join("a.txt");
+        cancellation::during(
+            move || {
+                if before.exists() {
+                    if let Some(skip) = released.lock().unwrap().take() {
+                        std::fs::write(&edit, "edit from the finished skip").unwrap();
+                        drop(skip);
+                    }
+                }
+                false
+            },
+            None,
+            || f.store.begin_turn("peer", f.cwd(), "review"),
+        )
+        .unwrap();
+        assert!(guard.lock().unwrap().is_none());
+        f.write("delete.txt", "peer edit");
+        f.store
+            .capture("peer", f.cwd(), &["delete.txt".into()])
+            .unwrap();
+        f.store.finish_turn("peer", f.cwd(), "review").unwrap();
+        let review = read_review(&f.store.session_dir("peer")).unwrap().unwrap();
+        assert_eq!(review.latest.unwrap().shared, overlap);
+        if overlap {
+            assert!(f.store.undo("peer", f.cwd(), None).is_err());
+            assert_eq!(
+                std::fs::read_to_string(f.repo.join("a.txt")).unwrap(),
+                "edit from the finished skip"
+            );
+        } else {
+            f.store.undo("peer", f.cwd(), None).unwrap();
+        }
+    }
+}
+
+#[test]
+fn recorded_retry_error_replaces_the_old_skip_for_overlapping_peers() {
+    let f = Fixture::new();
+    let other = Fixture::new();
+    let CheckpointStart::Skipped(skip) = f
+        .store
+        .begin_turn_with_budget(
+            "session",
+            f.cwd(),
+            "skipped",
+            Duration::ZERO,
+            || false,
+            Vec::new,
+        )
+        .unwrap()
+    else {
+        panic!("expected a skipped checkpoint")
+    };
+    drop(skip);
+    run_git(&f.repo, &["config", "core.sparseCheckout", "true"]).unwrap();
+    assert!(matches!(
+        f.store
+            .begin_turn_with_budget(
+                "session",
+                f.cwd(),
+                "retry",
+                Duration::from_secs(30),
+                || false,
+                Vec::new
+            )
+            .unwrap(),
+        CheckpointStart::FinishAfterTurn
+    ));
+    let reopened = Store::new(f.store.root.clone());
+    assert!(!reopened.skipped_path("session").exists());
+    // Active reviews use the canonical checkout path (a verbatim path on Windows).
+    let root = std::fs::canonicalize(&f.repo).unwrap();
+    let other_root = std::fs::canonicalize(&other.repo).unwrap();
+    assert!(reopened
+        .active_turns(&root, "peer")
+        .unwrap()
+        .iter()
+        .any(
+            |(_, r)| r.as_ref().and_then(|r| r.active.as_ref()).is_some_and(
+                |t| t.id == "retry" && t.error.as_deref().is_some_and(|e| e.contains("sparse"))
+            )
+        ));
+    assert!(reopened
+        .active_turns(&other_root, "peer")
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn skipped_startup_refuses_unsafe_undo_overlap_or_a_marker_it_cannot_publish() {
+    let f = Fixture::new();
+    let other = Fixture::new();
+    let start = |session: &str, cwd: &str, turn: &str| {
+        f.store
+            .begin_turn_with_budget(session, cwd, turn, Duration::ZERO, || false, Vec::new)
+    };
+    let _gate = f.store.gate.lock().unwrap();
+    let reservation = f.store.reserve_undo(f.cwd()).unwrap();
+    let nested = f.repo.join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    assert!(start("same", nested.to_str().unwrap(), "conflict")
+        .unwrap_err()
+        .contains("Undo"));
+    assert!(!f.store.skipped_path("same").exists());
+    let CheckpointStart::Skipped(_independent) =
+        start("other", other.cwd(), "independent").unwrap()
+    else {
+        panic!("expected a skipped checkpoint");
+    };
+    drop(reservation);
+    std::fs::create_dir_all(f.store.skipped_path("broken")).unwrap();
+    assert!(start("broken", f.cwd(), "cannot-record").is_err());
+    assert!(
+        f.store.reserve_undo(f.cwd()).is_ok(),
+        "failed publication cannot own a running provider"
+    );
+    std::fs::remove_dir(f.store.skipped_path("broken")).unwrap();
+    let CheckpointStart::Skipped(guard) = start("same", f.cwd(), "new").unwrap() else {
+        panic!("expected a skipped checkpoint");
+    };
+    assert!(f.store.reserve_undo(f.cwd()).is_err());
+    // A stale capture that observed another generation must leave the new
+    // provider's undo protection in place.
+    f.store.clear_skipped_if_current("same", "old").unwrap();
+    assert_eq!(
+        read_skipped(&f.store.skipped_path("same"))
+            .unwrap()
+            .unwrap()
+            .turn,
+        "new"
+    );
+    assert!(f.store.reserve_undo(f.cwd()).is_err());
+    drop(guard);
+    assert!(f.store.reserve_undo(f.cwd()).is_ok());
+}
+
+#[test]
+fn stopped_skipped_claude_protects_peer_undo_until_its_terminal_frame() {
+    use crate::provider::{self, Event, Kind, Request};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    // The provider's warm process pool is app-wide.
+    const CHILD: &str = "MONOPT_TEST_SKIPPED_CLAUDE";
+    if std::env::var_os(CHILD).is_none() {
+        let result = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "checkpoint::tests::stopped_skipped_claude_protects_peer_undo_until_its_terminal_frame", "--nocapture"])
+            .env(CHILD, "1")
+            .output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        return;
+    }
+
+    let f = Fixture::new();
+    f.store.begin_turn("peer", f.cwd(), "edit").unwrap();
+    f.write("a.txt", "peer's pending edit\n");
+    f.store.finish_turn("peer", f.cwd(), "edit").unwrap();
+    let can_undo = || {
+        f.store
+            .status("peer", f.cwd())
+            .unwrap()
+            .files
+            .iter()
+            .any(|file| file.relative == "a.txt" && file.undoable)
+    };
+    assert!(can_undo());
+
+    let script = f.repo.join(".git/claude.py");
+    std::fs::write(&script, r#"#!/usr/bin/env python3
+import json, pathlib, sys, time
+def send(frame): print(json.dumps(frame), flush=True)
+for line in sys.stdin:
+    frame = json.loads(line)
+    if frame.get("request", {}).get("subtype") == "initialize":
+        send({"type":"control_response","response":{"request_id":"native-init"}})
+    elif frame.get("type") == "user":
+        send({"type":"assistant","parent_tool_use_id":None,"message":{"id":"work","content":[{"type":"text","text":"working"}]}})
+    elif frame.get("request", {}).get("subtype") == "interrupt":
+        deadline = time.monotonic() + 25
+        while not pathlib.Path(".git/release-claude").exists() and time.monotonic() < deadline:
+            time.sleep(.01)
+        pathlib.Path("b.txt").write_text("written while stopping")
+        send({"type":"result","subtype":"success","num_turns":1})
+"#).unwrap();
+    #[cfg(unix)]
+    let binary = {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        script
+    };
+    #[cfg(windows)]
+    let binary = {
+        let path = f.repo.join(".git/claude.cmd");
+        std::fs::write(&path, "@python -u \"%~dp0claude.py\"\r\n").unwrap();
+        path
+    };
+    provider::configure_idle_agents(1);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let stopped = cancel.clone();
+    let CheckpointStart::Skipped(guard) = f
+        .store
+        .begin_turn_with_budget(
+            "session",
+            f.cwd(),
+            "old",
+            Duration::ZERO,
+            move || stopped.load(Ordering::Relaxed),
+            Vec::new,
+        )
+        .unwrap()
+    else {
+        panic!("expected a skipped checkpoint")
+    };
+    let request = Request {
+        kind: Kind::Claude,
+        binary,
+        cwd: f.repo.clone(),
+        prompt: "edit".into(),
+        provider_id: Some("11111111-1111-4111-8111-111111111111".into()),
+        model: None,
+        settings: Default::default(),
+    };
+    let result =
+        provider::run_with_checkpoint(request, cancel.clone(), None, Some(guard), |events| {
+            if events.iter().any(|event| matches!(event, Event::Text(_))) {
+                cancel.store(true, Ordering::Relaxed);
+            }
+            Ok(())
+        });
+    assert_eq!(result.unwrap_err(), "Stopped");
+
+    // Both a second skip and a fresh baseline may replace the old marker
+    // while Claude is still able to edit. Neither may drop the old writer.
+    let replacement = f
+        .store
+        .begin_turn_with_budget(
+            "session",
+            f.cwd(),
+            "replacement",
+            Duration::ZERO,
+            || false,
+            Vec::new,
+        )
+        .unwrap();
+    assert!(matches!(replacement, CheckpointStart::Skipped(_)));
+    drop(replacement);
+    f.store.begin_turn("session", f.cwd(), "fresh").unwrap();
+    f.store.finish_turn("session", f.cwd(), "fresh").unwrap();
+    assert!(!can_undo());
+    assert!(f.store.undo("peer", f.cwd(), Some("a.txt")).is_err());
+    assert_eq!(
+        std::fs::read_to_string(f.repo.join("a.txt")).unwrap(),
+        "peer's pending edit\n"
+    );
+    std::fs::write(f.repo.join(".git/release-claude"), b"").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !can_undo() {
+        assert!(
+            Instant::now() < deadline,
+            "the terminal frame must release peer Undo"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        std::fs::read_to_string(f.repo.join("b.txt")).unwrap(),
+        "written while stopping"
+    );
+    f.store.undo("peer", f.cwd(), Some("a.txt")).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(f.repo.join("a.txt")).unwrap(),
+        "original\n"
+    );
+    provider::configure_idle_agents(0);
+}
+
+#[test]
+fn stopped_skipped_preparation_cannot_claim_a_writer_after_undo_starts() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let f = Fixture::new();
+    let stopped = Arc::new(AtomicBool::new(false));
+    let cancel = stopped.clone();
+    let CheckpointStart::Skipped(guard) = f
+        .store
+        .begin_turn_with_budget(
+            "session",
+            f.cwd(),
+            "preparing",
+            Duration::ZERO,
+            move || cancel.load(Ordering::Relaxed),
+            Vec::new,
+        )
+        .unwrap()
+    else {
+        panic!("expected a skipped checkpoint")
+    };
+    stopped.store(true, Ordering::Relaxed);
+    let _undo = f.store.reserve_undo(f.cwd()).unwrap();
+    assert_eq!(guard.start_writing().unwrap_err(), "Stopped");
+}
+
+/// Git invokes this test binary as a clean filter in an isolated repository.
+/// Its file lock proves the descendant is gone after Stop, on Windows as well
+/// as Unix. The deadline also lets a broken implementation unwind in CI.
+#[test]
+#[ignore = "launched as a Git clean filter by the checkpoint Stop regression"]
+fn hold_checkpoint_filter() {
+    let path = Path::new(".git/checkpoint-filter.lock");
+    let file = std::fs::File::create(path).unwrap();
+    file.lock().unwrap();
+    std::fs::write(".git/checkpoint-filter-ready", b"ready").unwrap();
+    std::thread::sleep(Duration::from_secs(30));
+}
+
+#[test]
+fn stopping_a_blocked_git_checkpoint_releases_its_helper_and_gate_for_the_next_turn() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
+
+    let f = Fixture::new();
+    let other = Fixture::new();
+    let store = &f.store;
+    store.begin_turn("peer", f.cwd(), "peer-turn").unwrap();
+    let executable = path_to_js(&std::env::current_exe().unwrap());
+    let executable = shlex::try_quote(&executable).unwrap();
+    let filter = format!(
+        "{executable} --exact checkpoint::tests::hold_checkpoint_filter --ignored --nocapture"
+    );
+    run_git(&f.repo, &["config", "filter.block.clean", &filter]).unwrap();
+    run_git(&f.repo, &["config", "filter.block.required", "true"]).unwrap();
+    f.write(".gitattributes", "a.txt filter=block\n");
+    let stop = Arc::new(AtomicBool::new(false));
+    std::thread::scope(|threads| {
+        let flag = stop.clone();
+        let cwd = f.cwd();
+        let blocked = threads.spawn(move || {
+            store.exclusive_cancellable(
+                move || flag.load(Ordering::Relaxed),
+                |store| store.begin_turn("session", cwd, "blocked"),
+            )
+        });
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !f.repo.join(".git/checkpoint-filter-ready").is_file() {
+            assert!(
+                Instant::now() < deadline,
+                "Git never entered the blocking filter"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        // Another session can cancel its own waiting checkpoint without
+        // touching the worker that holds the gate.
+        let waiting_stop = Arc::new(AtomicBool::new(false));
+        let waiting_flag = waiting_stop.clone();
+        let (entered, waiting) = mpsc::channel();
+        let (done, result) = mpsc::channel();
+        threads.spawn(move || {
+            let outcome = store.exclusive_cancellable(
+                move || {
+                    let _ = entered.send(());
+                    waiting_flag.load(Ordering::Relaxed)
+                },
+                |_| -> Result<(), String> { panic!("the blocked checkpoint holds the gate") },
+            );
+            done.send(outcome).unwrap();
+        });
+        waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+        waiting_stop.store(true, Ordering::Relaxed);
+        assert_eq!(
+            result.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Err("Stopped".into())
+        );
+
+        let filter_lock = std::fs::OpenOptions::new()
+            .write(true)
+            .open(f.repo.join(".git/checkpoint-filter.lock"))
+            .unwrap();
+        assert!(matches!(
+            filter_lock.try_lock(),
+            Err(TryLockError::WouldBlock)
+        ));
+        let started = Instant::now();
+        stop.store(true, Ordering::Relaxed);
+        assert_eq!(blocked.join().unwrap(), Err("Stopped".into()));
+        assert!(started.elapsed() < Duration::from_secs(10));
+        filter_lock
+            .try_lock()
+            .expect("Stop must release the filter process's lock");
+    });
+    let peer = || {
+        read_review(&store.session_dir("peer"))
+            .unwrap()
+            .unwrap()
+            .active
+            .unwrap()
+    };
+    assert!(
+        !peer().shared,
+        "a cancelled preparation never shared the checkout"
+    );
+    let retry = store
+        .begin_turn_with_budget(
+            "session",
+            f.cwd(),
+            "retry",
+            Duration::from_secs(2),
+            || false,
+            Vec::new,
+        )
+        .unwrap();
+    let CheckpointStart::Skipped(retry) = retry else {
+        panic!("the unchanged, permanently blocked clean filter must not block the send");
+    };
+    assert!(
+        peer().shared,
+        "the skipped turn can now write in the peer's checkout"
+    );
+    let reopened = Store::new(store.root.clone());
+    assert!(reopened
+        .undo("session", f.cwd(), None)
+        .unwrap_err()
+        .contains("timed out"));
+    assert!(reopened
+        .keep("session", f.cwd(), None)
+        .unwrap_err()
+        .contains("timed out"));
+    drop(retry);
+
+    // Also bound a holder unrelated to this turn, which Stop cannot retire.
+    store
+        .begin_turn("other-peer", other.cwd(), "overlap")
+        .unwrap();
+    let other_skipped = {
+        let _gate = store.gate.lock().unwrap();
+        let CheckpointStart::Skipped(guard) = store
+            .begin_turn_with_budget(
+                "other",
+                other.cwd(),
+                "gate-timeout",
+                Duration::from_millis(30),
+                || false,
+                Vec::new,
+            )
+            .unwrap()
+        else {
+            panic!("expected a skipped checkpoint")
+        };
+        guard
+    };
+    assert!(store
+        .status("other", other.cwd())
+        .unwrap_err()
+        .contains("timed out"));
+    let disk_peer = read_review(&store.session_dir("other-peer"))
+        .unwrap()
+        .unwrap();
+    assert!(
+        disk_peer.active.unwrap().shared,
+        "a skipped baseline still overlaps this turn"
+    );
+    drop(other_skipped);
+    // Once Git works again a fresh baseline removes the skip marker and both
+    // projects can record complete, independent turns.
+    std::fs::remove_file(f.repo.join(".gitattributes")).unwrap();
+    for (session, cwd) in [("session", f.cwd()), ("other", other.cwd())] {
+        assert!(matches!(
+            store
+                .begin_turn_with_budget(
+                    session,
+                    cwd,
+                    "next",
+                    Duration::from_secs(30),
+                    || false,
+                    Vec::new,
+                )
+                .unwrap(),
+            CheckpointStart::FinishAfterTurn
+        ));
+        store.finish_turn(session, cwd, "next").unwrap();
+        assert!(store.status(session, cwd).is_ok());
+        let review = read_review(&store.session_dir(session)).unwrap().unwrap();
+        let next = review.latest.unwrap();
+        assert!(next.before.is_some() && next.after.is_some());
+        assert!(next.error.is_none());
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn retained_index_does_not_reuse_a_clean_filter_result() {

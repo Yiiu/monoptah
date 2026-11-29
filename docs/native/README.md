@@ -160,6 +160,40 @@ order. Missing executables and Unix-only shell paths are ignored.
 Provider CLI paths can be changed in Settings → Providers. CLI authentication
 continues to use each provider's existing sign-in.
 
+### Diagnosing a stalled local Claude turn on Windows
+
+The installed app writes `%APPDATA%\com.monoptah.desktop\gpui-hangs\native.log`.
+Development builds write `gpui-hangs\native.log` next to the active database.
+To watch new turn records while the conversation is stalled, run this in PowerShell.
+
+```powershell
+Get-Content "$env:APPDATA\com.monoptah.desktop\gpui-hangs\native.log" -Tail 100 -Wait |
+    Select-String 'turn_log'
+```
+
+Find the `turn_start` at the time the message started a foreground turn. Follow its
+`turn=` identifier across lines. A message still showing “Waiting to send” has
+yet to start a new turn. Each line includes the session, timestamp and milliseconds
+since the turn began.
+
+| Last observation for that turn | What the app has observed |
+| --- | --- |
+| `provider_resolve_start`, before `provider_resolve_end` | The app is locating the provider executable. |
+| `checkpoint_start` | The turn is waiting for access to the checkpoint. |
+| `checkpoint_acquired` | The turn has the checkpoint lock and is preparing the Git snapshot. `checkpoint_ready`, `checkpoint_failed` or `checkpoint_skipped` reports the outcome. |
+| `process_lookup` or `provider_start` | The app is looking for a reusable process or starting a new one. `process_ready` gives the PID of its direct child and whether it was reused. With reclaude this can be the launcher's PID. |
+| `process_ready`, before `prompt_written` | A CLI exists. Initialization and the input write have separate milestones. `prompt_write_start` marks the attempt. |
+| `prompt_written` | The write to the local CLI's standard input completed. Upstream model receipt is still unknown. |
+| `first_frame` | The CLI produced protocol traffic. On a cold start the initialization frame can arrive before the app writes the prompt. |
+| Both `prompt_written` and `first_frame`, before `first_response` | The input write succeeded and the CLI has spoken on stdout. The host is still waiting for assistant output for this request. |
+| `first_response` | The host observed assistant output for the current request. Later records can show an interruption, completion or checkpoint finalization. |
+
+Stop adds `stop_requested` to the same turn. A forced Stop adds `forced_stop`.
+The `turn_ended` record gives the terminal outcome. A cancelled worker can still
+report cleanup afterwards, and a parked process can exit after its last turn.
+For an older incident, also check `native.log.1` beside the current file. The log is
+bounded and may drop records under load. Turn records contain phase metadata only.
+
 ## Checks and fixtures
 
 ```sh

@@ -1,0 +1,5 @@
+{"file": ".trellis/tasks/11-28-windows-stuck-turns/prd.md", "reason": "Parent acceptance criteria"}
+{"file": ".trellis/spec/native/testing.md", "reason": "GPUI test rules"}
+{"file": ".trellis/spec/core/processes-and-platforms.md", "reason": "Process lifecycle contracts to verify"}
+{"file": ".trellis/spec/core/error-handling.md", "reason": "Error copy and propagation"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "UI-runtime-core boundary changes"}

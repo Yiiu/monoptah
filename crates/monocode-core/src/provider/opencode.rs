@@ -84,12 +84,12 @@ pub(super) fn remove_idle(pids: &std::collections::HashSet<u32>) -> Vec<Idle> {
     parked::remove_idle_entries(idle(), |entry| pids.contains(&entry.server.child.id()))
 }
 /// Remove the idle servers owned by `session`; returns their pids.
-pub(super) fn retire_session(session: i64) -> Vec<u32> {
+pub(super) fn retire_session(session: i64, pids: &std::collections::HashSet<u32>) -> Vec<u32> {
     let mut retired: Vec<Idle> = {
         let mut pool = idle().lock().unwrap_or_else(|e| e.into_inner());
-        let (gone, kept) = std::mem::take(&mut *pool)
-            .into_iter()
-            .partition(|entry| entry.owner == Some(session));
+        let (gone, kept) = std::mem::take(&mut *pool).into_iter().partition(|entry| {
+            entry.owner == Some(session) && pids.contains(&entry.server.child.id())
+        });
         *pool = kept;
         gone
     };
