@@ -178,6 +178,84 @@ for line in sys.stdin:
 }
 
 #[test]
+fn codex_tracks_the_start_reply_after_the_terminal_notification() {
+    struct Tracker(mpsc::Sender<(String, String, SendOutcome)>);
+
+    impl SendTracker for Tracker {
+        fn begin(
+            &self,
+            message: Option<&crate::follow_up::Message>,
+            binding: Option<&str>,
+        ) -> Result<SendingAttempt, String> {
+            assert!(message.is_none());
+            assert_eq!(binding, Some("11111111-1111-4111-8111-111111111111"));
+            Ok(SendingAttempt {
+                message_id: "message".into(),
+                id: "attempt".into(),
+            })
+        }
+
+        fn settle(&self, attempt: &SendingAttempt, outcome: SendOutcome) {
+            self.0
+                .send((attempt.message_id.clone(), attempt.id.clone(), outcome))
+                .unwrap();
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let binary = python_fixture(
+        dir.path(),
+        r#"#!/usr/bin/env python3
+import json, sys, time
+def emit(frame):
+    print(json.dumps(frame), flush=True)
+for line in sys.stdin:
+    frame = json.loads(line)
+    if frame.get("id") == 1:
+        emit({"id":1,"result":{}})
+    elif frame.get("id") == 2:
+        thread = frame["params"]["threadId"]
+        emit({"id":2,"result":{"thread":{"id":thread}}})
+    elif frame.get("id") == 3:
+        test_case = frame["params"]["input"][0]["text"]
+        status = "failed" if test_case == "failed" else "completed"
+        emit({"method":"turn/started","params":{"threadId":thread,"turn":{"id":"current"}}})
+        emit({"method":"turn/completed","params":{"threadId":thread,"turn":{"id":"current","status":status}}})
+        emit({"id":9,"result":{"turn":{"id":"unrelated"}}})
+        if test_case != "missing":
+            time.sleep(0.05)
+            emit({"id":3,"result":{"turn":{"id":"current"}}})
+"#,
+    );
+    for test_case in ["completed", "failed", "missing"] {
+        let mut req = request(dir.path(), binary.clone());
+        req.kind = Kind::Codex;
+        req.prompt = test_case.into();
+        req.settings.text_only = true;
+        let (tx, rx) = mpsc::channel();
+        let result = run_with_tracked_send(
+            req,
+            Arc::default(),
+            None,
+            None,
+            Some(Arc::new(Tracker(tx))),
+            |_| Ok(()),
+        );
+        assert_eq!(result.is_ok(), test_case != "failed");
+        let expected = if test_case == "missing" {
+            Vec::new()
+        } else {
+            vec![("message".into(), "attempt".into(), SendOutcome::Delivered)]
+        };
+        assert_eq!(
+            rx.try_iter().collect::<Vec<_>>(),
+            expected,
+            "unexpected delivery evidence for {test_case}",
+        );
+    }
+}
+
+#[test]
 fn cold_and_warm_turns_record_only_real_frames_and_the_last_owner_records_exit() {
     // Configure the app-wide warm-process pool in an isolated test process.
     const ISOLATED: &str = "MONOCODE_TEST_TURN_TRACE_CHILD";

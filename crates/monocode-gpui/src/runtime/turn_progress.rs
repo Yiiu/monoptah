@@ -187,7 +187,8 @@ impl ProgressState {
             && phase != Some(next)
             && phase != Some(Ended)
             && (phase != Some(Stopping) || next == Ended)
-            && timeline.phase.is_none_or(|(_, since)| at >= since)
+            && (matches!(next, Stopping | Ended)
+                || timeline.phase.is_none_or(|(_, since)| at >= since))
         {
             timeline.phase = Some((next, at));
             drop(timeline);
@@ -302,6 +303,39 @@ mod tests {
         let ended = state.progress(Instant::now()).unwrap();
         assert_eq!(ended.phase, TurnPhase::Ended);
         assert_eq!(ended.reason, None);
+    }
+
+    #[test]
+    fn stop_and_terminal_observations_win_even_if_their_callbacks_arrive_late() {
+        let state = Arc::new(ProgressState::new());
+        let tracker = state.clone();
+        let began = Instant::now();
+        let trace = TurnTrace::start_observed(21, Kind::Claude, move |_, record| {
+            let delay = match record.phase {
+                Phase::FirstResponse => 30,
+                Phase::StopRequested => 20,
+                Phase::TurnEnded(_) => 10,
+                _ => 0,
+            };
+            tracker.observe(began + Duration::from_millis(delay), record);
+        });
+        trace.record(Phase::FirstResponse);
+        trace.record(Phase::StopRequested);
+        assert_eq!(
+            state
+                .progress(began + Duration::from_millis(50))
+                .unwrap()
+                .phase,
+            TurnPhase::Stopping
+        );
+        trace.record(Phase::TurnEnded(Outcome::Interrupted));
+        assert_eq!(
+            state
+                .progress(began + Duration::from_millis(50))
+                .unwrap()
+                .phase,
+            TurnPhase::Ended
+        );
     }
 
     #[test]

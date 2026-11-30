@@ -149,7 +149,19 @@ fn capture_while_another_checkout_is_reserved(a: &Fixture, cwd: &str) {
                 .unwrap(),
             CheckpointStart::FinishAfterTurn
         ));
+        assert_usable_baseline(store, "b", "b-turn");
     });
+}
+
+fn assert_usable_baseline(store: &Store, session: &str, id: &str) {
+    let active = read_review(&store.session_dir(session))
+        .unwrap()
+        .unwrap()
+        .active
+        .unwrap();
+    assert_eq!(active.id, id);
+    assert!(active.before.is_some());
+    assert!(active.error.is_none(), "{:?}", active.error);
 }
 
 #[test]
@@ -304,6 +316,117 @@ fn captured_writer_protects_its_review_until_the_provider_releases_it() {
 }
 
 #[test]
+fn recorded_sparse_baseline_error_allows_a_protected_writer() {
+    let f = Fixture::new();
+    run_git(&f.repo, &["config", "core.sparseCheckout", "true"]).unwrap();
+    assert!(matches!(
+        f.store.begin_turn_with_budget(
+            "session",
+            f.cwd(),
+            "sparse",
+            Duration::from_secs(30),
+            || false,
+            Vec::new,
+        ),
+        Ok(CheckpointStart::FinishAfterTurn)
+    ));
+    let active = read_review(&f.store.session_dir("session"))
+        .unwrap()
+        .unwrap()
+        .active
+        .unwrap();
+    let error = active.error.unwrap();
+    assert!(error.contains("sparse"));
+    assert!(active.before.is_none());
+
+    let writer = f
+        .store
+        .captured_writer("session", "sparse")
+        .unwrap()
+        .unwrap();
+    writer.start_writing().unwrap();
+    let reopened = Store::new(f.store.root.clone());
+    assert!(reopened.reserve_undo(f.cwd()).is_err());
+    assert!(reopened
+        .begin_turn("session", f.cwd(), "replacement")
+        .is_err());
+    drop(writer);
+    assert!(reopened.reserve_undo(f.cwd()).is_ok());
+
+    assert_eq!(
+        reopened.finish_turn_with_budget(
+            "session",
+            f.cwd(),
+            "sparse",
+            Duration::from_secs(30),
+            || false,
+            || panic!("there is no baseline to finalize"),
+        ),
+        Ok(CheckpointFinish::Unavailable(error.clone())),
+    );
+    assert!(reopened
+        .status("session", f.cwd())
+        .unwrap_err()
+        .contains(&error));
+}
+
+#[test]
+fn finalization_without_the_exact_active_checkpoint_is_a_no_op() {
+    let f = Fixture::new();
+    f.store.begin_turn("session", f.cwd(), "active").unwrap();
+    for (session, turn) in [("missing", "active"), ("session", "older")] {
+        assert_eq!(
+            f.store.finish_turn_with_budget(
+                session,
+                f.cwd(),
+                turn,
+                Duration::from_secs(30),
+                || false,
+                || panic!("missing or replaced checkpoints need no edit scan"),
+            ),
+            Ok(CheckpointFinish::NoCheckpoint),
+        );
+    }
+    let review = read_review(&f.store.session_dir("session"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(review.active.unwrap().id, "active");
+    assert!(review.latest.is_none());
+}
+
+#[test]
+fn releasing_a_finished_workers_owner_keeps_its_baseline_and_leaves_newer_turns_alone() {
+    let f = Fixture::new();
+    f.store.begin_turn("session", f.cwd(), "current").unwrap();
+    let writer = f
+        .store
+        .captured_writer("session", "current")
+        .unwrap()
+        .unwrap();
+    writer.start_writing().unwrap();
+    let reopened = Store::new(f.store.root.clone());
+    assert!(reopened.release_turn_owner("session", "current").is_err());
+    drop(writer);
+    reopened.release_turn_owner("session", "older").unwrap();
+    let read = || {
+        read_review(&f.store.session_dir("session"))
+            .unwrap()
+            .unwrap()
+    };
+    let original = read().active.unwrap();
+    assert!(original.owner.is_some());
+    reopened.release_turn_owner("session", "current").unwrap();
+    let released = read();
+    let active = released.active.unwrap();
+    assert_eq!(active.id, original.id);
+    assert_eq!(active.before, original.before);
+    assert!(active.owner.is_none());
+    assert!(active.after.is_none());
+    assert!(released.latest.is_none());
+    assert!(reopened.captured_writer("session", "current").is_err());
+}
+
+#[test]
 fn final_checkpoint_timeout_survives_reopen_and_cannot_be_reused_for_undo() {
     let f = Fixture::new();
     f.store.begin_turn("session", f.cwd(), "original").unwrap();
@@ -426,6 +549,92 @@ fn skip_publication_error_after_rename_disowns_only_that_turn() {
     let newer = read_skipped(&path).unwrap().unwrap();
     assert_eq!(newer.turn, "newer");
     assert!(newer.owner.unwrap().running());
+}
+
+#[test]
+fn skipped_writer_release_survives_marker_cleanup_failure() {
+    let f = Fixture::new();
+    f.store.begin_turn("peer", f.cwd(), "edit").unwrap();
+    f.write("a.txt", "peer's pending edit\n");
+    f.store.finish_turn("peer", f.cwd(), "edit").unwrap();
+    let CheckpointStart::Skipped(writer) = f
+        .store
+        .begin_turn_with_budget(
+            "session",
+            f.cwd(),
+            "skip",
+            Duration::ZERO,
+            || false,
+            Vec::new,
+        )
+        .unwrap()
+    else {
+        panic!("expected a skipped checkpoint");
+    };
+    writer.start_writing().unwrap();
+    let path = f.store.skipped_path("session");
+    let blocked = path.with_extension("json.tmp");
+    std::fs::create_dir(&blocked).unwrap();
+    drop(writer);
+
+    let reopened = Store::new(f.store.root.clone());
+    assert!(f.store.reserve_undo(f.cwd()).is_ok());
+    assert!(reopened.reserve_undo(f.cwd()).is_ok());
+    assert!(read_skipped(&path).unwrap().unwrap().owner.is_some());
+
+    std::fs::remove_dir(&blocked).unwrap();
+    f.store.undo("peer", f.cwd(), Some("a.txt")).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(f.repo.join("a.txt")).unwrap(),
+        "original\n"
+    );
+    f.store.check_session_owner("session").unwrap();
+    assert!(read_skipped(&path).unwrap().unwrap().owner.is_none());
+}
+
+#[test]
+fn deferred_skip_cleanup_never_clears_a_replacement_owner() {
+    let f = Fixture::new();
+    f.store
+        .availability
+        .lock()
+        .unwrap()
+        .skipped_cleanup
+        .insert(("session".into(), "released".into()));
+    let path = f.store.skipped_path("session");
+    write_json(
+        &path,
+        &SkippedBaseline {
+            turn: "replacement".into(),
+            cwd: f.cwd().into(),
+            owner: Some(TurnOwner::current()),
+        },
+    )
+    .unwrap();
+
+    assert!(f.store.reserve_undo(f.cwd()).is_ok());
+    assert!(f.store.check_session_owner("session").is_err());
+    let replacement = read_skipped(&path).unwrap().unwrap();
+    assert_eq!(replacement.turn, "replacement");
+    assert!(replacement.owner.unwrap().running());
+}
+
+#[test]
+fn stop_after_pending_review_publication_restores_the_previous_review() {
+    let f = Fixture::new();
+    run_git(&f.repo, &["config", "core.sparseCheckout", "true"]).unwrap();
+    assert!(f.store.begin_turn("session", f.cwd(), "previous").is_err());
+    run_git(&f.repo, &["config", "core.sparseCheckout", "false"]).unwrap();
+    let dir = f.store.session_dir("session");
+    let path = dir.join("turn-review.json");
+    let previous = std::fs::read(&path).unwrap();
+    let result = cancellation::during(
+        move || read_review(&dir).unwrap().unwrap().active.unwrap().id == "stopped",
+        None,
+        || f.store.begin_turn("session", f.cwd(), "stopped"),
+    );
+    assert_eq!(result, Err("Stopped".into()));
+    assert_eq!(std::fs::read(path).unwrap(), previous);
 }
 
 #[test]
@@ -836,6 +1045,7 @@ fn stopping_a_blocked_git_checkpoint_releases_its_helper_and_gate_for_the_next_t
                 .unwrap(),
             CheckpointStart::FinishAfterTurn
         ));
+        assert_usable_baseline(store, "other-live", "independent");
 
         // Another session can cancel its own waiting checkpoint without
         // touching the worker that holds the gate.

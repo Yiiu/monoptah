@@ -346,6 +346,15 @@ impl ApprovalCard {
             return;
         }
         match event.keystroke.key.as_str() {
+            "enter" | "space"
+                if !self.focus.is_focused(window)
+                    && !self.preferred_focus(cx).is_focused(window) =>
+            {
+                // A fresh activation belongs to the focused button.
+                if self.enter_ready && !event.is_held {
+                    return;
+                }
+            }
             "enter" if !event.is_held => self.enter(cx),
             "escape" if !event.is_held => {
                 let _ = self.conversation.update(cx, |conversation, cx| {
@@ -695,6 +704,59 @@ mod tests {
                 assert!(view.responding());
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn approval_enter_activates_the_focused_deny_button(cx: &mut TestAppContext) {
+        let window = conversation(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (send, receive) = std::sync::mpsc::channel();
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        window
+            .update(visual, |view, _, cx| {
+                view.controls = Some(send);
+                view.approvals.push_back(Approval {
+                    can_deny_with_message: true,
+                    ..request("deny", true)
+                });
+                cx.notify();
+            })
+            .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        window
+            .update(visual, |view, w, cx| {
+                let card = view.approval_ui.takeover.card.as_ref().unwrap().read(cx);
+                let note = card.preferred_focus(cx);
+                let card = card.focus.clone();
+                assert!(note.is_focused(w));
+                w.focus_next(cx);
+                assert!(!note.is_focused(w));
+                assert!(card.contains_focused(w, cx));
+            })
+            .unwrap();
+        visual.refresh().unwrap();
+
+        let release_enter = |visual: &mut VisualTestContext| {
+            visual.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse("enter").unwrap(),
+            });
+        };
+        visual.simulate_keystrokes("enter");
+        release_enter(visual);
+        assert!(receive.try_recv().is_err());
+        visual.executor().advance_clock(ENTER_GUARD);
+        visual.run_until_parked();
+        held_enter(visual);
+        release_enter(visual);
+        assert!(receive.try_recv().is_err());
+
+        visual.simulate_keystrokes("enter");
+        release_enter(visual);
+        let control = receive.try_recv().unwrap();
+        assert_eq!(control.id, "deny");
+        assert!(matches!(control.decision, Decision::Deny));
+        assert!(receive.try_recv().is_err());
     }
 
     #[gpui::test]

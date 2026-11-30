@@ -413,11 +413,15 @@ fn goal_mode_uses_the_same_command_bytes_and_backspace_preserves_the_draft(
 }
 
 #[gpui::test]
-fn goal_shelf_clear_launches_the_raw_command(cx: &mut TestAppContext) {
+fn goal_shelf_clear_launches_the_raw_command_without_draft_attachments(cx: &mut TestAppContext) {
     let window = conversation(cx);
-    let view = window;
+    let file = std::env::current_exe().unwrap();
     window
         .update(cx, |view, _, cx| {
+            view.hold_turn_worker = true;
+            view.attachments.push(file.clone());
+            view.input
+                .update(cx, |input, cx| input.set_text("Unsent draft".into(), cx));
             view.transcript.update(cx, |v, cx| {
                 v.patch(
                     0,
@@ -438,12 +442,58 @@ fn goal_shelf_clear_launches_the_raw_command(cx: &mut TestAppContext) {
         .expect("the pill's clear button must exist above the composer");
     visual.simulate_click(clear.center(), Default::default());
     visual.run_until_parked();
-    view.update(visual, |view, _, _| {
-        assert_eq!(
-            view.launched,
-            vec!["/goal clear".to_string()],
-            "the × sends a raw clear, not an expanded prompt"
-        );
-    })
-    .unwrap();
+    window
+        .update(visual, |view, _, cx| {
+            assert_eq!(view.attachments.as_slice(), std::slice::from_ref(&file));
+            assert_eq!(view.input.read(cx).content, "Unsent draft");
+            assert!(
+                view.transcript
+                    .read(cx)
+                    .source_rows()
+                    .iter()
+                    .all(|row| { row.role != monocode_core::transcript::attachments::ROLE }),
+                "clear must not include the current draft attachment",
+            );
+            assert_eq!(
+                view.launched,
+                vec!["/goal clear".to_string()],
+                "the × sends a raw clear, not an expanded prompt"
+            );
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn deferred_goal_clear_preserves_attachments_added_during_history_restore(cx: &mut TestAppContext) {
+    let window = conversation(cx);
+    let file = std::env::current_exe().unwrap();
+    window
+        .update(cx, |view, _, cx| {
+            view.hold_turn_worker = true;
+            view.loading = true;
+            view.clear_goal(cx);
+            assert_eq!(view.history_actions.len(), 1);
+            assert!(!view.busy);
+
+            view.attachments.push(file.clone());
+            view.input.update(cx, |input, cx| {
+                input.set_text("Draft during restore".into(), cx)
+            });
+            view.loading = false;
+            view.run_history_actions(cx);
+
+            assert!(view.busy);
+            assert_eq!(view.attachments.as_slice(), std::slice::from_ref(&file));
+            assert_eq!(view.input.read(cx).content, "Draft during restore");
+            assert_eq!(view.launched, ["/goal clear"]);
+            assert!(
+                view.transcript
+                    .read(cx)
+                    .source_rows()
+                    .iter()
+                    .all(|row| { row.role != monocode_core::transcript::attachments::ROLE }),
+                "the restored clear must not send a newer draft attachment",
+            );
+        })
+        .unwrap();
 }

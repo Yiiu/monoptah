@@ -3,6 +3,66 @@ use monocode_core::turn_log::{self, Phase};
 use std::sync::mpsc;
 
 #[gpui::test]
+fn an_initial_receipt_write_failure_keeps_the_completed_reply(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let project = Project::new();
+    let binary = project.install_transport();
+    let _restore = crate::shell::surface_tests::NoClis::new();
+    unsafe { std::env::set_var("MONOCODE_CLAUDE_BINARY", binary) };
+
+    let database = project.0.join("receipt.db");
+    let store = Arc::new(Mutex::new(Store::open_monocode(&database).unwrap()));
+    cx.update(input::bind);
+    let window = chat(cx, &store, &project);
+    let session = window
+        .update(cx, |view, _, _| {
+            view.settings.text_only = false;
+            view.hold_turn_worker = true;
+            view.summary.id
+        })
+        .unwrap();
+    let writer = rusqlite::Connection::open(&database).unwrap();
+    writer
+        .execute_batch(
+            "CREATE TRIGGER block_delivery_receipt BEFORE UPDATE OF queued_messages_json ON sessions
+             BEGIN SELECT RAISE(ABORT, 'fixture blocked the delivery receipt'); END;",
+        )
+        .unwrap();
+
+    send(&window, "check-a", cx);
+    let worker = background_worker(
+        &window,
+        cx,
+        monocode_core::checkpoint::Store::new(project.0.join("checkpoints")),
+        "check-a",
+        None,
+    );
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !worker.is_finished() {
+        assert!(Instant::now() < deadline, "the provider did not settle");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let status = worker.join().unwrap().expect("missing final worker update");
+    let db = Store::open_monocode(&database).unwrap();
+    let rows = db.load(session).unwrap().rows;
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.role == "assistant" && row.text == "received check-a")
+            .count(),
+        1,
+        "the accepted provider batch was lost, final status: {status}"
+    );
+    assert!(
+        status.contains("fixture blocked the delivery receipt"),
+        "{status}"
+    );
+    assert_eq!(
+        db.send_attempts(session).unwrap()[0].state,
+        monocode_core::follow_up::SendState::Delivered
+    );
+}
+
+#[gpui::test]
 fn forced_stop_recovers_the_retained_reply_and_sends_once_in_the_original_claude_session(
     cx: &mut TestAppContext,
 ) {

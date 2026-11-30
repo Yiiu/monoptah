@@ -70,6 +70,7 @@ pub struct Store {
 #[derive(Default)]
 struct Availability {
     skipped: HashMap<(String, String), RunningSkip>,
+    skipped_cleanup: HashSet<(String, String)>,
 }
 
 #[derive(Debug)]
@@ -82,6 +83,8 @@ pub enum CheckpointStart {
 pub enum CheckpointFinish {
     Saved,
     TimedOut,
+    NoCheckpoint,
+    Unavailable(String),
 }
 
 struct RunningSkip {
@@ -131,7 +134,7 @@ impl CheckpointWriter {
             let registry = availability::Registry::lock_at(&self.store.root)?;
             let current = read_review(&self.store.session_dir(&self.session))?
                 .and_then(|review| review.active)
-                .is_some_and(|turn| turn.id == self.turn && turn.error.is_none());
+                .is_some_and(|turn| turn.id == self.turn && turn.owner.is_some());
             if !current
                 || self
                     .store
@@ -361,7 +364,7 @@ impl Store {
                 if stopped() {
                     return Err("Stopped".into());
                 }
-                self.ensure_session_owner_available(session, &state)?;
+                self.ensure_session_owner_available(session, &mut state)?;
                 let root_key = review_comparison_path(&root);
                 if registry.has_overlapping_undo(&root_key)? {
                     return Err(
@@ -418,12 +421,18 @@ impl Store {
     }
 
     fn finish_skipped_turn(&self, session: &str, turn: &str) -> Result<(), String> {
-        let _registry = availability::Registry::lock_at(&self.root)?;
+        let registry = availability::Registry::lock_at(&self.root);
         let mut state = self.availability.lock().unwrap_or_else(|e| e.into_inner());
         let key = (session.to_owned(), turn.to_owned());
-        if state.skipped.contains_key(&key) {
-            release_skipped_owner(&self.skipped_path(session), turn)?;
-            state.skipped.remove(&key);
+        // Release the provider's actual write lease even if metadata is
+        // temporarily unavailable. Only retry cleanup for this exact turn.
+        if state.skipped.remove(&key).is_some() {
+            if let Err(error) = registry
+                .and_then(|_registry| release_skipped_owner(&self.skipped_path(session), turn))
+            {
+                state.skipped_cleanup.insert(key);
+                return Err(error);
+            }
         }
         Ok(())
     }
@@ -431,19 +440,25 @@ impl Store {
     fn ensure_session_owner_available(
         &self,
         session: &str,
-        state: &Availability,
+        state: &mut Availability,
     ) -> Result<(), String> {
-        if let Some(marker) = read_skipped(&self.skipped_path(session))? {
+        let path = self.skipped_path(session);
+        if let Some(marker) = read_skipped(&path)? {
+            let key = (session.to_owned(), marker.turn);
+            let retry_cleanup = state.skipped_cleanup.contains(&key);
+            if retry_cleanup {
+                release_skipped_owner(&path, &key.1)?;
+            }
             if marker.owner.as_ref().is_some_and(TurnOwner::running)
-                && !state
-                    .skipped
-                    .contains_key(&(session.to_owned(), marker.turn))
+                && !retry_cleanup
+                && !state.skipped.contains_key(&key)
             {
                 return Err(
                     "Another instance is still finishing this conversation's previous turn".into(),
                 );
             }
         }
+        state.skipped_cleanup.retain(|(id, _)| id != session);
         if read_review(&self.session_dir(session))?
             .and_then(|review| review.active)
             .and_then(|turn| turn.owner)
@@ -458,8 +473,8 @@ impl Store {
 
     fn check_session_owner(&self, session: &str) -> Result<(), String> {
         let _registry = availability::Registry::lock_at(&self.root)?;
-        let state = self.availability.lock().unwrap_or_else(|e| e.into_inner());
-        self.ensure_session_owner_available(session, &state)
+        let mut state = self.availability.lock().unwrap_or_else(|e| e.into_inner());
+        self.ensure_session_owner_available(session, &mut state)
     }
 
     fn clear_skipped_if_current(&self, session: &str, expected: &str) -> Result<(), String> {
@@ -477,7 +492,10 @@ impl Store {
         let root = std::fs::canonicalize(project_root(cwd)?).map_err(|e| e.to_string())?;
         let root = review_comparison_path(&root);
         let registry = availability::Registry::lock_at(&self.root)?;
-        let state = self.availability.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.availability.lock().unwrap_or_else(|e| e.into_inner());
+        state.skipped_cleanup.retain(|(session, turn)| {
+            release_skipped_owner(&self.skipped_path(session), turn).is_err()
+        });
         if registry.has_overlapping_undo(&root)? {
             return Err(
                 "Undo is restoring files in this checkout. Retry after it finishes.".into(),
@@ -646,7 +664,7 @@ impl Store {
         };
         if !review
             .active
-            .is_some_and(|active| active.id == turn && active.error.is_none())
+            .is_some_and(|active| active.id == turn && active.owner.is_some())
         {
             return Err("The workspace checkpoint changed before the agent started".into());
         }
@@ -659,6 +677,29 @@ impl Store {
                 lease: std::cell::OnceCell::new(),
             }),
         }))
+    }
+
+    /// Release a settled provider's metadata ownership without capturing files.
+    /// The active generation remains available for recovery and older workers
+    /// cannot clear a newer turn's owner.
+    pub fn release_turn_owner(&self, session: &str, id: &str) -> Result<(), String> {
+        validate_id(id, "turn")?;
+        self.with_session_checkpoint(session, |store| {
+            let _writer = availability::lock_writer_at(&store.root, session)?;
+            let dir = store.session_dir(session);
+            let Some(mut review) = read_review(&dir)? else {
+                return Ok(());
+            };
+            if let Some(active) = review
+                .active
+                .as_mut()
+                .filter(|turn| turn.id == id && turn.owner.is_some())
+            {
+                active.owner = None;
+                write_review(&dir, &review)?;
+            }
+            Ok(())
+        })
     }
 
     fn begin_turn_locked(&self, session_id: &str, cwd: &str, id: &str) -> Result<(), String> {
@@ -731,14 +772,15 @@ impl Store {
         // Publish the pending state first. A failed baseline must not leave the
         // previous turn's card underneath the new response.
         cancellation::check()?;
-        let previous = review.active.replace(turn.clone());
+        let previous = review.clone();
+        review.active = Some(turn.clone());
         {
             let registry = availability::Registry::lock_at(&self.root)?;
-            let state = self
+            let mut state = self
                 .availability
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            self.ensure_session_owner_available(session_id, &state)?;
+            self.ensure_session_owner_available(session_id, &mut state)?;
             if registry.has_overlapping_undo(&review_comparison_path(&root))? {
                 return Err(
                     "Undo is restoring files in this checkout. Retry after it finishes.".into(),
@@ -747,40 +789,43 @@ impl Store {
             cancellation::check()?;
             write_review(&dir, &review)?;
         }
-        // Skips already writing at this boundary can finish during the snapshot.
-        // Later skips find the published turn and leave its turn-specific shared marker.
-        turn.shared |= !self.active_turns(&root, session_id)?.is_empty();
-        let capture = (|| {
-            review.repo = String::from_utf8(discovered?)
-                .map_err(|e| e.to_string())?
-                .trim_end_matches(['\r', '\n'])
-                .to_string();
-            let reference = turn_ref(session_id, id, "before");
-            if let Some(before) = &turn.before {
-                run_git(&root, &["update-ref", &reference, before])?;
-                Ok(before.clone())
-            } else {
-                let repo = std::fs::canonicalize(&review.repo).map_err(|e| e.to_string())?;
-                let indexes = self.index_dir()?;
-                let fresh = capture_workspace(&root, &repo, &reference, &indexes)?;
-                if carried.files.is_empty() {
-                    Ok(fresh)
+        let preparation = (|| {
+            // Skips already writing can finish during capture. Later skips
+            // leave a marker for the exact pending turn published above.
+            turn.shared |= !self.active_turns(&root, session_id)?.is_empty();
+            let capture = (|| {
+                review.repo = String::from_utf8(discovered?)
+                    .map_err(|e| e.to_string())?
+                    .trim_end_matches(['\r', '\n'])
+                    .to_string();
+                let reference = turn_ref(session_id, id, "before");
+                if let Some(before) = &turn.before {
+                    run_git(&root, &["update-ref", &reference, before])?;
+                    Ok(before.clone())
                 } else {
-                    overlay_baseline(&root, &fresh, &carried.files, &reference)
+                    let repo = std::fs::canonicalize(&review.repo).map_err(|e| e.to_string())?;
+                    let indexes = self.index_dir()?;
+                    let fresh = capture_workspace(&root, &repo, &reference, &indexes)?;
+                    if carried.files.is_empty() {
+                        Ok(fresh)
+                    } else {
+                        overlay_baseline(&root, &fresh, &carried.files, &reference)
+                    }
                 }
+            })();
+            if matches!(cancellation::check(), Err(ref error) if error == "Stopped") {
+                return Err("Stopped".into());
             }
+            // Commit overlap only once the baseline attempt can proceed.
+            turn.shared |= self.mark_active_peers_shared(&root, session_id)?;
+            Ok::<_, String>(capture)
         })();
-        if matches!(cancellation::check(), Err(ref e) if e == "Stopped") {
-            // The provider never started. Restore the previous review so its
-            // pending edits remain available for the next baseline.
-            review.active = previous;
-            write_review(&dir, &review)?;
-            return Err("Stopped".into());
+        if matches!(&preparation, Err(error) if error == "Stopped") {
+            // The provider never started, including a Stop while entering
+            // either peer scan. Preserve the previous review and edits.
+            write_review(&dir, &previous)?;
         }
-        // An aborted preparation never started an agent in this checkout.
-        // Commit overlap only once the baseline attempt can proceed to the provider.
-        turn.shared |= self.mark_active_peers_shared(&root, session_id)?;
-        match capture {
+        match preparation? {
             Ok(oid) => turn.before = Some(oid),
             Err(error) => turn.error = Some(error),
         }
@@ -831,20 +876,20 @@ impl Store {
                         let Some(active) = store
                             .matching_turn_review(session_id, cwd)?
                             .and_then(|review| review.active)
+                            .filter(|turn| turn.id == id)
                         else {
-                            return Ok(());
+                            return Ok(CheckpointFinish::NoCheckpoint);
                         };
-                        if active.id != id {
-                            return Ok(());
+                        if active.error.is_none() {
+                            store.capture(session_id, cwd, &edits())?;
                         }
-                        store.capture(session_id, cwd, &edits())?;
-                        store.finish_turn(session_id, cwd, id)
+                        store.finish_turn_result(session_id, cwd, id)
                     })
                 })
             },
         );
         match result {
-            Ok(()) => Ok(CheckpointFinish::Saved),
+            Ok(finish) => Ok(finish),
             Err(error) if error == cancellation::EXPIRED && Instant::now() >= deadline => {
                 if stopped() {
                     return Err("Stopped".into());
@@ -859,14 +904,26 @@ impl Store {
     pub fn finish_turn(&self, session_id: &str, cwd: &str, id: &str) -> Result<(), String> {
         validate_id(session_id, "session")?;
         validate_id(id, "turn")?;
+        match self.finish_turn_result(session_id, cwd, id)? {
+            CheckpointFinish::Unavailable(error) => Err(error),
+            _ => Ok(()),
+        }
+    }
+
+    fn finish_turn_result(
+        &self,
+        session_id: &str,
+        cwd: &str,
+        id: &str,
+    ) -> Result<CheckpointFinish, String> {
         let dir = self.session_dir(session_id);
         let Some(mut review) = self.matching_turn_review(session_id, cwd)? else {
-            return Ok(());
+            return Ok(CheckpointFinish::NoCheckpoint);
         };
         let Some(mut turn) = review.active.take().filter(|turn| turn.id == id) else {
-            return Ok(());
+            return Ok(CheckpointFinish::NoCheckpoint);
         };
-        if turn.before.is_some() {
+        if turn.before.is_some() && turn.error.is_none() {
             let root = Path::new(&review.cwd);
             let captured = std::fs::canonicalize(&review.repo)
                 .map_err(|e| e.to_string())
@@ -884,7 +941,11 @@ impl Store {
                 Err(error) => turn.error = Some(error),
             }
         }
-        let error = turn.error.clone();
+        let outcome = turn
+            .error
+            .clone()
+            .map_or(CheckpointFinish::Saved, CheckpointFinish::Unavailable);
+        turn.owner = None;
         write_json(
             &dir.join("turns").join(format!("{id}.json")),
             &SavedTurn {
@@ -895,10 +956,7 @@ impl Store {
         )?;
         review.latest = Some(turn);
         write_review(&dir, &review)?;
-        match error {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
+        Ok(outcome)
     }
 
     /// The previous turn's still-pending files with their contents before it,
@@ -1132,9 +1190,9 @@ impl Store {
                 let owner_running = skipped.owner.as_ref().is_some_and(TurnOwner::running);
                 let session = entry.file_name();
                 let state = self.availability.lock().unwrap_or_else(|e| e.into_inner());
-                let owned_here = state
-                    .skipped
-                    .contains_key(&(session.to_string_lossy().into_owned(), skipped.turn.clone()));
+                let key = (session.to_string_lossy().into_owned(), skipped.turn.clone());
+                let owned_here =
+                    state.skipped.contains_key(&key) || state.skipped_cleanup.contains(&key);
                 if owner_running && !owned_here && overlaps(&root, &other) {
                     active.push((entry.path(), None));
                 }
@@ -1511,7 +1569,7 @@ fn launch_id() -> &'static str {
     LAUNCH.get_or_init(new_turn_id)
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct TurnReview {
     cwd: String,
     repo: String,

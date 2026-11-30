@@ -1155,17 +1155,21 @@ fn run_leased_turn_using(
                 let mut initial_receipt = None;
                 if initial_delivery.is_none()
                     && let Some(tracked) = tracked_sends.as_ref().filter(|sends| sends.delivered())
+                    // A receipt write can fail while this same batch contains
+                    // the whole answer. Consume the events and retry the receipt
+                    // later, independently of saving the completed transcript.
+                    && pending
+                        .accept(
+                            &store,
+                            summary.id,
+                            turn_start,
+                            &transcript,
+                            Some(tracked.initial_id()),
+                            std::time::Instant::now(),
+                        )
+                        .is_ok()
                 {
-                    let id = tracked.initial_id();
-                    pending.accept(
-                        &store,
-                        summary.id,
-                        turn_start,
-                        &transcript,
-                        Some(id),
-                        std::time::Instant::now(),
-                    )?;
-                    initial_receipt = Some(id.to_owned());
+                    initial_receipt = Some(tracked.initial_id().to_owned());
                     initial_delivery = initial_receipt.clone();
                 }
                 for event in events {
@@ -1580,15 +1584,26 @@ fn run_leased_turn_using(
     lease.mark_finishing();
     lease.record(Phase::FinalizeStart);
     let mut recovered_send = None;
+    let mut receipt_error = None;
     if let Some(tracked) = &tracked_sends {
         use monocode_core::follow_up::{DELIVERY_UNCONFIRMED, NOT_DELIVERED, SendState};
-        let marker = match tracked.initial_state() {
-            Some(SendState::Delivered) if initial_delivery.is_none() => {
-                // The provider can answer a receipt without a separately emitted
-                // batch. The sidecar already prevents replay of this message.
-                initial_delivery = Some(tracked.initial_id().to_owned());
-                None
+        let send_state = tracked.initial_state();
+        if initial_delivery.is_none() && send_state == Some(SendState::Delivered) {
+            let id = tracked.initial_id();
+            match pending.accept(
+                &store,
+                summary.id,
+                turn_start,
+                &transcript,
+                Some(id),
+                std::time::Instant::now(),
+            ) {
+                Ok(()) => initial_delivery = Some(id.to_owned()),
+                Err(error) => receipt_error = Some(error),
             }
+        }
+        let marker = match send_state {
+            Some(SendState::Delivered) if initial_delivery.is_none() => Some(DELIVERY_UNCONFIRMED),
             Some(SendState::Writing) => Some(DELIVERY_UNCONFIRMED),
             Some(SendState::Prepared | SendState::Rejected) => Some(NOT_DELIVERED),
             _ => None,
@@ -1731,39 +1746,45 @@ fn run_leased_turn_using(
     if let Err(error) = handoff_save {
         status = format!("{status} · Saving handoff failed: {error}");
     }
-    if reply_captured
-        && provenance_saved
-        && let Some((cwd, id)) = &checkpoint
+    if let Some(error) = receipt_error {
+        status = format!("{status} · Saving delivery receipt failed: {error}");
+    }
+    if let Some((cwd, id)) = &checkpoint
         && let Some((store, _)) = turn_checkpoint()
     {
-        // Try the final save and its existing recovery journal before
-        // checkpoint work can delay the worker.
         let session = summary.id.to_string();
-        let finish_lease = lease.clone();
-        lease.record(Phase::CheckpointFinishStart);
-        let checkpoint_result = lease.trace_scope(|| {
-            store.finish_turn_with_budget(
-                &session,
-                cwd,
-                id,
-                CHECKPOINT_FINISH_BUDGET,
-                move || !finish_lease.current() || finish_lease.settlement_stopped(),
-                || edited_paths(&transcript.rows[turn_start..]),
-            )
-        });
-        match checkpoint_result {
-            Ok(CheckpointFinish::Saved) => lease.record(Phase::CheckpointFinishEnd),
-            Ok(CheckpointFinish::TimedOut) => lease.record(Phase::CheckpointFinishTimedOut),
-            Err(error) => {
-                lease.record(Phase::CheckpointFinishFailed);
-                if !lease.settlement_stopped() {
-                    status = if status == "Ready" {
-                        format!("Could not finish the Git checkpoint: {error}")
-                    } else {
-                        format!("{status} · Could not finish the Git checkpoint: {error}")
-                    };
+        if reply_captured && provenance_saved {
+            // Try the final save and its recovery journal before Git can delay the worker.
+            let finish_lease = lease.clone();
+            lease.record(Phase::CheckpointFinishStart);
+            let checkpoint_result = lease.trace_scope(|| {
+                store.finish_turn_with_budget(
+                    &session,
+                    cwd,
+                    id,
+                    CHECKPOINT_FINISH_BUDGET,
+                    move || !finish_lease.current() || finish_lease.settlement_stopped(),
+                    || edited_paths(&transcript.rows[turn_start..]),
+                )
+            });
+            match checkpoint_result {
+                Ok(CheckpointFinish::Saved) => lease.record(Phase::CheckpointFinishEnd),
+                Ok(CheckpointFinish::TimedOut) => lease.record(Phase::CheckpointFinishTimedOut),
+                Ok(CheckpointFinish::NoCheckpoint) => {}
+                Ok(CheckpointFinish::Unavailable(_)) => lease.record(Phase::CheckpointFinishFailed),
+                Err(error) => {
+                    lease.record(Phase::CheckpointFinishFailed);
+                    if !lease.settlement_stopped() {
+                        status = if status == "Ready" {
+                            format!("Could not finish the Git checkpoint: {error}")
+                        } else {
+                            format!("{status} · Could not finish the Git checkpoint: {error}")
+                        };
+                    }
                 }
             }
+        } else if let Err(error) = store.release_turn_owner(&session, id) {
+            status = format!("{status} · Could not release the Git checkpoint: {error}");
         }
     }
     let cancelled = cancelled || lease.settlement_stopped();

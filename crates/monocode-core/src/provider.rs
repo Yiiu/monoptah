@@ -964,6 +964,7 @@ impl Protocol {
                         events.push(Event::Tool(tool.clone()));
                     }
                     "turn/completed" | "turn/aborted" => {
+                        self.done = true;
                         let status = p["turn"]["status"].as_str().unwrap_or("completed");
                         if status == "failed" {
                             return Err(codex_error(&p["turn"]["error"], "Codex turn failed"));
@@ -990,7 +991,6 @@ impl Protocol {
                             }
                         }
                         events.push(Event::Done);
-                        self.done = true;
                     }
                     "error" if p["willRetry"] != true => {
                         return Err(codex_error(&p["error"], "Codex stream error"));
@@ -2251,17 +2251,25 @@ fn run_operation(
                         }
                     }
                     pending.extend(protocol.codex_terminal_steers(&value));
-                    let events = match protocol.frame(value, &mut stdin) {
-                        Ok(events) => events,
-                        Err(_) if interrupted => return Err("Stopped".into()),
-                        Err(error) => return Err(error),
+                    let events = protocol.frame(value, &mut stdin);
+                    let late_start = if protocol.done
+                        && protocol.request.kind == Kind::Codex
+                        && protocol.initial_send.is_some()
+                    {
+                        protocol.drain_codex_start_response(rx, &mut stdin)
+                    } else {
+                        Vec::new()
                     };
                     let useful_output = (claude_reply || codex_reply.is_some())
-                        && events.iter().any(|event| match event {
-                            Event::Text(s) | Event::Reasoning(s) => !s.is_empty(),
-                            Event::Tool(_) | Event::Approval(_) | Event::Question(_) => true,
-                            _ => false,
-                        });
+                        && events
+                            .as_deref()
+                            .unwrap_or_default()
+                            .iter()
+                            .any(|event| match event {
+                                Event::Text(s) | Event::Reasoning(s) => !s.is_empty(),
+                                Event::Tool(_) | Event::Approval(_) | Event::Question(_) => true,
+                                _ => false,
+                            });
                     if useful_output && codex_reply.is_some() {
                         early_codex_output = codex_reply;
                     }
@@ -2272,7 +2280,12 @@ fn run_operation(
                     {
                         trace.record(Phase::FirstResponse);
                     }
-                    for event in events {
+                    let events = match events {
+                        Ok(events) => events,
+                        Err(_) if interrupted => return Err("Stopped".into()),
+                        Err(error) => return Err(error),
+                    };
+                    for event in late_start.into_iter().chain(events) {
                         if controls.is_none() || interrupted {
                             if let Event::Approval(approval) = &event {
                                 protocol.respond(
@@ -2421,6 +2434,9 @@ fn run_operation(
     if !pending.is_empty() {
         let _ = emit(std::mem::take(&mut pending));
     }
+    // A late turn/start reply would use the same RPC ID as the next turn.
+    let parkable =
+        eligible && (protocol.request.kind != Kind::Codex || protocol.initial_send.is_none());
     if codex_stop && !stop_confirmed {
         wire.terminate_and_wait();
     } else if eligible
@@ -2431,7 +2447,7 @@ fn run_operation(
         && protocol.interrupt_id.is_some()
     {
         parked::settle_cancelled(wire, protocol);
-    } else if eligible
+    } else if parkable
         && ((result.is_ok() && !cancelled)
             || (stop_confirmed && protocol.request.kind != Kind::Antigravity))
     {

@@ -2,6 +2,8 @@
 use super::*;
 use crate::follow_up::Message;
 
+const CODEX_START_RECEIPT_GRACE: Duration = Duration::from_secs(1);
+
 #[derive(Debug)]
 pub struct SendingAttempt {
     pub message_id: String,
@@ -55,6 +57,29 @@ impl Protocol {
         if let (Some(tracker), Some(attempt)) = (&self.send_tracker, self.initial_send.take()) {
             tracker.settle(&attempt, outcome);
         }
+    }
+
+    /// Codex can finish a turn before it replies to turn/start. Read only the
+    /// request's response within a fixed deadline, preserving the terminal
+    /// outcome and leaving delivery unresolved when there is no proof.
+    pub(super) fn drain_codex_start_response(
+        &mut self,
+        rx: &mpsc::Receiver<Result<Vec<u8>, String>>,
+        stdin: &mut impl Write,
+    ) -> Vec<Event> {
+        let deadline = Instant::now() + CODEX_START_RECEIPT_GRACE;
+        while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+            let Ok(Ok(line)) = rx.recv_timeout(remaining) else {
+                break;
+            };
+            let Ok(value) = serde_json::from_slice::<Value>(&line) else {
+                continue;
+            };
+            if value["id"] == 3 && value.get("method").is_none() {
+                return self.frame(value, stdin).unwrap_or_default();
+            }
+        }
+        Vec::new()
     }
 }
 

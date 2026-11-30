@@ -130,8 +130,12 @@ impl Conversation {
                 let message = self.message(CLEAR.into(), Vec::new(), Some("goal".into()), cx);
                 self.insert_queue_message(message, 0, cx);
             }
+        } else if !self.history_ready() {
+            // Defer the operation so the launch still isolates any newer draft files.
+            self.defer_history_action(Self::clear_goal, cx);
         } else {
-            self.launch_prompt(CLEAR.into(), cx);
+            let message = self.message(CLEAR.into(), Vec::new(), Some("goal".into()), cx);
+            self.launch_message(message, cx);
         }
         cx.notify();
     }
