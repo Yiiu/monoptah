@@ -181,6 +181,7 @@ impl Conversation {
             detail: "git status --short".into(),
             can_remember: true,
             can_allow_once: true,
+            can_deny_with_message: false,
         });
         if announce {
             cx.emit(SessionChanged);

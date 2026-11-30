@@ -1263,6 +1263,7 @@ impl Conversation {
         };
         let action = |id: &'static str, label: &'static str, action, cx: &mut Context<Self>| {
             crate::settings::widgets::secondary_button(id, label, false, false)
+                .map(composer_dock::focus_dock_action)
                 .debug_selector(move || id.into())
                 .child(label)
                 .on_click(
@@ -1270,13 +1271,7 @@ impl Conversation {
                 )
         };
         let retry_label = if rejected { "Restore message" } else { "Retry" };
-        let header = div()
-            .id("remote-notice-header")
-            .debug_selector(|| "remote-notice-header".into())
-            .h(px(30.))
-            .flex()
-            .items_center()
-            .gap(px(8.))
+        let header = composer_dock::alert_row("dock-alert-remote", title.clone())
             .child(div().size(px(16.)).flex_shrink_0().child(mark))
             .child(
                 div()
@@ -1310,6 +1305,7 @@ impl Conversation {
                         false,
                         waking,
                     )
+                    .when(!waking, composer_dock::focus_dock_action)
                     .debug_selector(|| "cloud-resume".into())
                     .child(label)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1348,6 +1344,7 @@ impl Conversation {
                             !waking,
                             false,
                         )
+                        .map(composer_dock::focus_dock_action)
                         .debug_selector(|| "remote-reconnect".into())
                         .child("Reconnect")
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -1364,6 +1361,7 @@ impl Conversation {
                         true,
                         false,
                     )
+                    .map(composer_dock::focus_dock_action)
                     .debug_selector(|| "remote-reconnect-cancel".into())
                     .child("Cancel")
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1381,6 +1379,7 @@ impl Conversation {
                             true,
                             false,
                         )
+                        .map(composer_dock::focus_dock_action)
                         .debug_selector(|| "remote-retry".into())
                         .child(retry_label)
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -1393,17 +1392,7 @@ impl Conversation {
                     )
                 },
             );
-        let card = composer_shelf::card("remote-notice", self.classic_layout)
-            .debug_selector(|| "remote-notice".into())
-            .role(Role::Group)
-            .aria_label(title)
-            .child(header);
-        Some(
-            composer_shelf::shelf("remote-notice-shelf")
-                .px(px(8.))
-                .child(card)
-                .into_any_element(),
-        )
+        Some(header.into_any_element())
     }
     fn retry_remote(&mut self, cx: &mut Context<Self>) {
         if let Some(error) = self.remote_state.legacy_recovery_error() {

@@ -30,6 +30,30 @@ pub(super) struct QueueEdit {
     _submit: Subscription,
 }
 
+#[derive(Clone)]
+struct QueuedDrag {
+    session: i64,
+    id: String,
+    label: String,
+}
+
+impl gpui::Render for QueuedDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .max_w(px(280.))
+            .rounded_md()
+            .bg(floating_fill())
+            .border_1()
+            .border_color(content(0.15))
+            .px_2()
+            .py_1()
+            .text_size(px(12.))
+            .text_color(content(0.85))
+            .truncate()
+            .child(self.label.clone())
+    }
+}
+
 impl Conversation {
     pub(super) fn draft_active(&self, cx: &gpui::App) -> bool {
         self.follow_ups.draft_selected
@@ -160,6 +184,10 @@ impl Conversation {
         // it, so hand it to the agent now.
         (prefers_steer != invert || !self.background.tasks.is_empty())
             && Kind::from_id(&self.summary.provider).can_steer()
+            && !self
+                .turn_lease
+                .as_ref()
+                .is_some_and(|lease| lease.finishing())
     }
     /// `invert` flips the follow-up preference for this message (Cmd+Enter).
     pub(super) fn enqueue_follow_up_inverted(
@@ -184,13 +212,42 @@ impl Conversation {
         }
     }
     pub(super) fn queue_message(&mut self, message: Message, cx: &mut Context<Self>) {
+        let index = self.follow_ups.state.messages.len();
+        self.insert_queue_message(message, index, cx);
+    }
+
+    pub(super) fn insert_queue_message(
+        &mut self,
+        message: Message,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
         self.follow_ups.motion.insert(
             &message.id,
             self.follow_ups.state.messages.is_empty(),
             !cx.reduce_motion(),
         );
-        self.follow_ups.state.messages.push(message);
+        self.follow_ups.state.messages.insert(index, message);
         self.save_follow_ups(cx);
+    }
+    pub(super) fn restore_unsettled_send(&mut self, message: Message, cx: &mut Context<Self>) {
+        if let Some(queued) = self
+            .follow_ups
+            .state
+            .messages
+            .iter()
+            .find(|queued| queued.id == message.id)
+        {
+            if (queued.error != message.error
+                || self.follow_ups.sending.as_ref() == Some(&message.id))
+                && let Some(error) = message.error
+            {
+                self.fail_follow_up(&message.id, error, cx);
+            }
+        } else {
+            self.follow_ups.state.paused = true;
+            self.queue_message(message, cx);
+        }
     }
     pub(super) fn save_message_draft(&mut self, cx: &mut Context<Self>) {
         if self.is_remote() {
@@ -363,6 +420,24 @@ impl Conversation {
         };
         self.fail_follow_up(id, error.into(), cx);
     }
+    fn next_queued(&self) -> Option<&Message> {
+        let mut eligible = self.follow_ups.state.messages.iter().filter(|message| {
+            !message.delivery_unconfirmed()
+                && (!message.requires_explicit_retry()
+                    || self.follow_ups.requested.as_deref() == Some(message.id.as_str()))
+        });
+        self.follow_ups
+            .requested
+            .as_deref()
+            .and_then(|id| eligible.clone().find(|message| message.id == id))
+            .or_else(|| {
+                self.busy
+                    .then(|| eligible.clone().find(|message| message.steer))
+                    .flatten()
+            })
+            .or_else(|| eligible.next())
+    }
+
     pub(super) fn pump_follow_ups(&mut self, cx: &mut Context<Self>) {
         if self.editing_last_turn.pending() || self.stopping || self.move_locked {
             return;
@@ -384,30 +459,13 @@ impl Conversation {
         {
             return;
         }
-        let mut sendable = self
-            .follow_ups
-            .state
-            .messages
-            .iter()
-            .filter(|message| !message.delivery_unconfirmed());
-        let requested = self
-            .follow_ups
-            .requested
-            .as_deref()
-            .and_then(|id| sendable.clone().find(|message| message.id == id));
-        if self.follow_ups.state.paused && requested.is_none() {
-            return;
-        }
-        let message = requested
-            .or_else(|| {
-                self.busy
-                    .then(|| sendable.clone().find(|message| message.steer))
-                    .flatten()
-            })
-            .or_else(|| sendable.next());
-        let Some(message) = message.cloned() else {
+        let Some(message) = self.next_queued().cloned() else {
             return;
         };
+        let requested = self.follow_ups.requested.as_deref() == Some(message.id.as_str());
+        if self.follow_ups.state.paused && !requested {
+            return;
+        }
         if self
             .follow_ups
             .edit
@@ -417,7 +475,13 @@ impl Conversation {
             return;
         }
         if self.busy {
-            let requested = self.follow_ups.requested.as_deref() == Some(message.id.as_str());
+            if self
+                .turn_lease
+                .as_ref()
+                .is_some_and(|lease| lease.finishing())
+            {
+                return;
+            }
             if self.settings.pending_provider_switch.is_some() {
                 if requested {
                     self.stop(cx);
@@ -527,7 +591,7 @@ impl Conversation {
                 .state
                 .messages
                 .iter()
-                .all(Message::delivery_unconfirmed)
+                .all(|message| message.delivery_unconfirmed() || message.requires_explicit_retry())
         {
             return;
         }
@@ -536,7 +600,7 @@ impl Conversation {
             // sent to it as a real message. Retry just releases the queue.
             self.follow_ups.state.paused = false;
             for message in &mut self.follow_ups.state.messages {
-                if !message.delivery_unconfirmed() {
+                if !message.delivery_unconfirmed() && !message.requires_explicit_retry() {
                     message.error = None;
                 }
             }
@@ -635,7 +699,9 @@ impl Conversation {
                     message.attachments = attachments;
                 }
                 message.replace_text(text, prepared);
-                message.error = None;
+                if !message.requires_explicit_retry() {
+                    message.error = None;
+                }
             }
         }
         self.follow_ups.edit = None;
@@ -647,7 +713,95 @@ impl Conversation {
         }
         cx.notify();
     }
-    pub(super) fn message_queue(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn queue_message_locked(&self, message: &Message) -> bool {
+        let id = message.id.as_str();
+        message.delivery_unconfirmed()
+            || self.follow_ups.sending.as_deref() == Some(id)
+            || self.follow_ups.requested.as_deref() == Some(id)
+            || self
+                .follow_ups
+                .continuations
+                .iter()
+                .any(|pending| pending == id)
+            || self
+                .follow_ups
+                .edit
+                .as_ref()
+                .is_some_and(|edit| edit.id == id)
+            || self
+                .cloud_draft
+                .as_ref()
+                .is_some_and(|draft| draft.queued.as_deref() == Some(id))
+    }
+
+    fn reorder_queued(&mut self, from: &str, to: &str, cx: &mut Context<Self>) {
+        let messages = &self.follow_ups.state.messages;
+        let index = |id: &str| {
+            messages
+                .iter()
+                .position(|message| message.id == id && !self.queue_message_locked(message))
+        };
+        let (Some(from), Some(to)) = (index(from), index(to)) else {
+            return;
+        };
+        if from == to {
+            return;
+        }
+        // A picked continuation or a request already at the provider keeps its place.
+        if messages[from.min(to)..=from.max(to)]
+            .iter()
+            .any(|message| self.queue_message_locked(message))
+        {
+            return;
+        }
+        let messages = &mut self.follow_ups.state.messages;
+        let moving = messages.remove(from);
+        messages.insert(to, moving);
+        self.save_follow_ups(cx);
+    }
+
+    fn nudge_queued(&mut self, id: &str, direction: isize, cx: &mut Context<Self>) {
+        let messages = &self.follow_ups.state.messages;
+        let Some(index) = messages.iter().position(|message| message.id == id) else {
+            return;
+        };
+        let neighbour = index
+            .checked_add_signed(direction)
+            .and_then(|index| messages.get(index));
+        if let Some(neighbour) = neighbour {
+            let target = neighbour.id.clone();
+            self.reorder_queued(id, &target, cx);
+        }
+    }
+
+    fn clear_queue_allowed(&self) -> bool {
+        !self.follow_ups.resuming
+            && !self.follow_ups.state.messages.is_empty()
+            && !self.follow_ups.state.messages.iter().any(|message| {
+                message.requires_explicit_retry() || self.queue_message_locked(message)
+            })
+    }
+
+    fn clear_queue(&mut self, cx: &mut Context<Self>) {
+        if self.clear_queue_allowed() {
+            for message in self.follow_ups.state.messages.drain(..) {
+                self.mobile_no_wake_ids.remove(&message.id);
+            }
+            self.follow_ups.state.paused = false;
+            self.save_follow_ups(cx);
+        }
+    }
+
+    pub(super) fn message_queue(
+        &self,
+        folded: composer_dock::QueueFold,
+        details: &composer_dock::QueueDisclosures,
+        now: Instant,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        use composer_dock::{DockSection, QueueFold};
+
         let width = self.composer_anchor.get().map(|bounds| bounds.size.width);
         self.follow_ups.motion.retain(
             self.follow_ups
@@ -657,53 +811,125 @@ impl Conversation {
                 .map(|message| message.id.as_str()),
             !cx.reduce_motion() && width.is_some(),
         );
-        if self.follow_ups.state.messages.is_empty() {
-            return div().into_any_element();
+        let count = self.follow_ups.state.messages.len();
+        if count == 0 {
+            return None;
         }
-        let card_width = (width.unwrap_or_default() - px(16.)).max(px(0.));
-        let row_width = (card_width - px(22.)).max(px(0.));
-        let failed = self
-            .follow_ups
-            .state
-            .messages
-            .iter()
-            .any(|m| m.error.is_some() && !m.delivery_unconfirmed());
-        let has_sendable = self
-            .follow_ups
-            .state
-            .messages
-            .iter()
-            .any(|m| !m.delivery_unconfirmed());
-        let card = composer_shelf::card("message-queue-card", self.classic_layout)
-            .debug_selector(|| "message-queue-card".into())
-            .when(self.follow_ups.state.paused && !self.follow_ups.resuming, |d| d.child(
-                div().h(px(28.)).flex().items_center().gap_2().border_b_1().border_color(content(0.1))
-                    .child(icon("queue-pause", 14.))
-                    .child(div().flex_1().min_w_0().truncate().child(if failed { "A message couldn't be sent" } else { "Queue paused" }))
-                    .when(has_sendable, |d| d.child(queue_button("queue-resume", if failed { "Retry queue" } else { "Resume queue" }, "queue-play").w_auto().px(px(6.)).gap(px(6.)).child(if failed { "Retry" } else { "Resume" }).on_click(cx.listener(|this, _, _, cx| this.resume_queue(cx)))))
-            ))
-            .children(self.follow_ups.state.messages.iter().enumerate().map(|(index, message)| {
-                let id = message.id.clone();
-                let editing = self.follow_ups.edit.as_ref().filter(|edit| edit.id == id);
-                let sending = self.follow_ups.sending.as_ref() == Some(&id);
-                let unconfirmed = message.delivery_unconfirmed();
-                let waiting = if sending {
-                    Some("Waiting for agent confirmation…")
-                } else if self.follow_ups.requested.as_ref() == Some(&id) && message.error.is_none() {
-                    Some("Waiting to send…")
-                } else {
-                    None
-                };
-                div().id(SharedString::from(format!("queued-{id}"))).role(Role::Group).aria_label(format!("Queued message: {}", message.label())).min_h(px(32.)).flex().items_center().gap(px(10.)).when(index > 0, |d| d.border_t_1().border_color(content(0.05)))
-                    .child(icon("queue-list", 14.).text_color(content(0.35)))
-                    .map(|row| if let Some(edit) = editing {
-                        row.child(div().flex_1().min_w_0().px(px(6.)).py(px(2.)).rounded_md().border_1().border_color(content(0.3)).bg(content(0.05)).on_action(cx.listener(|this, _: &crate::shell::DismissMenu, window, cx| { this.finish_queue_edit(false, window, cx); cx.stop_propagation(); })).child(edit.input.clone()))
-                            .child(queue_button("queue-save", "Save queued message", "check").on_click(cx.listener(|this, _, window, cx| this.finish_queue_edit(true, window, cx))))
-                            .child(queue_button("queue-cancel", "Cancel queued message edit", "close").on_click(cx.listener(|this, _, window, cx| this.finish_queue_edit(false, window, cx))))
+        let card_width = (width.unwrap_or_default() - px(2.)).max(px(0.));
+        let row_width = card_width;
+        let render_row = |message: &Message| {
+            let id = message.id.clone();
+            let movable =
+                folded == QueueFold::Expanded && count > 1 && !self.queue_message_locked(message);
+            let editing = self.follow_ups.edit.as_ref().filter(|edit| edit.id == id);
+            let sending = self.follow_ups.sending.as_ref() == Some(&id);
+            let unconfirmed = message.delivery_unconfirmed();
+            let retryable = message.requires_explicit_retry();
+            let waiting = if sending {
+                Some("Waiting for agent confirmation…")
+            } else if self.follow_ups.requested.as_ref() == Some(&id) && message.error.is_none() {
+                Some("Waiting to send…")
+            } else {
+                None
+            };
+            div()
+                .id(SharedString::from(format!("queued-{id}")))
+                .debug_selector({
+                    let id = id.clone();
+                    move || format!("queued-{id}")
+                })
+                .role(Role::Group)
+                .aria_label(format!("Queued message: {}", message.label()))
+                .min_h(px(composer_dock::QUEUE_ROW_HEIGHT))
+                .px_3()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .border_b_1()
+                .border_color(content(0.08))
+                .map(|row| {
+                    if !movable {
+                        return row.child(icon("queue-list", 14.).text_color(content(0.35)));
+                    }
+                    let target = id.clone();
+                    let keyboard = id.clone();
+                    let session = self.summary.id;
+                    let grip = div()
+                        .id("queue-reorder")
+                        .role(Role::Button)
+                        .aria_label("Reorder queued message")
+                        .aria_description("Move up or down with the arrow keys")
+                        .tab_index(0)
+                        .focus_visible(|style| style.bg(content(0.12)))
+                        .rounded_md()
+                        .cursor(gpui::CursorStyle::OpenHand)
+                        .text_color(content(0.42))
+                        .child(icon("grip-vertical", 14.))
+                        .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
+                            let direction = match event.keystroke.key.as_str() {
+                                "up" => -1,
+                                "down" => 1,
+                                _ => return,
+                            };
+                            this.nudge_queued(&keyboard, direction, cx);
+                            cx.stop_propagation();
+                        }))
+                        .on_drag(
+                            QueuedDrag {
+                                session,
+                                id: id.clone(),
+                                label: message.label(),
+                            },
+                            |drag, _, _, cx| cx.new(|_| drag.clone()),
+                        );
+                    row.child(grip)
+                        .on_drop(cx.listener(move |this, drag: &QueuedDrag, _, cx| {
+                            if this.summary.id == drag.session {
+                                this.reorder_queued(&drag.id, &target, cx);
+                            }
+                        }))
+                })
+                .map(|row| {
+                    if let Some(edit) = editing {
+                        row.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .px(px(6.))
+                                .py(px(2.))
+                                .rounded_md()
+                                .border_1()
+                                .border_color(content(0.3))
+                                .bg(content(0.05))
+                                .on_action(cx.listener(
+                                    |this, _: &crate::shell::DismissMenu, window, cx| {
+                                        this.finish_queue_edit(false, window, cx);
+                                        cx.stop_propagation();
+                                    },
+                                ))
+                                .child(edit.input.clone()),
+                        )
+                        .child(
+                            queue_button("queue-save", "Save queued message", "check").on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.finish_queue_edit(true, window, cx)
+                                }),
+                            ),
+                        )
+                        .child(
+                            queue_button("queue-cancel", "Cancel queued message edit", "close")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.finish_queue_edit(false, window, cx)
+                                })),
+                        )
                     } else {
                         let (steer, edit, remove) = (id.clone(), id.clone(), id);
                         let label = message.label();
+                        let copy = message.text.clone();
+                        let retry = remove.clone();
                         let can_steer = !unconfirmed
+                            && !retryable
+                            && message.can_steer()
                             && Kind::from_id(&self.summary.provider).can_steer()
                             && !self.is_remote();
                         let description = div()
@@ -711,60 +937,236 @@ impl Conversation {
                             .min_w_0()
                             .py_1()
                             .child(
-                                div().id("queued-message-text").role(Role::Label)
-                                    .aria_label(label.clone()).truncate()
-                                    .text_color(content(0.75)).child(label),
+                                div()
+                                    .id("queued-message-text")
+                                    .role(Role::Label)
+                                    .aria_label(label.clone())
+                                    .truncate()
+                                    .text_color(content(0.75))
+                                    .child(label),
                             )
                             .when_some(message.error.clone(), |d, error| {
-                                d.child(div().id("queue-error").role(Role::Alert)
-                                    .text_color(gpui::rgb(0xf87171)).child(error))
+                                d.child(
+                                    div()
+                                        .id("queue-error")
+                                        .role(Role::Alert)
+                                        .text_color(danger_color())
+                                        .child(error),
+                                )
                             })
                             .when_some(waiting, |d, label| {
                                 d.child(
-                                    div().id("queue-status").role(Role::Status)
-                                        .text_color(content(0.55)).child(label),
+                                    div()
+                                        .id("queue-status")
+                                        .role(Role::Status)
+                                        .text_color(content(0.55))
+                                        .child(label),
                                 )
                             });
                         row.child(description)
+                            .when(retryable && !sending, |d| {
+                                d.child(
+                                    queue_button("queue-retry", "Retry this message", "queue-play")
+                                        .w_auto()
+                                        .px_2()
+                                        .gap(px(6.))
+                                        .child("Retry")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.request_retry(&retry, cx)
+                                        })),
+                                )
+                            })
+                            .when(unconfirmed && !copy.is_empty(), |d| {
+                                d.child(
+                                    queue_button("queue-copy", "Copy unconfirmed message", "copy")
+                                        .on_click(move |_, _, cx| {
+                                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                                copy.clone(),
+                                            ));
+                                        }),
+                                )
+                            })
                             .when(can_steer, |d| {
-                                d.child(queue_button("queue-steer", "Steer queued message", "queue-steer")
-                                    .w_auto().px_2().gap(px(6.)).opacity(if sending { 0.4 } else { 1. })
+                                d.child(
+                                    queue_button(
+                                        "queue-steer",
+                                        "Steer queued message",
+                                        "queue-steer",
+                                    )
+                                    .w_auto()
+                                    .px_2()
+                                    .gap(px(6.))
+                                    .opacity(if sending { 0.4 } else { 1. })
                                     .child("Steer")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if !sending { this.request_steer(&steer, cx); }
-                                    })))
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            if !sending {
+                                                this.request_steer(&steer, cx);
+                                            }
+                                        },
+                                    )),
+                                )
                             })
                             .when(!unconfirmed, |d| {
-                                d.child(queue_button("queue-edit", "Edit queued message", "pencil-edit")
+                                d.child(
+                                    queue_button(
+                                        "queue-edit",
+                                        "Edit queued message",
+                                        "pencil-edit",
+                                    )
                                     .opacity(if sending { 0.4 } else { 1. })
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        if !sending { this.edit_queued(edit.clone(), window, cx); }
-                                    })))
+                                    .on_click(cx.listener(
+                                        move |this, _, window, cx| {
+                                            if !sending {
+                                                this.edit_queued(edit.clone(), window, cx);
+                                            }
+                                        },
+                                    )),
+                                )
                             })
-                            .child(queue_button("queue-remove", "Remove queued message", "trash").opacity(if sending { 0.4 } else { 1. }).on_click(cx.listener(move |this, _, _, cx| {
-                                if !sending {
-                                    this.follow_ups.state.messages.retain(|m| m.id != remove);
-                                    this.follow_ups.continuations.retain(|id| id != &remove);
-                                    if this.follow_ups.requested.as_ref() == Some(&remove) { this.follow_ups.requested = this.follow_ups.continuations.front().cloned(); }
-                                    this.save_follow_ups(cx);
-                                }
-                            })))
+                            .when(!unconfirmed, |d| {
+                                d.child(
+                                    queue_button("queue-remove", "Remove queued message", "trash")
+                                        .opacity(if sending { 0.4 } else { 1. })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if !sending {
+                                                this.remove_queued(&remove, retryable, cx);
+                                            }
+                                        })),
+                                )
+                            })
+                    }
+                })
+                .map(|row| {
+                    self.follow_ups
+                        .motion
+                        .row(&message.id, row, row_width, window)
+                })
+        };
+        let messages = &self.follow_ups.state.messages;
+        let preview = if folded == QueueFold::Next
+            || (folded == QueueFold::Header && details.summary.mounted(now))
+        {
+            self.next_queued().or_else(|| messages.first())
+        } else {
+            messages.first()
+        };
+        let card = div()
+            .id("message-queue-card")
+            .debug_selector(|| "message-queue-card".into())
+            .role(Role::Group)
+            .aria_label("Queued messages")
+            .w_full()
+            .text_size(px(12.))
+            .child(
+                div()
+                    .relative()
+                    .child(composer_dock::dock_header(
+                        DockSection::Queue,
+                        &format!("{count} queued"),
+                        folded == QueueFold::Expanded,
+                        cx,
+                    ))
+                    .when(self.clear_queue_allowed(), |header| {
+                        header.child(
+                            div().absolute().right_3().top(px(3.)).child(
+                                tool_pill("dock-queue-clear", "Clear all queued messages")
+                                    .map(composer_dock::focus_dock_action)
+                                    .debug_selector(|| "dock-queue-clear".into())
+                                    .h(px(22.))
+                                    .text_size(px(11.))
+                                    .child("Clear all")
+                                    .on_click(cx.listener(|this, _, _, cx| this.clear_queue(cx))),
+                            ),
+                        )
+                    }),
+            )
+            .children(
+                preview
+                    .filter(|_| details.first.mounted(now))
+                    .and_then(|message| details.first.render(render_row(message), now)),
+            )
+            .children(
+                (count > 1 && details.rest.mounted(now))
+                    .then(|| {
+                        let rest = messages.iter().filter(|message| {
+                            preview.is_none_or(|preview| message.id != preview.id)
+                        });
+                        details
+                            .rest
+                            .render(div().children(rest.map(render_row)), now)
                     })
-                    .map(|row| self.follow_ups.motion.row(&message.id, row, row_width, window))
-            }));
-        composer_shelf::shelf("message-queue")
-            .child(self.follow_ups.motion.card(card, card_width, window))
-            .into_any_element()
+                    .flatten(),
+            )
+            .children(
+                (count > 1 && details.summary.mounted(now))
+                    .then(|| {
+                        details.summary.render(
+                            composer_dock::dock_row(composer_dock::MORE_HEIGHT)
+                                .text_size(px(11.))
+                                .text_color(content(0.48))
+                                .child(format!("+{} more", count - 1)),
+                            now,
+                        )
+                    })
+                    .flatten(),
+            );
+        Some(self.follow_ups.motion.card(card, card_width, window))
+    }
+
+    pub(super) fn queue_alert(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.follow_ups.state.paused || self.follow_ups.resuming {
+            return None;
+        }
+        let messages = &self.follow_ups.state.messages;
+        if messages.is_empty() {
+            return None;
+        }
+        let failed = messages.iter().any(|message| {
+            message.error.is_some()
+                && !message.delivery_unconfirmed()
+                && !message.requires_explicit_retry()
+        });
+        let has_sendable = messages
+            .iter()
+            .any(|message| !message.delivery_unconfirmed() && !message.requires_explicit_retry());
+        let text = if failed {
+            "A message couldn't be sent"
+        } else {
+            "Queue paused"
+        };
+        Some(
+            composer_dock::alert_row("dock-alert-queue", text)
+                .child(icon("queue-pause", 14.).text_color(warning_color()))
+                .child(composer_dock::alert_text(text))
+                .when(has_sendable, |d| {
+                    d.child(
+                        queue_button(
+                            "queue-resume",
+                            if failed {
+                                "Retry queue"
+                            } else {
+                                "Resume queue"
+                            },
+                            "queue-play",
+                        )
+                        .w_auto()
+                        .px(px(6.))
+                        .gap(px(6.))
+                        .child(if failed { "Retry" } else { "Resume" })
+                        .on_click(cx.listener(|this, _, _, cx| this.resume_queue(cx))),
+                    )
+                })
+                .into_any_element(),
+        )
     }
 
     fn request_steer(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(message) = self
-            .follow_ups
-            .state
-            .messages
-            .iter_mut()
-            .find(|message| message.id == id && !message.delivery_unconfirmed())
-        else {
+        let Some(message) = self.follow_ups.state.messages.iter_mut().find(|message| {
+            message.id == id
+                && !message.delivery_unconfirmed()
+                && !message.requires_explicit_retry()
+        }) else {
             return;
         };
         if self.busy && !message.can_steer() {
@@ -776,6 +1178,64 @@ impl Conversation {
         self.follow_ups.requested = Some(id.to_owned());
         self.save_follow_ups(cx);
     }
+
+    fn request_retry(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.follow_ups.sending.as_deref() == Some(id) {
+            return;
+        }
+        if let Some(message) = self
+            .follow_ups
+            .state
+            .messages
+            .iter_mut()
+            .find(|message| message.id == id && message.requires_explicit_retry())
+        {
+            message.steer = false;
+            self.continue_after_stop(id.to_owned());
+            self.save_follow_ups(cx);
+        }
+    }
+
+    fn remove_queued(&mut self, id: &str, retryable: bool, cx: &mut Context<Self>) {
+        if !retryable {
+            self.forget_queued(id, cx);
+            return;
+        }
+        let store = self.store.clone();
+        let session = self.summary.id;
+        let id = id.to_owned();
+        let discarded = id.clone();
+        let work = cx
+            .background_executor()
+            .spawn(async move { locked(&store)?.discard_send_attempt(session, &discarded) });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(true) => this.forget_queued(&id, cx),
+                Ok(false) => {}
+                Err(error) => {
+                    this.status = format!("Could not remove this message: {error}");
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn forget_queued(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.mobile_no_wake_ids.remove(id);
+        self.follow_ups
+            .state
+            .messages
+            .retain(|message| message.id != id);
+        self.follow_ups
+            .continuations
+            .retain(|message| message != id);
+        if self.follow_ups.requested.as_deref() == Some(id) {
+            self.follow_ups.requested = self.follow_ups.continuations.front().cloned();
+        }
+        self.save_follow_ups(cx);
+    }
 }
 
 fn queue_button(
@@ -785,8 +1245,11 @@ fn queue_button(
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
+        .debug_selector(move || id.into())
         .role(Role::Button)
         .aria_label(label)
+        .tab_index(0)
+        .focus_visible(|style| style.border_1().border_color(content(0.65)))
         .size(px(24.))
         .flex_shrink_0()
         .rounded_md()
@@ -807,6 +1270,13 @@ mod tests {
     use std::sync::Mutex;
 
     fn conversation(cx: &mut TestAppContext) -> WindowHandle<Conversation> {
+        conversation_at_width(cx, None)
+    }
+
+    fn conversation_at_width(
+        cx: &mut TestAppContext,
+        width: Option<f32>,
+    ) -> WindowHandle<Conversation> {
         let store = Store::open(Path::new(":memory:")).unwrap();
         let summary = store.create("codex", "/tmp").unwrap();
         cx.update(|cx| {
@@ -815,13 +1285,24 @@ mod tests {
                 follow_up: "queue".into(),
                 ..Default::default()
             });
-            cx.open_window(Default::default(), |_, cx| {
-                cx.new(|cx| {
-                    let mut view = Conversation::new(summary, Arc::new(Mutex::new(store)), cx);
-                    view.loaded = true;
-                    view
-                })
-            })
+            cx.open_window(
+                gpui::WindowOptions {
+                    window_bounds: width.map(|width| {
+                        gpui::WindowBounds::Windowed(gpui::Bounds::new(
+                            gpui::point(px(0.), px(0.)),
+                            gpui::size(px(width), px(700.)),
+                        ))
+                    }),
+                    ..Default::default()
+                },
+                |_, cx| {
+                    cx.new(|cx| {
+                        let mut view = Conversation::new(summary, Arc::new(Mutex::new(store)), cx);
+                        view.loaded = true;
+                        view
+                    })
+                },
+            )
             .unwrap()
         })
     }
@@ -841,26 +1322,15 @@ mod tests {
                 cx.notify();
             })
             .unwrap();
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         cx.refresh().unwrap();
-        let bounds = |window: WindowHandle<Conversation>, cx: &mut TestAppContext| {
-            window
-                .update(cx, |view, window, _| {
-                    let composer = window
-                        .painted_quads()
-                        .into_iter()
-                        .find(|quad| {
-                            (quad.corner_radii.top_left.0 / window.scale_factor() - 12.).abs() < 0.1
-                                && quad.bounds.size.width.0 / window.scale_factor() > 300.
-                        })
-                        .expect("the composer surface must be painted");
-                    (
-                        f32::from(view.composer_anchor.get().unwrap().top()),
-                        composer.bounds.top().0 / window.scale_factor(),
-                    )
-                })
-                .unwrap()
+        let bounds = |cx: &mut gpui::VisualTestContext| {
+            (
+                cx.debug_bounds("composer-box").unwrap().top().as_f32(),
+                cx.debug_bounds("composer-field").unwrap().top().as_f32(),
+            )
         };
-        let (mut queue_top, input_top) = bounds(window, cx);
+        let (mut queue_top, input_top) = bounds(cx);
         for (index, text) in ["First queued message", "A second queued message"]
             .into_iter()
             .enumerate()
@@ -873,14 +1343,25 @@ mod tests {
                 })
                 .unwrap();
             cx.refresh().unwrap();
-            let (starting, composer) = bounds(window, cx);
+            let (starting, composer) = bounds(cx);
             assert!(
                 (composer - input_top).abs() < 1.,
                 "the input must stay still"
             );
+            // The paused alert appears immediately. The queue section still starts
+            // by the input and slides independently of that fixed alert.
+            let alert_height = if index == 0 {
+                cx.debug_bounds("dock-alert-queue")
+                    .unwrap()
+                    .size
+                    .height
+                    .as_f32()
+            } else {
+                0.
+            };
             assert!(
-                (starting - queue_top).abs() < 8.,
-                "the entrance starts behind the input"
+                (starting - queue_top + alert_height).abs() < 8.,
+                "the queue starts near the field"
             );
 
             window
@@ -890,7 +1371,7 @@ mod tests {
                 })
                 .unwrap();
             cx.refresh().unwrap();
-            let (middle, composer) = bounds(window, cx);
+            let (middle, composer) = bounds(cx);
             assert!((composer - input_top).abs() < 1.);
             assert!(middle < starting - 5., "the queue must slide upward");
 
@@ -901,7 +1382,7 @@ mod tests {
                 })
                 .unwrap();
             cx.refresh().unwrap();
-            let (settled, composer) = bounds(window, cx);
+            let (settled, composer) = bounds(cx);
             assert!((composer - input_top).abs() < 1.);
             assert!(
                 settled < middle - 5.,
@@ -910,7 +1391,7 @@ mod tests {
             assert!(queue_top - settled >= if index == 0 { 60. } else { 30. });
             queue_top = settled;
         }
-        cx.update(|cx| cx.set_reduce_motion(true));
+        cx.update(|_, cx| cx.set_reduce_motion(true));
         window
             .update(cx, |view, _, cx| {
                 view.enqueue_follow_up("Reduced motion".into(), None, cx);
@@ -918,12 +1399,47 @@ mod tests {
             })
             .unwrap();
         cx.refresh().unwrap();
-        let (settled, composer) = bounds(window, cx);
+        let (settled, composer) = bounds(cx);
         assert!((composer - input_top).abs() < 1.);
         assert!(
             queue_top - settled >= 30.,
             "Reduce Motion must reveal the full row immediately"
         );
+    }
+
+    #[gpui::test]
+    fn queue_reorder_and_clear_keep_messages_with_unknown_delivery(cx: &mut TestAppContext) {
+        let window = conversation(cx);
+        window
+            .update(cx, |view, _, cx| {
+                view.busy = true;
+                view.follow_ups.state.paused = true;
+                view.follow_ups.state.messages = ["first", "second", "pending", "last"]
+                    .into_iter()
+                    .map(|id| Message {
+                        id: id.into(),
+                        text: id.into(),
+                        error: (id == "pending")
+                            .then(|| monocode_core::follow_up::DELIVERY_UNCONFIRMED.into()),
+                        ..Default::default()
+                    })
+                    .collect();
+
+                view.reorder_queued("first", "last", cx);
+                view.clear_queue(cx);
+                assert_eq!(view.follow_ups.state.messages[0].id, "first");
+                assert_eq!(view.follow_ups.state.messages.len(), 4);
+
+                view.nudge_queued("first", 1, cx);
+                assert_eq!(view.follow_ups.state.messages[0].id, "second");
+                assert_eq!(view.follow_ups.state.messages[1].id, "first");
+                assert!(view.follow_ups.state.messages[2].delivery_unconfirmed());
+
+                view.follow_ups.state.messages.remove(2);
+                view.clear_queue(cx);
+                assert!(view.follow_ups.state.messages.is_empty());
+            })
+            .unwrap();
     }
 
     #[gpui::test]
@@ -1229,6 +1745,31 @@ mod tests {
             .unwrap();
     }
 
+    #[gpui::test]
+    fn a_recovered_unsent_message_requires_its_own_retry(cx: &mut TestAppContext) {
+        let window = conversation(cx);
+        window
+            .update(cx, |view, _, cx| {
+                view.hold_turn_worker = true;
+                view.follow_ups.state.paused = true;
+                view.follow_ups.state.messages.push(Message {
+                    id: "unsent".into(),
+                    text: "retained".into(),
+                    error: Some(monocode_core::follow_up::NOT_DELIVERED.into()),
+                    ..Default::default()
+                });
+                view.resume_queue(cx);
+                view.request_steer("unsent", cx);
+                view.pump_follow_ups(cx);
+                assert!(!view.busy);
+                assert!(view.follow_ups.requested.is_none());
+                assert!(view.held_workers.is_empty());
+                view.request_retry("unsent", cx);
+                assert_eq!(view.follow_ups.requested.as_deref(), Some("unsent"));
+            })
+            .unwrap();
+    }
+
     fn alternate_send(cx: &mut TestAppContext, follow_up: &str, text: &str) -> bool {
         let window = conversation(cx);
         cx.update(|cx| {
@@ -1362,6 +1903,69 @@ mod tests {
                 assert_eq!(view.follow_ups.state.messages[0].text, "queued");
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn busy_composer_only_shows_the_alternate_shortcut_when_it_can_fit(cx: &mut TestAppContext) {
+        let window = conversation(cx);
+        cx.update(|cx| {
+            cx.set_reduce_motion(true);
+            cx.update_global::<crate::settings::Preferences, _>(|prefs, _| {
+                prefs.follow_up = "steer".into()
+            });
+        });
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        window
+            .update(visual, |view, w, cx| {
+                view.summary.has_messages = true;
+                view.busy = true;
+                view.input
+                    .update(cx, |input, cx| input.set_text("Next".into(), cx));
+                w.focus(&view.input.focus_handle(cx), cx);
+                cx.notify();
+            })
+            .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("send-hint-queue").is_some());
+
+        visual.simulate_event(gpui::ModifiersChangedEvent {
+            modifiers: gpui::Modifiers {
+                platform: cfg!(target_os = "macos"),
+                control: !cfg!(target_os = "macos"),
+                ..Default::default()
+            },
+            capslock: Default::default(),
+        });
+        assert!(visual.debug_bounds("send-hint-steer").is_some());
+        assert!(visual.debug_bounds("send-hint-queue").is_none());
+
+        window
+            .update(visual, |view, _, cx| {
+                view.input
+                    .update(cx, |input, cx| input.set_text("/plan Next".into(), cx));
+                cx.notify();
+            })
+            .unwrap();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("send-hint").is_none());
+
+        let narrow = conversation_at_width(cx, Some(410.));
+        let visual = &mut gpui::VisualTestContext::from_window(narrow.into(), cx);
+        narrow
+            .update(visual, |view, w, cx| {
+                view.summary.has_messages = true;
+                view.busy = true;
+                view.input
+                    .update(cx, |input, cx| input.set_text("Next".into(), cx));
+                w.focus(&view.input.focus_handle(cx), cx);
+                cx.notify();
+            })
+            .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("send-hint").is_none());
+        assert!(visual.debug_bounds("send-or-stop").is_some());
     }
 
     #[gpui::test]

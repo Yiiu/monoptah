@@ -26,6 +26,7 @@ pub use remote::{
 };
 pub(crate) use shared::handle as desktop_session_handle;
 mod composer_draft;
+mod send_attempts;
 mod session_activity;
 pub use composer_draft::ComposerDraft;
 pub use session_activity::SessionActivity;
@@ -1585,6 +1586,9 @@ impl Store {
         // Resolve the folder first; the persisted id is gone after deletion.
         let dir = self.thread_dir(id).ok().flatten();
         let activity_key = self.session_activity_key(id).ok().flatten();
+        let send_key = (id >= 0)
+            .then(|| self.persisted_session_id(id).ok())
+            .flatten();
         let cloud_cursor = match self.cloud_location(id) {
             Ok(SessionLocation::Cloud(l)) => Some((l.environment_id, l.host_session_id)),
             _ => None,
@@ -1606,6 +1610,9 @@ impl Store {
             .into_iter()
             .collect();
         delete_rows(self)?;
+        if let Some(key) = send_key {
+            let _ = self.delete_send_attempts(&key);
+        }
         if let Some(key) = activity_key {
             let _ = self.clear_session_activity(&key);
         }

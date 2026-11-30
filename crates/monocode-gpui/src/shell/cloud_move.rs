@@ -1523,7 +1523,7 @@ mod tests {
         let visual = &mut VisualTestContext::from_window(window.into(), cx);
         visual.run_until_parked();
         assert!(
-            visual.debug_bounds("cloud-move-notice").is_some(),
+            visual.debug_bounds("dock-alert-cloud-move").is_some(),
             "the banner"
         );
         assert!(

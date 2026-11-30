@@ -1,5 +1,5 @@
 use monocode_core::agent::{Approval, Control, Settings};
-use monocode_core::{agent_status::Outcome, turn_log::Phase};
+use monocode_core::{agent_status::Outcome, checkpoint::CheckpointFinish, turn_log::Phase};
 use monocode_core::{
     provider::{self, Event, Kind, Request},
     store::{SaveReason, Session, Store},
@@ -21,10 +21,13 @@ mod handoff_tests;
 mod persistence;
 pub(crate) mod recovery;
 pub(crate) mod remote;
+mod sends;
 #[cfg(test)]
 mod stop_tests;
 mod turn_lease;
+pub(crate) mod turn_progress;
 pub(crate) use turn_lease::{TurnLease, supersede_turn};
+pub(crate) use turn_progress::TurnProgress;
 #[cfg(test)]
 thread_local! {
     /// Provider runs this thread's turn workers started, for tests that a stopped
@@ -32,6 +35,7 @@ thread_local! {
     static PROVIDER_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 const CHECKPOINT_START_BUDGET: Duration = Duration::from_secs(30);
+const CHECKPOINT_FINISH_BUDGET: Duration = Duration::from_secs(30);
 
 #[cfg(test)]
 thread_local! {
@@ -114,6 +118,9 @@ pub(crate) struct Update {
     pub(crate) reply_pending: bool,
     /// A preflight check rejected this submission before it was saved or sent.
     pub(crate) unaccepted: Option<Box<monocode_core::follow_up::Message>>,
+    /// An initial send held by durable recovery. Its transcript can already
+    /// contain a user row, so adding the recovery action must not discard history.
+    pub(crate) recovered_send: Option<Box<monocode_core::follow_up::Message>>,
 }
 fn publish(
     tx: &async_channel::Sender<Update>,
@@ -396,9 +403,12 @@ fn run_leased_turn_using(
     let mut pending = PendingSave::new(shared, save_clock).fenced_by(lease.clone());
     pending.own_context(&summary.provider, &source_account);
     let mut initial_delivery = None;
+    let mut tracked_sends = None;
+    let mut rejected_send = None;
     let mut accepted_messages = Vec::new();
     let mut follow_up_issues = std::collections::BTreeMap::new();
     let mut stop_timeout = None;
+    let mut provider_completed = false;
     let mut completion_save_failed = false;
     let mut provider_id = summary.provider_id.clone();
     let mut turn_start = 0;
@@ -439,6 +449,29 @@ fn run_leased_turn_using(
         lease.record(Phase::StoreLoadEnd);
         history_loaded = true;
         turn_start = transcript.rows.len();
+        tracked_sends = match sends::TrackedSends::prepare(
+            &store,
+            &lease,
+            &cancel,
+            &summary,
+            &mut settings,
+            &user_request,
+        ) {
+            Ok(tracker) => tracker,
+            Err(error) => {
+                rejected_send = Some(rejected_submission(
+                    user_request.clone(),
+                    settings.clone(),
+                    error.clone(),
+                ));
+                return Err(error);
+            }
+        };
+        let local_delivery = if tracked_sends.is_none() {
+            settings.mono_message_id.clone()
+        } else {
+            None
+        };
         settings.operator_enabled |= settings.operator;
         let mut persisted = settings.clone();
         persisted.handoff = None;
@@ -478,7 +511,7 @@ fn run_leased_turn_using(
             summary.id,
             start,
             &transcript,
-            settings.mono_message_id.as_deref(),
+            local_delivery.as_deref(),
             // Preserve the original first routine-save deadline.
             save_clock,
         )?;
@@ -501,7 +534,7 @@ fn run_leased_turn_using(
         pending.save_turn_receipt(&store, summary.id, turn, info.clone())?;
         turn_receipt = Some((turn, info));
         lease.record(Phase::PromptSaved);
-        initial_delivery = settings.mono_message_id.clone();
+        initial_delivery = local_delivery.clone();
         // The prompt is saved, as on any stop. A Stop that came while this worker
         // waited for its restored context or the transcript ends the turn here.
         stop_requested(&cancel)?;
@@ -516,7 +549,7 @@ fn run_leased_turn_using(
                 turn_ready: false,
                 follow_up_delivered: Vec::new(),
                 follow_up_errors: Vec::new(),
-                delivered: settings.mono_message_id.clone(),
+                delivered: local_delivery.clone(),
                 start,
                 rows: transcript.rows[start..].to_vec(),
                 provider_id: None,
@@ -546,6 +579,7 @@ fn run_leased_turn_using(
                 finished: false,
                 reply_pending: false,
                 unaccepted: None,
+                recovered_send: None,
             },
         )?;
         if creating_worktree {
@@ -598,6 +632,7 @@ fn run_leased_turn_using(
                     finished: false,
                     reply_pending: false,
                     unaccepted: None,
+                    recovered_send: None,
                 },
             )?;
         }
@@ -650,6 +685,7 @@ fn run_leased_turn_using(
                     finished: false,
                     reply_pending: false,
                     unaccepted: None,
+                    recovered_send: None,
                 },
             )?;
             let root = lease
@@ -717,6 +753,7 @@ fn run_leased_turn_using(
                     finished: false,
                     reply_pending: false,
                     unaccepted: None,
+                    recovered_send: None,
                 },
             )?;
         }
@@ -765,7 +802,7 @@ fn run_leased_turn_using(
                 summary.id,
                 start,
                 &transcript,
-                settings.mono_message_id.as_deref(),
+                local_delivery.as_deref(),
                 std::time::Instant::now(),
             )?;
         }
@@ -869,13 +906,13 @@ fn run_leased_turn_using(
             prompt
         };
         let cwd = settings.worktree_cwd.as_deref().unwrap_or(&summary.cwd);
-        let mut skipped_checkpoint = None;
+        let mut checkpoint_writer = None;
         if settings.mono.is_none()
             && cwd != "~"
             && let Some((store, budget)) = turn_checkpoint()
         {
-            // The capture runs Git under the app-wide checkpoint lock: seconds on a
-            // large repository, longer while another session holds the lock.
+            // The capture budget includes both contention in this checkout
+            // and the Git operations needed to snapshot its baseline.
             stop_requested(&cancel)?;
             let id = monocode_core::checkpoint::new_turn_id();
             let session = summary.id.to_string();
@@ -904,9 +941,10 @@ fn run_leased_turn_using(
             // that never opened at startup cannot block delivery of the reply.
             match result? {
                 monocode_core::checkpoint::CheckpointStart::Skipped(guard) => {
-                    skipped_checkpoint = Some(guard)
+                    checkpoint_writer = Some(guard)
                 }
                 monocode_core::checkpoint::CheckpointStart::FinishAfterTurn => {
+                    checkpoint_writer = store.captured_writer(&session, &id)?;
                     checkpoint = Some((cwd.to_owned(), id))
                 }
             }
@@ -1047,6 +1085,9 @@ fn run_leased_turn_using(
         PROVIDER_RUNS.set(PROVIDER_RUNS.get() + 1);
         // The running-work list attributes the provider and its tools to this session.
         lease.record(Phase::ProviderRunStart);
+        let tracker = tracked_sends
+            .as_ref()
+            .map(|tracker| tracker.clone() as Arc<dyn provider::SendTracker>);
         let run = || {
             let mut phase_status = "Streaming…";
             let emit = |mut events: Vec<Event>| {
@@ -1111,6 +1152,26 @@ fn run_leased_turn_using(
                 let mut provider_done = false;
                 let mut commands = None;
                 let mut provider_turn_id = None;
+                let mut initial_receipt = None;
+                if initial_delivery.is_none()
+                    && let Some(tracked) = tracked_sends.as_ref().filter(|sends| sends.delivered())
+                    // A receipt write can fail while this same batch contains
+                    // the whole answer. Consume the events and retry the receipt
+                    // later, independently of saving the completed transcript.
+                    && pending
+                        .accept(
+                            &store,
+                            summary.id,
+                            turn_start,
+                            &transcript,
+                            Some(tracked.initial_id()),
+                            std::time::Instant::now(),
+                        )
+                        .is_ok()
+                {
+                    initial_receipt = Some(tracked.initial_id().to_owned());
+                    initial_delivery = initial_receipt.clone();
+                }
                 for event in events {
                     match event {
                         Event::Commands(discovered) => {
@@ -1376,6 +1437,11 @@ fn run_leased_turn_using(
                         }
                         Event::UsageLimited(limit) => usage_limit = Some(limit),
                         Event::Done => {
+                            if !provider_completed && !stopping {
+                                provider_completed = true;
+                                lease.mark_finishing();
+                                lease.record(Phase::ProviderCompleted);
+                            }
                             provider_done = true;
                             status = "Ready".into();
                             boundary = true;
@@ -1407,7 +1473,7 @@ fn run_leased_turn_using(
                                 turn_ready,
                                 follow_up_delivered,
                                 follow_up_errors,
-                                delivered: None,
+                                delivered: initial_receipt,
                                 start,
                                 rows: transcript.rows[start..].to_vec(),
                                 provider_id: changed_id,
@@ -1430,6 +1496,7 @@ fn run_leased_turn_using(
                                 finished: false,
                                 reply_pending: false,
                                 unaccepted: None,
+                                recovered_send: None,
                             },
                         )
                     };
@@ -1479,11 +1546,12 @@ fn run_leased_turn_using(
                 completion_save_failed |= provider_done && publication_result.is_err();
                 publication_result
             };
-            provider::run_with_checkpoint(
+            provider::run_with_tracked_send(
                 request,
                 cancel.clone(),
                 Some(controls),
-                skipped_checkpoint,
+                checkpoint_writer,
+                tracker,
                 emit,
             )
         };
@@ -1505,12 +1573,53 @@ fn run_leased_turn_using(
         }
         result
     })();
+    if let Some(update) = rejected_send {
+        if lease.current() {
+            lease.record(Phase::TurnEnded(Outcome::Failed));
+            let _ = tx.send_blocking(update);
+        }
+        return;
+    }
     // The provider is done; only bounded settling is left (see `Conversation::stop`).
     lease.mark_finishing();
     lease.record(Phase::FinalizeStart);
+    let mut recovered_send = None;
+    let mut receipt_error = None;
+    if let Some(tracked) = &tracked_sends {
+        use monocode_core::follow_up::{DELIVERY_UNCONFIRMED, NOT_DELIVERED, SendState};
+        let send_state = tracked.initial_state();
+        if initial_delivery.is_none() && send_state == Some(SendState::Delivered) {
+            let id = tracked.initial_id();
+            match pending.accept(
+                &store,
+                summary.id,
+                turn_start,
+                &transcript,
+                Some(id),
+                std::time::Instant::now(),
+            ) {
+                Ok(()) => initial_delivery = Some(id.to_owned()),
+                Err(error) => receipt_error = Some(error),
+            }
+        }
+        let marker = match send_state {
+            Some(SendState::Delivered) if initial_delivery.is_none() => Some(DELIVERY_UNCONFIRMED),
+            Some(SendState::Writing) => Some(DELIVERY_UNCONFIRMED),
+            Some(SendState::Prepared | SendState::Rejected) => Some(NOT_DELIVERED),
+            _ => None,
+        };
+        if let Some(marker) = marker {
+            let mut message = tracked.initial_message().clone();
+            message.error = Some(marker.into());
+            follow_up_issues.insert(message.id.clone(), marker.into());
+            recovered_send = Some(Box::new(message));
+        }
+    }
     let cancelled =
         cancel.load(Ordering::Relaxed) || result.as_ref().is_err_and(|error| error == "Stopped");
-    let completed = result.is_ok();
+    // A terminal provider frame can be followed by a failed transcript save.
+    // Keep that provider completion separate so the reply is still recovered.
+    let completed = provider_completed || result.is_ok();
     let handoff = prepared_handoff.map(|mut ready| {
         if handoff_accepted {
             None
@@ -1569,27 +1678,22 @@ fn run_leased_turn_using(
             final_start = final_start.min(ix);
         }
     }
-    if let Some((cwd, id)) = &checkpoint
-        && let Some((store, _)) = turn_checkpoint()
-    {
-        // The provider has exited, so this snapshot is the turn's settled result.
-        let session = summary.id.to_string();
-        let finish_lease = lease.clone();
-        lease.record(Phase::CheckpointFinishStart);
-        let _ = store.exclusive_cancellable(
-            move || !finish_lease.current(),
-            |store| {
-                // A superseded turn's evidence would land after the next turn began.
-                if !lease.current() {
-                    return Ok(());
-                }
-                store.capture(&session, cwd, &edited_paths(&transcript.rows[turn_start..]))?;
-                store.finish_turn(&session, cwd, id)
-            },
-        );
-        lease.record(Phase::CheckpointFinishEnd);
-    }
+    let mut reply_captured = true;
     let mut reply_pending = false;
+    let mut save_final = |pending: &mut PendingSave, transcript: &Transcript| {
+        use persistence::ReplyRetention;
+        lease.record(Phase::ReplySaveStart {
+            reply_completed: completed,
+        });
+        let (saved, retained) = pending.flush_final(&store, summary.id, transcript, &context);
+        reply_captured = saved.is_ok() || retained == ReplyRetention::Disk;
+        reply_pending = retained != ReplyRetention::None && (completed || !cancelled);
+        lease.record(Phase::ReplySaveEnd {
+            saved: saved.is_ok(),
+            recoverable: retained == ReplyRetention::Disk,
+        });
+        saved
+    };
     let (start, rows, mut status) = if !history_loaded {
         // A rejected preflight has no row baseline. Writing an error at row 0
         // would replace a real conversation's first saved message.
@@ -1611,10 +1715,7 @@ fn run_leased_turn_using(
         let start = final_start.min(transcript.begin("error"));
         transcript.append(&error);
         pending.changed(start);
-        let error = match pending
-            .flush_final(&store, summary.id, &transcript, &context)
-            .0
-        {
+        let error = match save_final(&mut pending, &transcript) {
             Ok(()) => error,
             Err(storage) => format!("{error} · Saving failed: {storage}"),
         };
@@ -1623,28 +1724,70 @@ fn run_leased_turn_using(
         if final_start < transcript.rows.len() {
             pending.changed(final_start);
         }
-        let (saved, retained) = pending.flush_final(&store, summary.id, &transcript, &context);
-        reply_pending = retained && !cancelled;
-        let status = saved
+        let status = save_final(&mut pending, &transcript)
             .map(|_| "Ready".into())
             .unwrap_or_else(|error| format!("Saving failed: {error}"));
         (final_start, transcript.rows[final_start..].to_vec(), status)
     };
     // Settle provenance in storage before notifying the view, including when
     // its window has closed or the provider was cancelled.
+    let mut provenance_saved = handoff_save.is_ok();
     if let Some((turn, mut info)) = turn_receipt {
         let completed = monocode_core::time::now_ms();
         info.duration_ms = info.started_at.map_or(0, |at| completed.saturating_sub(at));
         info.duration_known = true;
         info.completed_at = info.started_at.map(|_| completed);
-        info.stopped = cancelled;
+        info.stopped = cancelled || lease.settlement_stopped();
         if let Err(error) = pending.save_turn_receipt(&store, summary.id, turn, info) {
+            provenance_saved = false;
             status = format!("{status} · Saving turn metadata failed: {error}");
         }
     }
     if let Err(error) = handoff_save {
         status = format!("{status} · Saving handoff failed: {error}");
     }
+    if let Some(error) = receipt_error {
+        status = format!("{status} · Saving delivery receipt failed: {error}");
+    }
+    if let Some((cwd, id)) = &checkpoint
+        && let Some((store, _)) = turn_checkpoint()
+    {
+        let session = summary.id.to_string();
+        if reply_captured && provenance_saved {
+            // Try the final save and its recovery journal before Git can delay the worker.
+            let finish_lease = lease.clone();
+            lease.record(Phase::CheckpointFinishStart);
+            let checkpoint_result = lease.trace_scope(|| {
+                store.finish_turn_with_budget(
+                    &session,
+                    cwd,
+                    id,
+                    CHECKPOINT_FINISH_BUDGET,
+                    move || !finish_lease.current() || finish_lease.settlement_stopped(),
+                    || edited_paths(&transcript.rows[turn_start..]),
+                )
+            });
+            match checkpoint_result {
+                Ok(CheckpointFinish::Saved) => lease.record(Phase::CheckpointFinishEnd),
+                Ok(CheckpointFinish::TimedOut) => lease.record(Phase::CheckpointFinishTimedOut),
+                Ok(CheckpointFinish::NoCheckpoint) => {}
+                Ok(CheckpointFinish::Unavailable(_)) => lease.record(Phase::CheckpointFinishFailed),
+                Err(error) => {
+                    lease.record(Phase::CheckpointFinishFailed);
+                    if !lease.settlement_stopped() {
+                        status = if status == "Ready" {
+                            format!("Could not finish the Git checkpoint: {error}")
+                        } else {
+                            format!("{status} · Could not finish the Git checkpoint: {error}")
+                        };
+                    }
+                }
+            }
+        } else if let Err(error) = store.release_turn_owner(&session, id) {
+            status = format!("{status} · Could not release the Git checkpoint: {error}");
+        }
+    }
+    let cancelled = cancelled || lease.settlement_stopped();
     if cancelled && status == "Ready" {
         match stop_timeout {
             Some("acknowledgement") => status = "Stopped after the agent failed to respond".into(),
@@ -1665,6 +1808,7 @@ fn run_leased_turn_using(
     } else {
         Outcome::Failed
     };
+    lease.record(Phase::TurnEnded(outcome));
     let _ = tx.send_blocking(Update {
         // A stop can make the UI skip intermediate updates. Keep the created
         // checkout in the final receipt so the next Send cannot create it twice.
@@ -1697,8 +1841,8 @@ fn run_leased_turn_using(
         finished: true,
         reply_pending,
         unaccepted: None,
+        recovered_send,
     });
-    lease.record(Phase::TurnEnded(outcome));
 }
 
 /// checkpointEdits.ts's sessionEditPaths: files named by successful edit tools.
@@ -1768,7 +1912,7 @@ fn persist_command_catalog(
 
 /// The last slash-command list this provider advertised in a session init.
 /// A missing or corrupt catalog reads as empty: the turn degrades to prose.
-fn persisted_command_names(store: &Store, kind: Kind) -> Vec<String> {
+pub(crate) fn persisted_command_names(store: &Store, kind: Kind) -> Vec<String> {
     store
         .setting(&format!("provider-commands:{}", kind.id()))
         .ok()

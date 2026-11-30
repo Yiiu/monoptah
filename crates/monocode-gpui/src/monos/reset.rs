@@ -230,7 +230,10 @@ impl Monos {
                     db.delete(old)?;
                     // Drop the conversation's recorded turns and their Git refs.
                     if let Some(checkpoints) = monocode_core::checkpoint::store() {
-                        let _ = checkpoints.exclusive(|c| c.forget(&old.to_string()));
+                        let _ = checkpoints
+                            .exclusive(monocode_core::turn_log::CheckpointOperation::Forget, |c| {
+                                c.forget(&old.to_string())
+                            });
                     }
                     Ok::<_, String>((read, db.data_dir().map(Path::to_path_buf), taken))
                 })

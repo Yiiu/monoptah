@@ -7,7 +7,7 @@
 //! rows. Each turn claims a lease before its worker runs; `supersede_turn` and the
 //! next claim retire the old one. The check is made under the store lock, so a
 //! worker that was waiting for the lock when it was superseded still sees it.
-use super::{Database, locked};
+use super::{Database, TurnProgress, locked, turn_progress::ProgressState};
 use monocode_core::{
     provider::Kind,
     store::Store,
@@ -16,6 +16,7 @@ use monocode_core::{
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::Instant;
 
 /// What a superseded worker's store access returns. Never shown: that worker's
 /// final update is not sent, and the view ignores it anyway.
@@ -47,21 +48,45 @@ pub(crate) struct TurnLease {
     key: Key,
     value: u64,
     trace: Option<TurnTrace>,
+    progress: Option<Arc<ProgressState>>,
     /// Shared by every clone: the view keeps one to see how far the worker got.
     finishing: Arc<AtomicBool>,
+    stop_settlement: Arc<AtomicBool>,
+    app_read_only: Arc<AtomicBool>,
 }
 
 impl TurnLease {
     /// The newest turn of `session`: every earlier worker is superseded.
     pub(crate) fn claim(store: &Database, session: i64, provider: Option<Kind>) -> Self {
         let key = key(store, session);
+        let value = bump(key);
+        let progress = provider
+            .filter(|kind| matches!(kind, Kind::Claude | Kind::Codex))
+            .map(|_| Arc::new(ProgressState::new()));
+        let trace = match (provider, &progress) {
+            (Some(kind), Some(progress)) => {
+                let progress = progress.clone();
+                Some(TurnTrace::start_observed(
+                    session,
+                    kind,
+                    move |at, record| {
+                        progress.observe(at, record);
+                    },
+                ))
+            }
+            (Some(kind), None) if monocode_core::turn_log::enabled() => {
+                Some(TurnTrace::start(session, kind))
+            }
+            _ => None,
+        };
         Self {
             key,
-            value: bump(key),
-            trace: provider
-                .filter(|_| monocode_core::turn_log::enabled())
-                .map(|kind| TurnTrace::start(session, kind)),
+            value,
+            trace,
+            progress,
             finishing: Arc::default(),
+            stop_settlement: Arc::default(),
+            app_read_only: Arc::default(),
         }
     }
 
@@ -69,6 +94,38 @@ impl TurnLease {
         if let Some(trace) = &self.trace {
             trace.record(phase);
         }
+    }
+
+    pub(crate) fn request_stop(&self) {
+        if self.finishing() {
+            self.stop_settlement.store(true, Ordering::Release);
+        }
+        self.record(Phase::StopRequested);
+    }
+
+    pub(super) fn settlement_stopped(&self) -> bool {
+        self.stop_settlement.load(Ordering::Acquire)
+    }
+
+    pub(super) fn restrict_app_actions(&self) {
+        self.app_read_only.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn app_actions_read_only(&self) -> bool {
+        self.app_read_only.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn progress(&self, now: Instant) -> Option<TurnProgress> {
+        let progress = self.progress.as_ref()?;
+        self.current().then(|| progress.progress(now)).flatten()
+    }
+
+    pub(crate) fn progress_changes(&self) -> Option<async_channel::Receiver<()>> {
+        self.progress.as_ref().map(|progress| progress.changes())
+    }
+
+    pub(crate) fn diagnostics(&self, now: Instant) -> Option<String> {
+        self.progress.as_ref()?.diagnostics(now)
     }
 
     /// Only the foreground provider and its checkpoint should inherit this turn's trace.
@@ -83,11 +140,11 @@ impl TurnLease {
     /// (checkpoint finish, final save, receipt). Stop then waits longer before
     /// it forces the turn to end.
     pub(crate) fn mark_finishing(&self) {
-        self.finishing.store(true, Ordering::Relaxed);
+        self.finishing.store(true, Ordering::Release);
     }
 
     pub(crate) fn finishing(&self) -> bool {
-        self.finishing.load(Ordering::Relaxed)
+        self.finishing.load(Ordering::Acquire)
     }
 
     /// No forced stop or newer turn has replaced this worker.
@@ -148,8 +205,16 @@ mod tests {
         // The view's clone sees the worker's mark; another turn's lease does not.
         let view = third.clone();
         assert!(!view.finishing());
+        view.request_stop();
+        assert!(!third.settlement_stopped());
         third.mark_finishing();
         assert!(view.finishing());
+        view.request_stop();
+        assert!(third.settlement_stopped());
+        third.restrict_app_actions();
+        assert!(view.app_actions_read_only());
         assert!(!second.finishing());
+        assert!(!second.settlement_stopped());
+        assert!(!second.app_actions_read_only());
     }
 }

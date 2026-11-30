@@ -137,7 +137,7 @@ use gpui::KeyBinding;
 use gpui::{App, Global, TitlebarOptions, WindowOptions, actions, point, prelude::*, px, size};
 use monocode_core::{store::Store, transcript::Transcript};
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -264,11 +264,18 @@ fn data_dir() -> PathBuf {
         });
     base.join("Monoptah Development")
 }
-// The packaged app runs this binary directly: a launcher that execs it changes the
-// process's pid version, and macOS then refuses its menu bar item. The bundle
-// records its data mode in Info.plist instead of passing a flag.
-fn bundle_uses_monocode_data() -> Option<bool> {
-    let exe = std::env::current_exe().ok()?;
+#[cfg(windows)]
+fn has_windows_install_marker(exe: &Path) -> bool {
+    exe.with_file_name("native-install.json").is_file()
+}
+
+fn bundle_uses_monocode_data(exe: &Path) -> Option<bool> {
+    #[cfg(windows)]
+    if has_windows_install_marker(exe) {
+        return Some(true);
+    }
+    // The macOS bundle records its data mode in Info.plist so it can launch
+    // the binary directly and retain its menu bar identity.
     let plist = std::fs::read_to_string(exe.parent()?.parent()?.join("Info.plist")).ok()?;
     plist_data_mode(&plist)
 }
@@ -357,8 +364,11 @@ fn main() {
     let mut fixture = false;
     let mut chat_fixture = false;
     let mut visual_fixture = false;
-    // Development stays separate; release builds use the installed app's data.
-    let mut use_monocode = bundle_uses_monocode_data().unwrap_or(!cfg!(debug_assertions));
+    let executable = std::env::current_exe().ok();
+    let mut use_monocode = executable
+        .as_deref()
+        .and_then(bundle_uses_monocode_data)
+        .unwrap_or(!cfg!(debug_assertions));
     let mut monocode_db = monocode_core::store::monocode_database();
     let mut check_data = false;
     let mut explicit_cwd = false;
@@ -564,8 +574,9 @@ fn main() {
         .run(move |cx: &mut App| {
             #[cfg(windows)]
             {
-                let installed = std::env::current_exe()
-                    .is_ok_and(|exe| exe.with_file_name("native-install.json").is_file());
+                let installed = executable
+                    .as_deref()
+                    .is_some_and(has_windows_install_marker);
                 let mut id = monocode_core::brand::NATIVE_APP_ID.to_owned();
                 let mut name = monocode_core::brand::NATIVE_PRODUCT.to_owned();
                 if !installed {
@@ -745,6 +756,26 @@ mod native_tests {
         assert_eq!(plist_data_mode(&plist("dev-data")), Some(false));
         assert_eq!(plist_data_mode(&plist("other")), None);
         assert_eq!(plist_data_mode("<dict></dict>"), None);
+    }
+    #[cfg(windows)]
+    #[test]
+    fn installed_windows_preview_selects_desktop_data_even_with_debug_assertions() {
+        let dir = std::env::temp_dir().join(monocode_core::mono::new_id());
+        let install = dir.join("install");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::create_dir(&install).unwrap();
+        let exe = install.join("monocode-gpui.exe");
+        assert_eq!(bundle_uses_monocode_data(&exe), None);
+
+        std::fs::write(
+            exe.with_file_name("native-install.json"),
+            r#"{"app_id":"com.monoptah.native","kind":"nsis"}"#,
+        )
+        .unwrap();
+        assert_eq!(bundle_uses_monocode_data(&exe), Some(true));
+        std::fs::remove_file(exe.with_file_name("native-install.json")).unwrap();
+        std::fs::remove_dir(install).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
     #[gpui::test]
     fn long_history_virtualizes_and_typing_does_not_rebuild_it(cx: &mut TestAppContext) {

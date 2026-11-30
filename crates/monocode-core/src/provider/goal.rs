@@ -6,8 +6,58 @@ use crate::agent::Settings;
 use crate::transcript::{GoalNotice, GoalPhase, Row};
 use serde_json::Value;
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+
+/// Reconcile recent Claude transcript entries by exact input UUID. A partial
+/// line, child conversation, or missing entry leaves the send unresolved.
+pub fn recover_claude_send_receipts(
+    cwd: &Path,
+    session: &str,
+    settings: &Settings,
+    attempts: &[&str],
+) -> Vec<String> {
+    const TAIL_BYTES: u64 = 8 * 1024 * 1024;
+    let scan = || {
+        let mut missing: std::collections::HashSet<&str> = attempts.iter().copied().collect();
+        let mut found = Vec::new();
+        if missing.is_empty() {
+            return Some(found);
+        }
+        let mut cursor = TranscriptCursor::for_session(cwd, session, settings)?;
+        let mut file = cursor.open().ok()?;
+        let start = file.metadata().ok()?.len().saturating_sub(TAIL_BYTES);
+        file.seek(SeekFrom::Start(start)).ok()?;
+        let mut reader = BufReader::new(file.take(TAIL_BYTES));
+        let mut line = Vec::new();
+        if start > 0 {
+            reader.read_until(b'\n', &mut line).ok()?;
+        }
+        while !missing.is_empty() {
+            line.clear();
+            if reader.read_until(b'\n', &mut line).ok()? == 0 || line.last() != Some(&b'\n') {
+                break;
+            }
+            let Ok(entry) = serde_json::from_slice::<Value>(&line) else {
+                continue;
+            };
+            if entry["sessionId"] == session
+                && entry["type"] == "user"
+                && entry["message"]["role"] == "user"
+                && entry["isSidechain"] != true
+            {
+                if let Some(id) = entry["uuid"]
+                    .as_str()
+                    .filter(|id| missing.remove::<str>(*id))
+                {
+                    found.push(id.to_owned());
+                }
+            }
+        }
+        Some(found)
+    };
+    scan().unwrap_or_default()
+}
 
 /// Recover a completion that predates the stream fix. A dated saved goal and
 /// a newer matching attachment are required, so an identical older goal is
@@ -252,6 +302,35 @@ mod tests {
     use std::{fs, io::Write, path::PathBuf};
 
     const SESSION: &str = "cf9168df-2021-4ef4-9d0c-1a0368d520e7";
+
+    #[test]
+    fn send_recovery_accepts_only_a_complete_main_user_entry_in_the_original_session() {
+        let turn = Turn::new();
+        let frame = |uuid: &str, session: &str, sidechain: bool| {
+            json!({"type":"user", "uuid":uuid, "sessionId":session, "isSidechain":sidechain,
+                "message":{"role":"user","content":"identical text"}})
+        };
+        fs::write(
+            &turn.transcript,
+            format!(
+                "{}\n{}\n{}\n{}",
+                frame("receipt", SESSION, false),
+                frame("wrong-session", "another-session", false),
+                frame("child", SESSION, true),
+                frame("truncated", SESSION, false),
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            recover_claude_send_receipts(
+                &turn.protocol.request.cwd,
+                SESSION,
+                &turn.protocol.request.settings,
+                &["receipt", "wrong-session", "child", "truncated", "missing"],
+            ),
+            ["receipt"]
+        );
+    }
 
     struct Turn {
         protocol: Protocol,

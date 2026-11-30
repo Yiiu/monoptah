@@ -9,6 +9,7 @@ use gpui::{
     Context, EventEmitter, FontWeight, Role, SharedString, Task, Window, div, prelude::*, px, rgb,
 };
 use monocode_core::checkpoint::{self, CheckpointFile, CheckpointStatus, Store};
+use monocode_core::turn_log::CheckpointOperation;
 
 /// The card shows this many files until expanded.
 const COLLAPSED: usize = 3;
@@ -166,9 +167,11 @@ impl SessionReview {
         self.generation += 1;
         let generation = self.generation;
         let (session, cwd) = (self.session.to_string(), self.cwd.clone());
-        let work = cx
-            .background_executor()
-            .spawn(async move { store.exclusive(|s| s.status(&session, &cwd)) });
+        let work = cx.background_executor().spawn(async move {
+            store.exclusive_in_checkout(CheckpointOperation::ReviewStatus, &session, &cwd, |s| {
+                s.status(&session, &cwd)
+            })
+        });
         self.refresh_task = Some(cx.spawn(async move |this, cx| {
             let status = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -210,7 +213,11 @@ impl SessionReview {
         let generation = self.generation;
         let (session, cwd) = (self.session.to_string(), self.cwd.clone());
         let work = cx.background_executor().spawn(async move {
-            store.exclusive(|s| match action {
+            let kind = match action {
+                Action::Keep => CheckpointOperation::Keep,
+                Action::Undo => CheckpointOperation::Undo,
+            };
+            store.exclusive_in_checkout(kind, &session, &cwd, |s| match action {
                 Action::Keep => s.keep(&session, &cwd, None),
                 Action::Undo => s.undo(&session, &cwd, None),
             })

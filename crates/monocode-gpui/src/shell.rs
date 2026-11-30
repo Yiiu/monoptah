@@ -1800,6 +1800,8 @@ impl Shell {
                 let visible = shown.contains(&id);
                 if visible {
                     v.load(cx);
+                } else {
+                    v.reset_dock_overrides(cx);
                 }
                 v.review
                     .update(cx, |review, cx| review.set_visible(visible, cx));
@@ -4964,7 +4966,7 @@ impl Shell {
             return;
         }
         if let Some(view) = self.workspace.active.and_then(|id| self.sessions.get(&id)) {
-            let focus = view.read(cx).input.read(cx).focus_handle(cx);
+            let focus = view.read(cx).active_composer_focus(cx);
             window.focus(&focus, cx);
         } else if self
             .workspace
@@ -5231,7 +5233,7 @@ impl Shell {
             .and_then(|id| self.sessions.get(&id))
         {
             self.review_focused = false;
-            window.focus(&view.read(cx).input.focus_handle(cx), cx);
+            window.focus(&view.read(cx).active_composer_focus(cx), cx);
         }
     }
 

@@ -154,15 +154,9 @@ impl Conversation {
             return div().into_any_element();
         };
         let width = self.composer_anchor.get().map(|bounds| bounds.size.width);
-        // Over a queued message or background tasks it tucks in behind them.
-        let inset = if self.follow_ups.state.messages.is_empty() && self.background.tasks.is_empty()
-        {
-            px(8.)
-        } else {
-            px(20.)
-        };
+        let inset = px(8.);
         let card_width = (width.unwrap_or_default() - inset * 2.).max(px(0.));
-        let frame = composer_shelf::frame(self.classic_layout).overflow_hidden();
+        let frame = composer_shelf::panel_frame(self.classic_layout).overflow_hidden();
         let card = self
             .review
             .update(cx, |review, cx| review.contents(frame, cx));

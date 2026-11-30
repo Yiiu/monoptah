@@ -42,6 +42,7 @@ fn update(status: impl Into<String>, finished: bool) -> Update {
         finished,
         reply_pending: false,
         unaccepted: None,
+        recovered_send: None,
     }
 }
 /// A terminal update that only carries an error message.
@@ -472,6 +473,7 @@ pub(crate) fn approvals(snapshot: &Value) -> Vec<Approval> {
                 // The host snapshot does not list the request's options, and its Cursor, Grok and
                 // Antigravity harnesses fall back to allow-always. A one-time allow cannot be promised.
                 can_allow_once: false,
+                can_deny_with_message: false,
             })
         })
         .collect()
@@ -991,7 +993,7 @@ pub(crate) fn run_with_client_mirrored(
                 );
                 match control.decision {
                     Decision::Allow | Decision::Session => next["decision"] = json!("allow"),
-                    Decision::Deny
+                    Decision::Deny | Decision::DenyWith(_)
                         if current_question
                             .as_ref()
                             .is_some_and(|q| q.id == control.id) =>
@@ -999,7 +1001,7 @@ pub(crate) fn run_with_client_mirrored(
                         next["type"] = json!("answer");
                         next["reply"] = json!({"kind":"skipped"});
                     }
-                    Decision::Deny => next["decision"] = json!("deny"),
+                    Decision::Deny | Decision::DenyWith(_) => next["decision"] = json!("deny"),
                     Decision::Answer(answers) => {
                         let question = current_question
                             .as_ref()

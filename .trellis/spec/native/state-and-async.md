@@ -138,18 +138,55 @@ long-lived processes directly from a view; go through the core service that owns
   instead of starting a worker, and `retired_sessions` records forced retires) and
   `runtime::stop_tests`.
 
-### Local turn diagnostics
+### Local turn progress and diagnostics
 
-Attach the diagnostic turn ID to the local lease before the worker can block, and keep it
-when Stop retires the worker. Emit the checkpoint and transport milestones where the
-operation takes place. Record the start before waiting and the completion after it returns.
-Only the successful write to the local Claude pipe establishes `prompt_written`.
-Protocol handshakes and assistant output have separate milestones.
+#### Scope and signatures
 
-Turn events use the core typed metadata API. The native file writer handles filesystem I/O
-off the caller's thread. Keep message bodies, command arguments, raw errors, environment
-values and raw stderr out of these events. See the troubleshooting table in
-[`docs/native/README.md`](../../../docs/native/README.md#diagnosing-a-stalled-local-claude-turn-on-windows).
+Local Claude and Codex Chat share observations between the UI and the Windows
+log. `TurnTrace::start_observed(session, kind, observer)` supplies a monotonic
+`Instant` and typed `Record` to each call of `observer`. The observer runs on
+the emitting thread and performs no I/O. The native log sink handles file I/O
+off that thread.
+
+`Conversation::turn_progress() -> Option<TurnProgress>` projects the current
+`TurnLease`. Its snapshot has `phase: TurnPhase`, `reason: Option<WaitReason>`,
+`since: Instant` and `diagnostics: bool`. Status surfaces render
+`WaitReason::label()` and invoke `Conversation::copy_turn_diagnostics(cx)` for
+the active or most recent failed turn. Mono, mirror and Host surfaces have
+their own activity paths.
+
+#### Contracts and validation
+
+| Observation | Result |
+| --- | --- |
+| Local Claude stdin successfully flushes | Record `PromptWritten`. The status describes the local write. |
+| Codex `turn/start` RPC succeeds and returns the matching turn ID | Record `CodexTurnAccepted`. Match Codex output against this accepted turn ID. |
+| Initialization frame, unrelated turn output or rejected start | A waiting phase continues until current-turn evidence or a terminal event. |
+| Correlated assistant output, question or approval | Record `FirstResponse`. The normal approval or question surface handles user input. |
+| Current stage persists for 2 s, or first response takes 60 s | Expose a wait reason and diagnostic action. Stopping appears immediately. |
+| Checkpoint gate timeout | Report the known holder operation and elapsed duration only when its acquisition preceded the missed deadline. Use `unknown` when attribution is unavailable. |
+| Superseded lease or terminal phase | Prevent prior progress from advancing the replacement turn. |
+
+The clipboard uses a bounded per-turn timeline of typed records. Include the
+session, turn, provider, phase, outcome and durations. Exclude message bodies,
+attachments, command arguments, raw errors, environment values and stderr.
+See the [troubleshooting table](../../../docs/native/README.md#diagnosing-a-stalled-local-claude-or-codex-turn-on-windows).
+
+#### Cases and required tests
+
+- Normal stages clear without showing a wait reason. Test a short transition and
+  an eligible stage at its threshold.
+- A sustained checkpoint wait reports the same milestone in Chat and diagnostics.
+  Test a blocked lookup or gate and ensure elapsed wait and execution remain distinct.
+- A late or unrelated frame must leave the active send's wait intact. Test Codex
+  same-thread interleaving, out-of-order current-turn output and lease supersession.
+- Failed spawn or flush must not create a delivery milestone. Assert that the
+  timeline remains payload-free.
+
+Use an accepted `turn/start` result to correlate evidence for the submitted Codex
+request. A `turn/started` notification can update parser state, and using that
+parser state as the acceptance ID makes unrelated same-thread output appear
+to answer the submitted request.
 
 ## Agent activity and turn receipts
 

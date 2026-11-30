@@ -67,6 +67,79 @@ impl Conversation {
     ) {
         self.app_environment = environment;
     }
+    fn has_local_goal_provider(&self) -> bool {
+        self.summary.provider == Kind::Claude.id()
+            && self.settings.mono.is_none()
+            && !self.is_remote()
+    }
+
+    pub(super) fn goal_available(&self) -> bool {
+        self.goal_advertised
+            && self.settings.pending_provider_switch.is_none()
+            && self.has_local_goal_provider()
+    }
+
+    pub(super) fn goal_active(&self, cx: &gpui::App) -> bool {
+        self.has_local_goal_provider()
+            && input::Command::leading(self.input.read(cx).content.trim_start())
+                == Some(input::Command::Goal)
+    }
+
+    pub(super) fn goal_command(&self, cx: &gpui::App) -> bool {
+        self.goal_active(cx)
+            || (self.has_local_goal_provider() && self.input.read(cx).content.trim() == "/goal")
+    }
+
+    pub(super) fn enter_goal(&mut self, condition: &str, cx: &mut Context<Self>) {
+        self.goal_open = false;
+        self.follow_ups.draft_selected = false;
+        self.clear_submitted_mode(cx);
+        self.input.update(cx, |input, cx| {
+            input.set_text(format!("/goal {condition}"), cx);
+        });
+    }
+
+    pub(super) fn toggle_goal(&mut self, cx: &mut Context<Self>) {
+        let text = self.input.read(cx).content.to_string();
+        if let Some(condition) = monocode_core::composer::consume_command(&text, "goal") {
+            if self.goal_active(cx) {
+                self.input
+                    .update(cx, |input, cx| input.set_text(condition.to_owned(), cx));
+            } else {
+                self.enter_goal(condition, cx);
+            }
+            return;
+        }
+        let body = input::Command::leading(&text).map_or(text.as_str(), |mode| {
+            text[mode.name().len() + 1..].trim_start()
+        });
+        self.enter_goal(body, cx);
+    }
+
+    pub(super) fn clear_goal(&mut self, cx: &mut Context<Self>) {
+        const CLEAR: &str = "/goal clear";
+        self.goal_open = false;
+        if self.busy || self.stopping {
+            if !self
+                .follow_ups
+                .state
+                .messages
+                .iter()
+                .any(|message| message.text.trim() == CLEAR)
+            {
+                let message = self.message(CLEAR.into(), Vec::new(), Some("goal".into()), cx);
+                self.insert_queue_message(message, 0, cx);
+            }
+        } else if !self.history_ready() {
+            // Defer the operation so the launch still isolates any newer draft files.
+            self.defer_history_action(Self::clear_goal, cx);
+        } else {
+            let message = self.message(CLEAR.into(), Vec::new(), Some("goal".into()), cx);
+            self.launch_message(message, cx);
+        }
+        cx.notify();
+    }
+
     pub(crate) fn enable_mode(&mut self, id: &str, cx: &mut Context<Self>) {
         let enabled = match id {
             "draft" => self.follow_ups.draft_selected,
@@ -523,14 +596,9 @@ impl Conversation {
         {
             return None;
         }
-        let mut card = div()
+        let mut card = composer_shelf::panel_frame(self.classic_layout)
             .id("orchestration-card")
-            .mb_2()
             .p_3()
-            .rounded_lg()
-            .border_1()
-            .border_color(tint(FUCHSIA_300, 0.2))
-            .bg(tint(FUCHSIA_300, 0.04))
             .flex()
             .flex_col()
             .gap_2()

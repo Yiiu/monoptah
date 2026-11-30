@@ -12,6 +12,7 @@ pub(crate) mod cloud_target;
 #[cfg(test)]
 mod cloud_target_tests;
 mod commands;
+mod composer_dock;
 mod composer_draft;
 pub(crate) mod composer_features;
 mod composer_shelf;
@@ -45,6 +46,7 @@ mod stop_transport_test;
 #[cfg(test)]
 mod submission_tests;
 mod title;
+mod turn_status;
 mod worktree_naming;
 use crate::composer_box::COMPOSER_RADIUS;
 use crate::{
@@ -245,6 +247,12 @@ pub(crate) struct Conversation {
     folder_selected: bool,
     follow_ups: follow_up::FollowUps,
     background: background_tasks::BackgroundTasks,
+    dock_budget: Option<f32>,
+    dock_toolbar_width: Option<composer_dock::ToolbarWidth>,
+    dock_overrides: composer_dock::DockOverrides,
+    dock_status: Option<Entity<composer_dock::StatusLine>>,
+    dock_turn_started_at: Option<Instant>,
+    dock_disclosures: composer_dock::DockDisclosures,
     changes: changes_shelf::ChangesShelf,
     attachments: Vec<std::path::PathBuf>,
     pending_attachments: Vec<std::path::PathBuf>,
@@ -317,6 +325,8 @@ pub(crate) struct Conversation {
     retire_test_processes: bool,
     /// The running local turn's lease: shows when its worker is past the provider.
     turn_lease: Option<crate::runtime::TurnLease>,
+    turn_progress_task: Option<gpui::Task<()>>,
+    last_turn_diagnostics: Option<crate::runtime::TurnLease>,
     notification_cancelled: bool,
     /// The store's saved-draft flag, until the conversation loads its own.
     pub(crate) draft_hint: bool,
@@ -375,6 +385,7 @@ pub(crate) struct Conversation {
     goal_anchor: AnchorSlot,
     /// The goal shelf's full-condition popover is open.
     goal_open: bool,
+    goal_advertised: bool,
     composer_motion: ComposerMotion,
     narrow: bool,
     // A split or review pane sits beside this chat; only then does a narrow
@@ -845,6 +856,12 @@ impl Conversation {
             folder_selected: false,
             follow_ups: Default::default(),
             background: Default::default(),
+            dock_budget: None,
+            dock_toolbar_width: None,
+            dock_overrides: Default::default(),
+            dock_status: None,
+            dock_turn_started_at: None,
+            dock_disclosures: Default::default(),
             changes: Default::default(),
             attachments: Vec::new(),
             pending_attachments: Vec::new(),
@@ -893,6 +910,8 @@ impl Conversation {
             #[cfg(test)]
             retire_test_processes: false,
             turn_lease: None,
+            turn_progress_task: None,
+            last_turn_diagnostics: None,
             notification_cancelled: false,
             draft_hint: false,
             model: std::env::var(format!(
@@ -939,6 +958,7 @@ impl Conversation {
             git_action_anchor: AnchorSlot::default(),
             goal_anchor: AnchorSlot::default(),
             goal_open: false,
+            goal_advertised: false,
             session_edits: Vec::new(),
             session_git: Default::default(),
             session_unpushed: false,
@@ -1029,6 +1049,8 @@ impl Conversation {
         let id = self.summary.id;
         let mono = self.settings.mono.is_some();
         let summary = self.summary.clone();
+        let recover_sends = !mono && !self.busy;
+        let environment = self.settings.environment.clone();
         let anchor = self.history_preparation_anchor(cx);
         let preview = self.load_history_preview(cx);
         let recover_goal = (summary.provider == Kind::Claude.id() && !self.busy)
@@ -1041,6 +1063,9 @@ impl Conversation {
         let work = cx.background_executor().spawn(async move {
             preview.await;
             let settings = locked(&store).and_then(|s| s.agent_settings(id));
+            if recover_sends {
+                history::reconcile_claude_sends(&store, &summary, &environment);
+            }
             let context = crate::runtime::restored_context(
                 &store,
                 &summary,
@@ -1101,16 +1126,25 @@ impl Conversation {
                 context,
                 locked(&store).and_then(|s| s.follow_ups(id)),
                 locked(&store).and_then(|s| s.history_before(id)),
+                summary.provider == Kind::Claude.id()
+                    && locked(&store).is_ok_and(|store| {
+                        crate::runtime::persisted_command_names(&store, Kind::Claude)
+                            .iter()
+                            .any(|command| command == "goal")
+                    }),
             )
         });
         cx.spawn(async move |this, cx| {
-            let (result, settings, context, follow_ups, before) = work.await;
+            let (result, settings, context, follow_ups, before, goal_advertised) = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.finish_history_preview(
                     result.as_ref().ok().map(|(history, _, _)| history),
                     cx,
                 );
                 this.loading = false;
+                if this.summary.provider == Kind::Claude.id() && !this.busy {
+                    this.goal_advertised = goal_advertised;
+                }
                 this.context = context.ok().flatten();
                 match follow_ups {
                     Ok(state) => {
@@ -1369,7 +1403,8 @@ impl Conversation {
         if !self.loaded || (self.preparing_worktree && !self.busy && !self.stopping) {
             return;
         }
-        if self.draft_active(cx) {
+        let goal = self.goal_command(cx);
+        if !goal && self.draft_active(cx) {
             self.save_message_draft(cx);
             return;
         }
@@ -1384,7 +1419,7 @@ impl Conversation {
             return;
         }
         if self.attaching
-            || (!self.input.read(cx).has_message_text() && self.attachments.is_empty())
+            || (!self.input.read(cx).has_message_text() && (goal || self.attachments.is_empty()))
         {
             return;
         }
@@ -1399,13 +1434,23 @@ impl Conversation {
             .map(str::to_owned)
             .unwrap_or(raw);
         self.folder_selected = false;
-        let prompt = self.consume_mode_command(raw, cx);
+        let prompt = if goal {
+            self.settings.plan = false;
+            self.settings.operator = false;
+            self.settings.orchestrator = false;
+            self.follow_ups.draft_selected = false;
+            raw
+        } else {
+            self.consume_mode_command(raw, cx)
+        };
         if prompt.trim().is_empty() && self.attachments.is_empty() {
             return;
         }
         self.completion
             .update(cx, |completion, cx| completion.dismiss(cx));
-        let mode = if self.settings.orchestrator {
+        let mode = if goal {
+            Some("goal")
+        } else if self.settings.orchestrator {
             Some("orchestrator")
         } else if self.settings.plan {
             Some("plan")
@@ -1483,7 +1528,16 @@ impl Conversation {
         {
             return None;
         }
-        let mode = self.settings.orchestrator || self.settings.plan || self.settings.operator;
+        let mode = self.settings.orchestrator
+            || self.settings.plan
+            || self.settings.operator
+            || self.goal_command(cx)
+            || matches!(
+                input::Command::leading(self.input.read(cx).content.trim_start()),
+                Some(
+                    input::Command::Plan | input::Command::Operator | input::Command::Orchestrator
+                )
+            );
         Some(
             if self.busy && !mode && self.steers_follow_up(alternate, cx) {
                 ("Steer", "queue-steer")
@@ -1516,12 +1570,13 @@ impl Conversation {
                 this.goal_open = !this.goal_open;
                 cx.notify();
             };
-        let focusable = |button: gpui::Stateful<gpui::Div>| {
-            button
-                .tab_index(0)
-                .focus_visible(|s| s.border_2().border_color(content(0.8)))
+        let focusable = composer_dock::focus_dock_action;
+        let clear_label = if self.busy || self.stopping {
+            "Clear after this turn"
+        } else {
+            "Clear goal"
         };
-        let can_clear = !self.busy && !self.stopping;
+        let edit_condition = condition.clone();
         let summary = div()
             .id("goal-state")
             .map(focusable)
@@ -1554,35 +1609,32 @@ impl Conversation {
                     .child(condition.lines().collect::<Vec<_>>().join(" ")),
             )
             .on_click(cx.listener(toggle));
-        let card = composer_shelf::card("goal-card", self.classic_layout)
-            .debug_selector(|| "goal-card".into())
+        let card = composer_dock::dock_row(composer_dock::GOAL_HEIGHT)
+            .id("dock-goal")
+            .debug_selector(|| "dock-goal".into())
+            .role(Role::Group)
+            .aria_label(label)
             .relative()
-            .bg(gpui::transparent_black())
-            .flex()
-            .items_center()
             .gap_1()
-            .child(composer_material(gpui::Corners {
-                top_left: px(composer_shelf::RADIUS - 1.),
-                top_right: px(composer_shelf::RADIUS - 1.),
-                ..Default::default()
-            }))
             .child(self.goal_anchor.probe())
             .child(summary)
+            .when(self.goal_available(), |row| {
+                row.child(
+                    icon_button("goal-edit", "Edit goal", "pencil-edit")
+                        .map(focusable)
+                        .debug_selector(|| "goal-edit".into())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.enter_goal(&edit_condition, cx);
+                            window.focus(&this.input.focus_handle(cx), cx);
+                        })),
+                )
+            })
             .child(
-                icon_button_enabled("goal-clear", "Clear goal", "trash", can_clear)
+                icon_button("goal-clear", clear_label, "trash")
+                    .map(focusable)
                     .debug_selector(|| "goal-clear".into())
-                    .when(!can_clear, |d| {
-                        d.cursor_default()
-                            .aria_description("You can clear the goal after this turn ends.")
-                    })
-                    .when(can_clear, |d| {
-                        focusable(d).on_click(cx.listener(|this, _, _, cx| {
-                            if !this.busy && !this.stopping {
-                                this.goal_open = false;
-                                this.launch_prompt("/goal clear".into(), cx);
-                            }
-                        }))
-                    }),
+                    .tooltip(move |_, cx| cx.new(|_| cloud_panel::Tip(clear_label.into())).into())
+                    .on_click(cx.listener(|this, _, _, cx| this.clear_goal(cx))),
             )
             .child(
                 icon_button("goal-expand", "View full goal", "maximize")
@@ -1591,11 +1643,7 @@ impl Conversation {
                     .aria_expanded(self.goal_open)
                     .on_click(cx.listener(toggle)),
             );
-        Some(
-            composer_shelf::shelf("goal-shelf")
-                .child(card)
-                .into_any_element(),
-        )
+        Some(card.into_any_element())
     }
     /// The full goal condition, opened from the summary or expand button.
     fn goal_popover(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1703,6 +1751,7 @@ impl Conversation {
         };
         let lease = crate::runtime::TurnLease::claim(&self.store, self.summary.id, provider);
         self.turn_lease = Some(lease.clone());
+        self.last_turn_diagnostics = None;
         self.settings.usage_limit = None;
         self.attach_account(cx);
         let worktree_message = if prompt.trim().is_empty() {
@@ -1869,6 +1918,7 @@ impl Conversation {
         #[cfg(not(test))]
         let tx = Some(tx);
         if let Some(tx) = tx {
+            self.observe_turn_progress(&lease, optimistic_start, generation, cx);
             cx.background_executor()
                 .spawn(async move {
                     crate::runtime::remote::run_without_waking(no_wake, || {
@@ -1925,6 +1975,11 @@ impl Conversation {
                             cx.emit(SessionChanged);
                         }
                         if let Some(commands) = update.commands.filter(|_| source_selected) {
+                            if this.summary.provider == Kind::Claude.id() {
+                                this.goal_advertised = commands.iter().any(|command| {
+                                    command.source == Kind::Claude && command.invocation == "goal"
+                                });
+                            }
                             this.completion.update(cx, |completion, cx| {
                                 completion.set_native_commands(commands, cx)
                             });
@@ -1971,6 +2026,9 @@ impl Conversation {
                             } else if this.follow_ups.sending.as_ref() == Some(&message.id) {
                                 this.fail_follow_up(&message.id, update.status.clone(), cx);
                             }
+                        }
+                        if let Some(message) = update.recovered_send {
+                            this.restore_unsettled_send(*message, cx);
                         }
                         this.transcript.update(cx, |v, cx| {
                             if woke {
@@ -2175,6 +2233,7 @@ impl Conversation {
         }
         self.summary.updated_at = monocode_core::time::now_ms();
         self.busy = false;
+        self.dock_turn_started_at = None;
         self.stopping = false;
         if reply_pending {
             self.watch_reply_save(
@@ -2201,7 +2260,7 @@ impl Conversation {
             if !stopping && self.status == "Ready" {
                 self.follow_ups.state.paused = false;
                 for message in &mut self.follow_ups.state.messages {
-                    if !message.delivery_unconfirmed() {
+                    if !message.delivery_unconfirmed() && !message.requires_explicit_retry() {
                         message.error = None;
                     }
                 }
@@ -2229,7 +2288,15 @@ impl Conversation {
         self.cancel_questions(cx);
         self.controls = None;
         // No turn runs now: a later Stop (a compaction) must not read this lease.
-        self.turn_lease = None;
+        self.turn_progress_task = None;
+        let lease = self.turn_lease.take();
+        self.last_turn_diagnostics = lease.filter(|lease| {
+            self.status != "Ready"
+                && lease.progress_changes().is_some()
+                && self.settings.mono.is_none()
+        });
+        self.transcript
+            .update(cx, |view, cx| view.prompt_delivery_status(None, cx));
         self.transcript.update(cx, |v, cx| v.streaming(false, cx));
         // The runtime saved the receipt's stop; settings save the
         // view's copy next, so it must agree.
@@ -2278,6 +2345,7 @@ impl Conversation {
             self.composer_motion.capture(self.composer_anchor.get());
         }
         self.busy = true;
+        self.dock_turn_started_at = Some(Instant::now());
         self.agent_turn = None;
         self.agent_event_at = monocode_core::time::now_ms();
         self.agent_outcome = None;
@@ -2890,6 +2958,10 @@ impl Conversation {
                 "thinking" => {
                     self.settings.thinking = Some(!self.settings.thinking.unwrap_or(false))
                 }
+                "goal" if self.goal_available() => {
+                    self.toggle_goal(cx);
+                    return;
+                }
                 "plan" | "operator" | "orchestrator" | "draft" => {
                     self.toggle_mode(id, cx);
                     return;
@@ -3331,12 +3403,25 @@ impl Conversation {
             }
             // Composer.tsx's plus menu with native mode and attachment actions.
             ComposerMenu::Add => {
-                let mut items = vec![MenuItem::Header("Add to message".into())];
+                let mut items = vec![
+                    MenuItem::Header("Add to message".into()),
+                    MenuAction::new("upload", "Upload file")
+                        .icon("file-add")
+                        .description("Attach files or images")
+                        .into(),
+                ];
+                if self.goal_available() {
+                    items.push(
+                        MenuAction::new("goal", "Goal")
+                            .icon(input::Command::Goal.icon())
+                            .icon_color(accent_color())
+                            .description("Keep working until a condition is met")
+                            .checked(self.goal_active(cx))
+                            .into(),
+                    );
+                }
                 items.extend(
                     [
-                        MenuAction::new("upload", "Upload file")
-                            .icon("file-add")
-                            .description("Attach files or images"),
                         MenuAction::new("plan", "Plan mode")
                             .icon("ai-idea")
                             .icon_color(tint(YELLOW_300, 0.8))
@@ -3552,7 +3637,7 @@ impl Conversation {
             self.close_menu(window, cx);
             return true;
         }
-        false
+        self.dismiss_visible_approval(cx)
     }
     pub(crate) fn stop_if_busy(&mut self, cx: &mut Context<Self>) {
         if self.cancel_edit_last_turn(cx) {
@@ -3567,7 +3652,7 @@ impl Conversation {
             return;
         }
         if let Some(lease) = &self.turn_lease {
-            lease.record(monocode_core::turn_log::Phase::StopRequested);
+            lease.request_stop();
         }
         self.stopping = true;
         self.agent_outcome = Some(monocode_core::agent_status::Outcome::Interrupted);
@@ -3710,6 +3795,7 @@ impl Conversation {
         Some(runner)
     }
     fn composer(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        self.send_alternate = window.modifiers().secondary();
         let radius = COMPOSER_RADIUS;
         let command = if self.follow_ups.draft_selected {
             Some(input::Command::Draft)
@@ -3736,7 +3822,11 @@ impl Conversation {
             Vec::new()
         };
         let input = self.input.read(cx);
-        let has_value = input.has_message_text() || !self.attachments.is_empty();
+        let has_value =
+            input.has_message_text() || (!self.goal_active(cx) && !self.attachments.is_empty());
+        let toolbar_width = self.dock_toolbar_width.unwrap_or_else(|| {
+            composer_dock::ToolbarWidth::from_available(window.viewport_size().width.as_f32() - 36.)
+        });
         self.completion.update(cx, |completion, cx| {
             completion.set_cwd(
                 self.settings
@@ -3773,48 +3863,10 @@ impl Conversation {
             .children(menu)
             .children(self.model_list_popover(cx))
             .children(self.orchestration_card(cx))
-            .children(if self.is_remote() { None } else { self.usage_notice(false, cx) })
             .child(self.changes_shelf(window, cx))
-            .child(self.background_shelf(window, cx))
             .child(self.cloud_target_panel(window, cx))
-            .children(self.remote_notice(cx))
-            .children(self.cloud_sync_notice(cx))
-            .children(self.move_notice(cx))
-            .children(self.goal_shelf(cx))
             .children(self.goal_popover(cx))
             .child(self.cloud_start_panel(cx))
-            .child(self.message_queue(window, cx))
-            .children(if self.is_remote() { None } else { self.auth_notice(cx) })
-            .when(self.settings.worktree_removed,|d|d.child(div().mb_2().p_3().rounded_lg().border_1().border_color(content(0.1)).flex().items_center().gap_3().text_size(px(12.)).child(div().flex_1().child("Worktree deleted. Select a branch or worktree to continue this conversation.")).child(tool_pill("reattach-worktree","Select worktree").child("Select worktree").on_click(cx.listener(|this,_,window,cx|this.open_git(GitMode::Worktree,window,cx))))))
-            .when_some(self.settings.handoff.clone(), |d, handoff| {
-                d.child(
-                    div()
-                        .mb(px(6.))
-                        .px(px(12.))
-                        .py(px(8.))
-                        .rounded(px(10.))
-                        .bg(content(0.05))
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .text_size(px(12.))
-                        .text_color(content(0.7))
-                        .child(icon("response-handoff", 14.))
-                        .child(div().min_w_0().flex_1().child(format!(
-                            "Handoff from {} · Add your next instruction below",
-                            Kind::from_id(&handoff.from).label()
-                        )))
-                        .child(
-                            tool_pill("dismiss-handoff", "Dismiss handoff")
-                                .child(icon("close", 12.))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.settings.handoff = None;
-                                    this.save_settings(cx);
-                                    cx.notify();
-                                })),
-                        ),
-                )
-            })
             .when_some(self.git_picker.clone(), |d, picker| {
                 let anchor = if picker.read(cx).mode() == GitMode::Worktree {
                     self.workspace_anchor.clone()
@@ -3857,11 +3909,11 @@ impl Conversation {
                 })
                 .child(open.picker.clone())
             }))
-            .child(self.approval_shelf(window, cx))
             .child(
                 div()
                     .id("composer-box")
                     .debug_selector(|| "composer-box".into())
+                    .on_modifiers_changed(cx.listener(Self::update_send_alternate))
                     .capture_action(cx.listener(|this, _: &input::Paste, _, cx| {
                         if this.paste_attachments(cx) {
                             cx.stop_propagation();
@@ -3870,137 +3922,188 @@ impl Conversation {
                     .relative()
                     .rounded(px(radius))
                     .border_1()
-                    .border_color(composer_border(self.input.focus_handle(cx).is_focused(window)))
+                    .border_color(composer_border(
+                        self.input.focus_handle(cx).is_focused(window),
+                    ))
                     .shadow(composer_shadow())
-                    .when(self.file_drag, |d| d.border_color(accent_color().opacity(0.6)))
+                    .when(self.file_drag, |d| {
+                        d.border_color(accent_color().opacity(0.6))
+                    })
                     .flex()
                     .flex_col()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        // Keep a focus-tracking ancestor from taking focus back.
-                        cx.listener(|this, _, window, cx| {
-                            window.focus(&this.input.focus_handle(cx), cx);
-                            window.prevent_default();
-                        }),
-                    )
                     .child(self.completion.read(cx).composer_probe())
                     .child(self.btw_home.0.probe())
                     .child(composer_surface(radius))
-                    .children(self.attachment_chips(cx))
+                    .children(self.dock_sections(window, cx))
                     .child(
                         div()
-                            .px_3()
-                            .pt(px(10.))
-                            .pb(px(14.))
-                            .child(self.completion.clone()),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(|| "composer-toolbar".into())
                             .flex()
-                            .items_center()
-                            .gap_1()
-                            .px_2()
-                            .pb(px(10.))
+                            .flex_col()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                // Keep a focus-tracking ancestor from taking focus back.
+                                cx.listener(|this, _, window, cx| {
+                                    window.focus(&this.input.focus_handle(cx), cx);
+                                    window.prevent_default();
+                                }),
+                            )
+                            .children(self.attachment_chips(cx))
                             .child(
-                                tool_pill("composer-add", "Add files or choose a mode")
-                                    .aria_expanded(self.menu_is(ComposerMenu::Add))
-                                    .when(self.menu_is(ComposerMenu::Add), |d| d.bg(content(0.2)))
-                                    .child(self.add_anchor.probe())
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.toggle_menu(ComposerMenu::Add, window, cx)
-                                    }))
-                                    .w(px(26.))
-                                    .justify_center()
-                                    .text_color(content(0.5))
-                                    .child(
-                                        icon("plus", 14.)
-                                            .text_color(content(0.5))
-                                            .group_hover("composer-add", |s| {
-                                                s.text_color(content(1.))
-                                            }),
-                                    ),
+                                div()
+                                    .id("composer-field")
+                                    .debug_selector(|| "composer-field".into())
+                                    .px_3()
+                                    .pt(px(10.))
+                                    .pb(px(14.))
+                                    .child(self.completion.clone()),
                             )
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
+                                    .debug_selector(|| "composer-toolbar".into())
+                                    .relative()
+                                    .child(self.dock_toolbar_probe(cx))
                                     .flex()
                                     .items_center()
                                     .gap_1()
+                                    .px_2()
+                                    .pb(px(10.))
                                     .child(
-                                        tool_pill("composer-model", "Model")
-                                            .min_w_0()
-                                            .max_w(px(220.))
-                                            .flex_shrink(1.)
-                                            .aria_label(format!(
-                                                "{}, {}{}",
-                                                kind.label(),
-                                                self.model_label(),
-                                                trigger_effort
-                                                    .as_ref()
-                                                    .map(|effort| format!(", effort {effort}"))
-                                                    .unwrap_or_default()
-                                            ))
-                                            .child(self.model_anchor.probe())
-                                            .aria_expanded(self.menu_is(ComposerMenu::Model) || self.menu_is(ComposerMenu::Recent) || self.mono_ui.models.is_some())
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.toggle_menu(ComposerMenu::Model, window, cx)
-                                            }))
-                                            .on_mouse_down(
-                                                MouseButton::Right,
-                                                cx.listener(|this, _, window, cx| {
-                                                    cx.stop_propagation();
-                                                    this.open_recent_models(window, cx)
-                                                }),
-                                            )
-                                            .child(provider_icon(&self.summary.provider, 16.))
-                                            .child(pill_label(self.model_label()))
-                                            .when_some(trigger_effort, |d, effort| {
-                                                d.child(
-                                                    div()
-                                                        .debug_selector(|| "composer-model-effort".into())
-                                                        .flex_shrink_0()
-                                                        .text_size(px(11.))
-                                                        .text_color(content(0.5))
-                                                        .child(effort),
-                                                )
+                                        tool_pill("composer-add", "Add files or choose a mode")
+                                            .aria_expanded(self.menu_is(ComposerMenu::Add))
+                                            .when(self.menu_is(ComposerMenu::Add), |d| {
+                                                d.bg(content(0.2))
                                             })
-                                            .when(trigger_fast, |d| {
-                                                d.child(fast_bolt())
-                                            })
-                                            .child(icon("chevron-down", 12.)),
-                                    )
-                                    .children(controls)
-                                    .child(
-                                        tool_pill("composer-access", "Access")
-                                            .aria_label(format!(
-                                                "Access, {}",
-                                                self.settings.access.label()
-                                            ))
-                                            .aria_expanded(self.menu_is(ComposerMenu::Access))
-                                            .child(self.access_anchor.probe())
+                                            .child(self.add_anchor.probe())
                                             .on_click(cx.listener(|this, _, window, cx| {
-                                                this.toggle_menu(ComposerMenu::Access, window, cx)
+                                                this.toggle_menu(ComposerMenu::Add, window, cx)
                                             }))
+                                            .w(px(26.))
+                                            .justify_center()
+                                            .text_color(content(0.5))
                                             .child(
-                                                icon(access_icon(self.settings.access), 14.)
-                                                    .text_color(access_color(
-                                                        self.settings.access,
-                                                    )),
+                                                icon("plus", 14.)
+                                                    .text_color(content(0.5))
+                                                    .group_hover("composer-add", |s| {
+                                                        s.text_color(content(1.))
+                                                    }),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .child(
+                                                tool_pill("composer-model", "Model")
+                                                    .min_w_0()
+                                                    .max_w(px(220.))
+                                                    .flex_shrink(1.)
+                                                    .aria_label(format!(
+                                                        "{}, {}{}",
+                                                        kind.label(),
+                                                        self.model_label(),
+                                                        trigger_effort
+                                                            .as_ref()
+                                                            .map(|effort| format!(
+                                                                ", effort {effort}"
+                                                            ))
+                                                            .unwrap_or_default()
+                                                    ))
+                                                    .child(self.model_anchor.probe())
+                                                    .aria_expanded(
+                                                        self.menu_is(ComposerMenu::Model)
+                                                            || self.menu_is(ComposerMenu::Recent)
+                                                            || self.mono_ui.models.is_some(),
+                                                    )
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.toggle_menu(
+                                                            ComposerMenu::Model,
+                                                            window,
+                                                            cx,
+                                                        )
+                                                    }))
+                                                    .on_mouse_down(
+                                                        MouseButton::Right,
+                                                        cx.listener(|this, _, window, cx| {
+                                                            cx.stop_propagation();
+                                                            this.open_recent_models(window, cx)
+                                                        }),
+                                                    )
+                                                    .child(provider_icon(
+                                                        &self.summary.provider,
+                                                        16.,
+                                                    ))
+                                                    .child(pill_label(self.model_label()))
+                                                    .when_some(trigger_effort, |d, effort| {
+                                                        d.child(
+                                                            div()
+                                                                .debug_selector(|| {
+                                                                    "composer-model-effort".into()
+                                                                })
+                                                                .flex_shrink_0()
+                                                                .text_size(px(11.))
+                                                                .text_color(content(0.5))
+                                                                .child(effort),
+                                                        )
+                                                    })
+                                                    .when(trigger_fast, |d| d.child(fast_bolt()))
+                                                    .child(icon("chevron-down", 12.)),
                                             )
-                                            .child(pill_label(self.settings.access.label()))
-                                            .child(icon("chevron-down", 12.)),
-                                    ),
-                            )
-                            .child(self.action(has_value, window, cx)),
+                                            .children(controls)
+                                            .child(
+                                                tool_pill("composer-access", "Access")
+                                                    .aria_label(format!(
+                                                        "Access, {}",
+                                                        self.settings.access.label()
+                                                    ))
+                                                    .aria_expanded(
+                                                        self.menu_is(ComposerMenu::Access),
+                                                    )
+                                                    .child(self.access_anchor.probe())
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.toggle_menu(
+                                                            ComposerMenu::Access,
+                                                            window,
+                                                            cx,
+                                                        )
+                                                    }))
+                                                    .child(
+                                                        icon(
+                                                            access_icon(self.settings.access),
+                                                            14.,
+                                                        )
+                                                        .text_color(access_color(
+                                                            self.settings.access,
+                                                        )),
+                                                    )
+                                                    .when(
+                                                        toolbar_width
+                                                            != composer_dock::ToolbarWidth::Icons,
+                                                        |d| {
+                                                            d.child(pill_label(
+                                                                self.settings.access.label(),
+                                                            ))
+                                                            .child(icon("chevron-down", 12.))
+                                                        },
+                                                    ),
+                                            ),
+                                    )
+                                    .child(self.toolbar_action(
+                                        has_value,
+                                        toolbar_width,
+                                        window,
+                                        cx,
+                                    )),
+                            ),
                     )
                     .children(self.attachment_drop_overlay(12.)),
             )
-            .children(runner.map(|runner| {
-                runner.cached(crate::composer_runner::Runner::placement())
-            }))
+            .children(
+                runner.map(|runner| runner.cached(crate::composer_runner::Runner::placement())),
+            )
             .child(self.workspace_bar(cx))
             .into_any_element()
     }
@@ -4158,28 +4261,6 @@ impl Conversation {
                                 })),
                         )
                     })
-                    .when(
-                        self.status != "Ready"
-                            && !(self.cloud_start_blocks()
-                                && self.status == "Loading conversation…")
-                            && !self.busy
-                            && !self.loading
-                            && self.settings.usage_limit.is_none(),
-                        |d| {
-                            d.child(
-                                div()
-                                    .id("provider-status")
-                                    .debug_selector(|| "provider-status".into())
-                                    .role(Role::Status)
-                                    .aria_label(self.status.clone())
-                                    .max_w(px(220.))
-                                    .truncate()
-                                    .text_size(px(11.))
-                                    .text_color(content(0.45))
-                                    .child(self.status.clone()),
-                            )
-                        },
-                    )
                     .when(show_context, |d| {
                         d.child(
                             div()
@@ -4232,19 +4313,46 @@ impl Conversation {
             )
     }
 
+    fn update_send_alternate(
+        &mut self,
+        event: &gpui::ModifiersChangedEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let alternate = event.modifiers.secondary();
+        if std::mem::replace(&mut self.send_alternate, alternate) != alternate
+            && self.follow_up_action(alternate, cx).is_some()
+        {
+            cx.notify();
+        }
+    }
+
     // ComposerAction: a solid submit, dimmed while empty; Stop while busy.
     fn action(&self, has_value: bool, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.toolbar_action(has_value, composer_dock::ToolbarWidth::Compact, window, cx)
+    }
+    fn toolbar_action(
+        &self,
+        has_value: bool,
+        toolbar_width: composer_dock::ToolbarWidth,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let busy = self.responding() && !has_value;
-        let draft = self.draft_active(cx);
-        let modifiers = window.modifiers();
-        let alternate = if cfg!(target_os = "macos") {
-            modifiers.platform
-        } else {
-            modifiers.control
-        };
-        let follow_up = (has_value && !draft)
+        let goal = self.goal_active(cx);
+        let draft = !goal && self.draft_active(cx);
+        let alternate = window.modifiers().secondary();
+        let follow_up = (has_value && !draft && !goal)
             .then(|| self.follow_up_action(alternate, cx))
             .flatten();
+        let hint = if toolbar_width == composer_dock::ToolbarWidth::Full {
+            follow_up
+                .zip(self.follow_up_action(!alternate, cx))
+                .filter(|(current, alternate)| current != alternate)
+                .map(|(_, (label, _))| composer_dock::send_hint(label, alternate))
+        } else {
+            None
+        };
         // A stopped workspace turns Send into Resume, with or without a prompt.
         let resume = if busy { None } else { self.cloud_resume_tip() };
         let cloud_send = resume.clone().or_else(|| self.cloud_send_tip(has_value));
@@ -4264,14 +4372,20 @@ impl Conversation {
                 "Stop"
             } else if resume.is_some() {
                 "Resume"
+            } else if goal {
+                "Set goal"
             } else if draft {
                 "Save draft"
             } else {
                 follow_up.map_or("Send", |(label, _)| label)
             },
-            glyph: follow_up.map_or("send", |(_, glyph)| glyph),
+            glyph: if goal {
+                input::Command::Goal.icon()
+            } else {
+                follow_up.map_or("send", |(_, glyph)| glyph)
+            },
             stop: busy,
-            expanded: !busy && (has_value || resume.is_some()),
+            expanded: !busy && (has_value || resume.is_some() || goal),
         };
         let frame = self.send_morph.borrow_mut().frame(
             face,
@@ -4281,28 +4395,14 @@ impl Conversation {
         if frame.moving {
             window.request_animation_frame();
         }
-        crate::send_morph::button("send-or-stop", face, &frame, enabled)
+        let button = crate::send_morph::button("send-or-stop", face, &frame, enabled)
             .when_some(cloud_send, |d, (tip, _)| {
                 d.aria_label(tip.clone())
                     .tooltip(move |_, cx| cx.new(|_| cloud_panel::Tip(tip.clone())).into())
             })
-            // Holding ⌘ (Ctrl elsewhere) flips Queue and Steer; redraw so the
-            // label rolls to it while the key is down.
-            // Only ⌘'s own changes matter, and only while it changes the action.
-            .on_modifiers_changed(cx.listener(
-                |this, event: &gpui::ModifiersChangedEvent, _, cx| {
-                    let alternate = if cfg!(target_os = "macos") {
-                        event.modifiers.platform
-                    } else {
-                        event.modifiers.control
-                    };
-                    if std::mem::replace(&mut this.send_alternate, alternate) != alternate
-                        && this.follow_up_action(alternate, cx).is_some()
-                    {
-                        cx.notify();
-                    }
-                },
-            ))
+            .when(self.settings.mono.is_some(), |button| {
+                button.on_modifiers_changed(cx.listener(Self::update_send_alternate))
+            })
             .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
                 if !enabled {
                     return;
@@ -4310,12 +4410,7 @@ impl Conversation {
                 if busy {
                     this.stop(cx);
                 } else {
-                    let modifiers = event.modifiers();
-                    let alternate = if cfg!(target_os = "macos") {
-                        modifiers.platform
-                    } else {
-                        modifiers.control
-                    };
+                    let alternate = event.modifiers().secondary();
                     // The click is the user's own hand: it may resume a stopped workspace.
                     this.note_user_input();
                     this.user_send = true;
@@ -4324,7 +4419,14 @@ impl Conversation {
                     this.resume_click = false;
                     this.user_send = false;
                 }
-            }))
+            }));
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap_2()
+            .children(hint)
+            .child(button)
     }
     // EmptySession.tsx: the composer centred under its question, or resting
     // where it will dock once a neighbouring pane squeezes it narrower than
@@ -4361,6 +4463,7 @@ impl Conversation {
         self.attachment_drop_target("empty-session", cx)
             .relative()
             .size_full()
+            .child(self.dock_pane_probe(cx))
             .flex()
             .justify_center()
             .children(canvas_fill)
@@ -4813,6 +4916,7 @@ impl Render for Conversation {
         }
         self.attachment_drop_target("session-chat", cx)
             .relative()
+            .child(self.dock_pane_probe(cx))
             .capture_action(
                 cx.listener(|this, _: &crate::shell::DismissMenu, window, cx| {
                     if this.close_remote_plan(cx) {
@@ -4907,9 +5011,15 @@ impl Render for Conversation {
                                     .wrap(self.composer(window, cx))
                                     .into_any_element();
                                 let focus = self.input.focus_handle(cx);
-                                let card = self.questions.front().map(|(card, _)| card);
-                                self.question_overlay
-                                    .wrap(composer, card, &focus, window, cx)
+                                let question = self.questions.front().map(|(card, _)| card.clone());
+                                let composer = self.question_overlay.wrap(
+                                    composer,
+                                    question.as_ref(),
+                                    &focus,
+                                    window,
+                                    cx,
+                                );
+                                self.wrap_approval(composer, question.is_none(), &focus, window, cx)
                             }),
                     ),
             )
@@ -4942,7 +5052,7 @@ fn tool_pill(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div>
 }
 /// `[data-composer-box]::before`: the frosted (or, in light themes, solid)
 /// surface inside the composer's border.
-fn composer_surface(radius: f32) -> impl IntoElement {
+pub(crate) fn composer_surface(radius: f32) -> impl IntoElement {
     composer_material(gpui::Corners::all(px(radius - 1.)))
 }
 

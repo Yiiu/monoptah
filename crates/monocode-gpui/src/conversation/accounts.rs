@@ -20,6 +20,14 @@ impl Conversation {
     }
 
     pub(super) fn auth_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.auth_notice_content(false, cx)
+    }
+
+    pub(super) fn auth_alert(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.auth_notice_content(true, cx)
+    }
+
+    fn auth_notice_content(&self, dock: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let kind = Kind::from_id(&self.summary.provider);
         let action = monocode_core::accounts::AuthAction::SignIn;
         if self.busy || monocode_core::accounts::login_arguments(kind, action).is_none() {
@@ -62,7 +70,39 @@ impl Conversation {
             "Sign in"
         };
         let id = self.settings.account.id.clone();
-        Some(
+        let text = if token_auth {
+            "Check or replace this account’s token or API key in Accounts".into()
+        } else {
+            format!("Sign in to {} to continue", kind.label())
+        };
+        let action = crate::settings::widgets::secondary_button(
+            "conversation-sign-in",
+            label,
+            !token_auth,
+            false,
+        )
+        .child(label)
+        .on_click(cx.listener(move |_, _, _, cx| {
+            if let Some(center) = crate::accounts::get(cx) {
+                center.update(cx, |center, cx| {
+                    center.begin_auth(
+                        kind,
+                        &id,
+                        action,
+                        monocode_core::accounts::SignInMode::Browser,
+                        None,
+                        cx,
+                    )
+                });
+            }
+        }));
+        Some(if dock {
+            composer_dock::alert_row("dock-alert-auth", text.clone())
+                .child(provider_icon(kind.id(), 14.))
+                .child(composer_dock::alert_text(text))
+                .child(composer_dock::focus_dock_action(action))
+                .into_any_element()
+        } else {
             div()
                 .mx_2()
                 .mb_2()
@@ -73,36 +113,10 @@ impl Conversation {
                 .items_center()
                 .gap_2()
                 .child(provider_icon(kind.id(), 20.))
-                .child(div().flex_1().child(if token_auth {
-                    "Check or replace this account’s token or API key in Accounts".into()
-                } else {
-                    format!("Sign in to {} to continue", kind.label())
-                }))
-                .child(
-                    crate::settings::widgets::secondary_button(
-                        "conversation-sign-in",
-                        label,
-                        !token_auth,
-                        false,
-                    )
-                    .child(label)
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        if let Some(center) = crate::accounts::get(cx) {
-                            center.update(cx, |center, cx| {
-                                center.begin_auth(
-                                    kind,
-                                    &id,
-                                    action,
-                                    monocode_core::accounts::SignInMode::Browser,
-                                    None,
-                                    cx,
-                                )
-                            });
-                        }
-                    })),
-                )
-                .into_any_element(),
-        )
+                .child(div().flex_1().child(text))
+                .child(action)
+                .into_any_element()
+        })
     }
     pub(crate) fn attach_account(&mut self, cx: &App) {
         if self.is_remote() {
@@ -509,6 +523,7 @@ impl Conversation {
                 )
                 .relative()
                 .gap(px(4.))
+                .when(!mono && !switching, composer_dock::focus_dock_action)
                 .when(mono, |d| {
                     d.h(px(26.))
                         .text_size(px(11.))
@@ -553,6 +568,7 @@ impl Conversation {
                     switching,
                     false,
                 )
+                .when(!mono && !switching, composer_dock::focus_dock_action)
                 .when(mono && !(waiting && armed), |d| d.text_color(content(0.6)))
                 .child(
                     icon(if waiting { "clock" } else { "play" }, 14.)
@@ -586,6 +602,7 @@ impl Conversation {
                         false,
                         false,
                     )
+                    .map(composer_dock::focus_dock_action)
                     .w(px(24.))
                     .px_0()
                     .child(
@@ -635,32 +652,30 @@ impl Conversation {
                     .child(controls.mt(px(8.))))
                 .into_any_element()
         } else {
-            notice
-                .px(px(8.))
+            composer_dock::alert_row("dock-alert-usage", "Usage limit reached")
+                .child(icon("gauge", 14.).text_color(warning_color()))
                 .child(
                     div()
-                        .id("usage-limit-banner")
-                        .debug_selector(|| "usage-limit-banner".into())
-                        .h(px(32.))
                         .flex()
                         .items_center()
-                        .gap(px(8.))
-                        .rounded_t(px(10.))
-                        .border_1()
-                        .border_b_0()
-                        .border_color(tint(AMBER_400, 0.25))
-                        .bg(tint(AMBER_400, 0.1))
-                        .px(px(8.))
-                        .child(heading)
+                        .gap_2()
+                        .min_w_0()
+                        .flex_1()
                         .child(
                             div()
-                                .min_w_0()
-                                .flex_1()
-                                .truncate()
-                                .child(reset.unwrap_or_default()),
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .flex_shrink_0()
+                                .child("Usage limit reached"),
                         )
-                        .child(controls),
+                        .children(reset.map(|label| {
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(content(0.55))
+                                .child(label)
+                        })),
                 )
+                .child(controls)
                 .into_any_element()
         })
     }
@@ -871,7 +886,7 @@ mod tests {
         });
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         visual.refresh().unwrap();
-        let banner = visual.debug_bounds("usage-limit-banner").unwrap();
+        let banner = visual.debug_bounds("dock-alert-usage").unwrap();
         let composer = visual.debug_bounds("composer-box").unwrap();
         let resume = visual.debug_bounds("resume-usage-limit").unwrap();
         let account = visual.debug_bounds("usage-account-picker").unwrap();
@@ -879,9 +894,10 @@ mod tests {
         assert_eq!(banner.size.height, px(32.));
         assert_eq!(resume.size.height, px(24.));
         assert_eq!(dismiss.size, gpui::size(px(24.), px(24.)));
-        assert_eq!(banner.bottom(), composer.top());
-        assert_eq!(banner.left(), composer.left() + px(8.));
-        assert_eq!(banner.right(), composer.right() - px(8.));
+        assert_eq!(banner.top(), composer.top() + px(1.));
+        assert_eq!(banner.left(), composer.left() + px(1.));
+        assert_eq!(banner.right(), composer.right() - px(1.));
+        assert!(banner.bottom() <= visual.debug_bounds("composer-field").unwrap().top());
         assert_eq!(account.right() + px(8.), resume.left());
         assert_eq!(resume.right() + px(8.), dismiss.left());
         assert!(visual.debug_bounds("usage-model-picker").is_none());

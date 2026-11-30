@@ -2,6 +2,7 @@
 //! per checkout. Only the selected checkout owns a live Git poller.
 use super::*;
 use crate::popover::{MenuAction, MenuItem};
+use monocode_core::turn_log::CheckpointOperation;
 use std::{path::Path, time::Instant};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -270,7 +271,9 @@ impl Monos {
                         aliases.push(persisted);
                     }
                     store
-                        .exclusive(|s| s.status_readonly_aliases(&aliases, &work_source.cwd))?
+                        .exclusive(CheckpointOperation::ReviewStatus, |s| {
+                            s.status_readonly_aliases(&aliases, &work_source.cwd)
+                        })?
                         .files
                 }
                 _ => Vec::new(),

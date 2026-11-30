@@ -1,7 +1,9 @@
 //! A turn worker that Stop could not reach in time (`Conversation::force_stop`).
+use super::turn_progress::TurnPhase;
 use super::*;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
+use std::time::Instant;
 
 fn conversation() -> (Database, Session) {
     let store = Store::open(Path::new(":memory:")).unwrap();
@@ -94,6 +96,21 @@ fn a_blocked_provider_lookup_logs_its_phase_before_the_call_returns() {
     );
     // Read while the worker is still blocked. An after-the-fact duration would miss this.
     let before: Vec<_> = events.try_iter().collect();
+    let phase = blocked.lease.progress(Instant::now()).unwrap();
+    assert_eq!(phase.phase, TurnPhase::StartingProvider(Kind::Codex));
+    assert_eq!(blocked.lease.progress(phase.since).unwrap().reason, None);
+    let delayed = blocked
+        .lease
+        .progress(phase.since + Duration::from_secs(3))
+        .unwrap();
+    assert_eq!(delayed.reason.unwrap().label(), "Starting Codex…");
+    let diagnostic = blocked
+        .lease
+        .diagnostics(phase.since + Duration::from_secs(3))
+        .unwrap();
+    assert!(diagnostic.contains("phase=provider_resolve_start"));
+    assert!(diagnostic.contains("duration_ms=3000"));
+    assert!(!diagnostic.contains("private test prompt"));
     blocked.cancel.store(true, Ordering::Relaxed);
     blocked.finish();
     assert_eq!(

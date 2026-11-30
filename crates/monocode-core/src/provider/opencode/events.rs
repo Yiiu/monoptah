@@ -459,7 +459,7 @@ impl State {
                             interactive
                                 && self.protocol.request.settings.access == AccessMode::FullAccess
                         };
-                        client.permission(&session, id, allow)?;
+                        client.permission(&session, id, allow, None)?;
                     } else {
                         let ui = format!("opencode-permission-{id}");
                         self.approvals.insert(
@@ -476,6 +476,7 @@ impl State {
                             detail: permission.to_string(),
                             can_remember: false,
                             can_allow_once: true,
+                            can_deny_with_message: true,
                         }));
                     }
                 }
@@ -732,6 +733,7 @@ impl State {
                 &pending.session,
                 &pending.wire,
                 matches!(control.decision, Decision::Allow | Decision::Session),
+                control.decision.denial_message(),
             )?;
             return Ok(Vec::new());
         }
@@ -815,7 +817,7 @@ impl State {
     }
     pub fn cancel(&mut self, client: &Client) {
         for (_, pending) in self.approvals.drain() {
-            let _ = client.permission(&pending.session, &pending.wire, false);
+            let _ = client.permission(&pending.session, &pending.wire, false, None);
         }
         let questions: Vec<_> = self.questions.keys().cloned().collect();
         for id in questions {

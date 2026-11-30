@@ -23,6 +23,31 @@ pub enum ProcessEnd {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckpointOperation {
+    Capture,
+    Finalize,
+    ReviewStatus,
+    ReviewDiff,
+    Undo,
+    Keep,
+    Forget,
+}
+
+impl fmt::Display for CheckpointOperation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Capture => "capture",
+            Self::Finalize => "finalize",
+            Self::ReviewStatus => "review_status",
+            Self::ReviewDiff => "review_diff",
+            Self::Undo => "undo",
+            Self::Keep => "keep",
+            Self::Forget => "forget",
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
     TurnStart,
     StoreRouteStart,
@@ -36,6 +61,7 @@ pub enum Phase {
     PromptSaved,
     CheckpointStart,
     CheckpointAcquired,
+    CheckpointGateTimeout(Option<(CheckpointOperation, Duration)>),
     CheckpointReady,
     CheckpointSkipped,
     CheckpointFailed,
@@ -44,19 +70,36 @@ pub enum Phase {
     ProviderRunStart,
     ProcessLookup,
     ProviderStart,
+    ClaudeResumeStart,
     ProcessSpawnFailed,
     ProcessReady {
         pid: u32,
         reused: bool,
     },
+    CodexThreadRequest {
+        resume: bool,
+    },
+    CodexThreadReady,
+    CodexTurnAccepted,
     PromptWriteStart,
     PromptWriteFailed,
     PromptWritten,
     FirstFrame,
     FirstResponse,
+    ProviderCompleted,
     FinalizeStart,
     CheckpointFinishStart,
+    CheckpointFinishAcquired,
     CheckpointFinishEnd,
+    CheckpointFinishTimedOut,
+    CheckpointFinishFailed,
+    ReplySaveStart {
+        reply_completed: bool,
+    },
+    ReplySaveEnd {
+        saved: bool,
+        recoverable: bool,
+    },
     StopRequested,
     ForcedStop,
     ProcessEnded {
@@ -83,6 +126,14 @@ impl fmt::Display for Phase {
             Self::PromptSaved => "prompt_saved",
             Self::CheckpointStart => "checkpoint_start",
             Self::CheckpointAcquired => "checkpoint_acquired",
+            Self::CheckpointGateTimeout(Some((holder, held))) => {
+                return write!(
+                    f,
+                    "checkpoint_gate_timeout holder={holder} held_ms={}",
+                    held.as_millis()
+                );
+            }
+            Self::CheckpointGateTimeout(None) => "checkpoint_gate_timeout holder=unknown",
             Self::CheckpointReady => "checkpoint_ready",
             Self::CheckpointSkipped => "checkpoint_skipped",
             Self::CheckpointFailed => "checkpoint_failed",
@@ -91,15 +142,31 @@ impl fmt::Display for Phase {
             Self::ProviderRunStart => "provider_run_start",
             Self::ProcessLookup => "process_lookup",
             Self::ProviderStart => "provider_start",
+            Self::ClaudeResumeStart => "claude_resume_start",
             Self::ProcessSpawnFailed => "process_spawn_failed",
+            Self::CodexThreadRequest { resume } => {
+                return write!(f, "codex_thread_request resume={resume}");
+            }
+            Self::CodexThreadReady => "codex_thread_ready",
+            Self::CodexTurnAccepted => "codex_turn_accepted",
             Self::PromptWriteStart => "prompt_write_start",
             Self::PromptWriteFailed => "prompt_write_failed",
             Self::PromptWritten => "prompt_written",
             Self::FirstFrame => "first_frame",
             Self::FirstResponse => "first_response",
+            Self::ProviderCompleted => "provider_completed",
             Self::FinalizeStart => "finalize_start",
             Self::CheckpointFinishStart => "checkpoint_finish_start",
+            Self::CheckpointFinishAcquired => "checkpoint_finish_acquired",
             Self::CheckpointFinishEnd => "checkpoint_finish_end",
+            Self::CheckpointFinishTimedOut => "checkpoint_finish_timed_out",
+            Self::CheckpointFinishFailed => "checkpoint_finish_failed",
+            Self::ReplySaveStart { reply_completed } => {
+                return write!(f, "reply_save_start reply_completed={reply_completed}");
+            }
+            Self::ReplySaveEnd { saved, recoverable } => {
+                return write!(f, "reply_save_end saved={saved} recoverable={recoverable}");
+            }
             Self::StopRequested => "stop_requested",
             Self::ForcedStop => "forced_stop",
             Self::ProcessReady { pid, reused } => {
@@ -171,6 +238,7 @@ impl fmt::Display for Record {
 }
 
 type Observer = Arc<dyn Fn(Record) + Send + Sync>;
+type TurnObserver = Box<dyn Fn(Instant, Record) + Send + Sync>;
 static SINK: OnceLock<Observer> = OnceLock::new();
 
 pub fn enabled() -> bool {
@@ -195,6 +263,7 @@ struct Turn {
     forced: AtomicBool,
     ended: AtomicBool,
     sink: Option<Observer>,
+    observer: Option<TurnObserver>,
 }
 
 #[derive(Clone)]
@@ -212,6 +281,20 @@ thread_local! {
 
 impl TurnTrace {
     pub fn start(session: i64, provider: Kind) -> Self {
+        Self::new(session, provider, None)
+    }
+
+    /// Observe the same phase and monotonic timestamp that feed the optional
+    /// log sink. The callback runs on the caller and must not do I/O.
+    pub fn start_observed(
+        session: i64,
+        provider: Kind,
+        observer: impl Fn(Instant, Record) + Send + Sync + 'static,
+    ) -> Self {
+        Self::new(session, provider, Some(Box::new(observer)))
+    }
+
+    fn new(session: i64, provider: Kind, observer: Option<TurnObserver>) -> Self {
         let sink = SINK.get().cloned();
         #[cfg(any(test, feature = "test-support"))]
         let sink = TEST_SINK.with_borrow(Clone::clone).or(sink);
@@ -224,6 +307,7 @@ impl TurnTrace {
             forced: AtomicBool::new(false),
             ended: AtomicBool::new(false),
             sink,
+            observer,
         }));
         trace.record(Phase::TurnStart);
         trace
@@ -258,19 +342,26 @@ impl TurnTrace {
             Phase::TurnEnded(_) if turn.ended.swap(true, Ordering::Relaxed) => return,
             _ => {}
         }
+        if turn.sink.is_none() && turn.observer.is_none() {
+            return;
+        }
+        let record = Record {
+            at: SystemTime::now(),
+            session: turn.session,
+            turn: turn.id,
+            provider: turn.provider,
+            elapsed: now.saturating_duration_since(turn.start),
+            since_stop: turn
+                .stopped
+                .get()
+                .map(|stop| now.saturating_duration_since(*stop)),
+            phase,
+        };
+        if let Some(observer) = &turn.observer {
+            observer(now, record.clone());
+        }
         if let Some(sink) = &turn.sink {
-            sink(Record {
-                at: SystemTime::now(),
-                session: turn.session,
-                turn: turn.id,
-                provider: turn.provider,
-                elapsed: now.saturating_duration_since(turn.start),
-                since_stop: turn
-                    .stopped
-                    .get()
-                    .map(|stop| now.saturating_duration_since(*stop)),
-                phase,
-            });
+            sink(record);
         }
     }
 }

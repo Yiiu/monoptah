@@ -330,11 +330,7 @@ impl Shell {
         if caller.summary.cwd.starts_with("remote://") {
             return Err("Today task notes are not available on remote projects".into());
         }
-        if (caller.app_read_only
-            || caller.settings.plan
-            || caller.settings.access == monocode_core::agent::AccessMode::ReadOnly)
-            && call.action != "today.current"
-        {
+        if caller.app_actions_read_only() && call.action != "today.current" {
             return Err("This thread's access policy allows read-only app actions.".into());
         }
         let mut roots = vec![PathBuf::from(&caller.summary.cwd)];
@@ -378,9 +374,7 @@ impl Shell {
         {
             return Err("Operator can only access this thread's project.".into());
         }
-        if (caller.app_read_only
-            || caller.settings.plan
-            || caller.settings.access == monocode_core::agent::AccessMode::ReadOnly)
+        if caller.app_actions_read_only()
             && !matches!(
                 call.action.as_str(),
                 "models.list"

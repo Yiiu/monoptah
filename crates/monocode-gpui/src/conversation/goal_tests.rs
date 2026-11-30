@@ -105,11 +105,11 @@ fn goal_state_reads_the_last_row(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn goal_shelf_keeps_queue_approval_and_actions_accessible(cx: &mut TestAppContext) {
+fn goal_shelf_keeps_queue_and_actions_accessible(cx: &mut TestAppContext) {
     let window = conversation(cx);
     let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
     visual.refresh().unwrap();
-    assert!(visual.debug_bounds("goal-card").is_none());
+    assert!(visual.debug_bounds("dock-goal").is_none());
     window
         .update(visual, |view, _, cx| {
             let condition = format!("第一行\r\n{}", "长目标 ".repeat(300));
@@ -137,43 +137,39 @@ fn goal_shelf_keeps_queue_approval_and_actions_accessible(cx: &mut TestAppContex
                 )
             });
             assert_eq!(view.goal_state(cx), Some((GoalPhase::Paused, condition)));
-            // A pending approval belongs to an active turn. Keep the follow-up
-            // queued while its persistence callback runs and the test clicks.
+            // Keep the follow-up queued while the user interacts with the goal.
             view.busy = true;
             view.follow_ups.state.paused = true;
             view.enqueue_follow_up("Follow up".into(), None, cx);
-            view.approvals.push_back(Approval {
-                id: "request".into(),
-                title: "Allow this command?".into(),
-                detail: String::new(),
-                can_remember: true,
-                can_allow_once: true,
-            });
             cx.notify();
         })
         .unwrap();
     visual.run_until_parked();
     visual.refresh().unwrap();
-    let card = visual.debug_bounds("goal-card").unwrap();
+    let card = visual.debug_bounds("dock-goal").unwrap();
     let summary = visual.debug_bounds("goal-state").unwrap();
     let clear = visual.debug_bounds("goal-clear").unwrap();
     let expand = visual.debug_bounds("goal-expand").unwrap();
     let queue = visual.debug_bounds("message-queue-card").unwrap();
-    let approval = visual.debug_bounds("approval-shelf").unwrap();
     let composer = visual.debug_bounds("composer-box").unwrap();
     assert!(summary.right() <= clear.left() && clear.right() <= expand.left());
     assert!(expand.right() <= card.right());
-    assert!(card.bottom() <= queue.top() && queue.bottom() <= approval.top());
-    assert!(approval.bottom() <= composer.top());
+    let field = visual.debug_bounds("composer-field").unwrap();
+    assert!(composer.top() <= card.top());
+    assert!(card.bottom() <= queue.top() && queue.bottom() <= field.top());
     let summary_text = visual.debug_bounds("goal-summary-text").unwrap();
     assert!(summary_text.top() >= summary.top() && summary_text.bottom() <= summary.bottom());
     visual.simulate_click(clear.center(), Default::default());
     window
         .update(visual, |view, _, _| {
             assert!(view.busy && view.launched.is_empty());
-            assert_eq!(view.approvals.front().unwrap().id, "request");
+            assert_eq!(view.follow_ups.state.messages[0].text, "/goal clear");
+            assert!(!view.follow_ups.state.messages[0].steer);
+            assert_eq!(view.follow_ups.state.messages[1].text, "Follow up");
         })
         .unwrap();
+    visual.refresh().unwrap();
+    let expand = visual.debug_bounds("goal-expand").unwrap();
     visual.simulate_click(expand.center(), Default::default());
     visual.run_until_parked();
     visual.refresh().unwrap();
@@ -187,8 +183,8 @@ fn goal_shelf_keeps_queue_approval_and_actions_accessible(cx: &mut TestAppContex
             assert!(view.launched.is_empty(), "expand must not send a prompt");
         })
         .unwrap();
-    // From the expand button, Shift-Tab skips the disabled clear button and
-    // reaches the summary. Enter and Space activate GPUI's focused buttons on key-up.
+    // Shift-Tab reaches Clear. Enter after the explicit click keeps just one
+    // pending Clear, and Space on View full goal opens the condition again.
     for (forward, key, opens) in [(false, "enter", false), (true, "space", true)] {
         visual.update(|window, cx| {
             if forward {
@@ -211,7 +207,10 @@ fn goal_shelf_keeps_queue_approval_and_actions_accessible(cx: &mut TestAppContex
         assert_eq!(visual.debug_bounds("goal-condition-text").is_some(), opens);
     }
     window
-        .update(visual, |view, _, _| assert!(view.launched.is_empty()))
+        .update(visual, |view, _, _| {
+            assert!(view.launched.is_empty());
+            assert_eq!(view.follow_ups.state.messages.len(), 2);
+        })
         .unwrap();
 }
 
@@ -331,11 +330,98 @@ fn late_recovery_checks_the_provider_binding_and_preserves_changed_rows() {
 }
 
 #[gpui::test]
-fn goal_shelf_clear_launches_the_raw_command(cx: &mut TestAppContext) {
+fn goal_mode_uses_the_same_command_bytes_and_backspace_preserves_the_draft(
+    cx: &mut TestAppContext,
+) {
     let window = conversation(cx);
-    let view = window;
+    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    visual.refresh().unwrap();
+    window
+        .update(visual, |view, w, cx| {
+            view.toggle_menu(ComposerMenu::Add, w, cx)
+        })
+        .unwrap();
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("menu-action-goal").is_none());
+    window
+        .update(visual, |view, w, cx| {
+            view.close_menu(w, cx);
+            view.goal_advertised = true;
+            view.input.update(cx, |input, cx| {
+                input.set_text("Keep the checks green".into(), cx);
+            });
+            view.toggle_menu(ComposerMenu::Add, w, cx);
+        })
+        .unwrap();
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    let goal = visual
+        .debug_bounds("menu-action-goal")
+        .expect("advertised Goal menu item");
+    visual.simulate_click(goal.center(), Default::default());
+    window
+        .update(visual, |view, _, cx| {
+            assert!(view.goal_active(cx));
+            assert_eq!(view.input.read(cx).content, "/goal Keep the checks green");
+        })
+        .unwrap();
+    visual.simulate_keystrokes("home backspace");
+    window
+        .update(visual, |view, _, cx| {
+            assert!(!view.goal_active(cx));
+            assert_eq!(view.input.read(cx).content, "Keep the checks green");
+        })
+        .unwrap();
+
+    window
+        .update(visual, |view, _, cx| {
+            view.busy = true;
+            view.input.update(cx, |input, cx| {
+                input.set_text("/goal   Preserve spacing".into(), cx);
+            });
+            assert!(view.goal_active(cx));
+        })
+        .unwrap();
+    visual.simulate_keystrokes("secondary-enter");
+    visual.run_until_parked();
+    window
+        .update(visual, |view, _, _| {
+            let queued = &view.follow_ups.state.messages[0];
+            assert_eq!(queued.text, "/goal   Preserve spacing");
+            assert!(!queued.steer);
+            assert_eq!(queued.mode.as_deref(), Some("goal"));
+        })
+        .unwrap();
+
+    window
+        .update(visual, |view, _, cx| {
+            view.input
+                .update(cx, |input, cx| input.set_text("/goal".into(), cx));
+            assert!(!view.goal_active(cx));
+            assert!(view.input.read(cx).has_message_text());
+        })
+        .unwrap();
+    visual.simulate_keystrokes("secondary-enter");
+    visual.run_until_parked();
+    window
+        .update(visual, |view, _, _| {
+            let queued = &view.follow_ups.state.messages[1];
+            assert_eq!(queued.text, "/goal");
+            assert!(!queued.steer);
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn goal_shelf_clear_launches_the_raw_command_without_draft_attachments(cx: &mut TestAppContext) {
+    let window = conversation(cx);
+    let file = std::env::current_exe().unwrap();
     window
         .update(cx, |view, _, cx| {
+            view.hold_turn_worker = true;
+            view.attachments.push(file.clone());
+            view.input
+                .update(cx, |input, cx| input.set_text("Unsent draft".into(), cx));
             view.transcript.update(cx, |v, cx| {
                 v.patch(
                     0,
@@ -356,12 +442,58 @@ fn goal_shelf_clear_launches_the_raw_command(cx: &mut TestAppContext) {
         .expect("the pill's clear button must exist above the composer");
     visual.simulate_click(clear.center(), Default::default());
     visual.run_until_parked();
-    view.update(visual, |view, _, _| {
-        assert_eq!(
-            view.launched,
-            vec!["/goal clear".to_string()],
-            "the × sends a raw clear, not an expanded prompt"
-        );
-    })
-    .unwrap();
+    window
+        .update(visual, |view, _, cx| {
+            assert_eq!(view.attachments.as_slice(), std::slice::from_ref(&file));
+            assert_eq!(view.input.read(cx).content, "Unsent draft");
+            assert!(
+                view.transcript
+                    .read(cx)
+                    .source_rows()
+                    .iter()
+                    .all(|row| { row.role != monocode_core::transcript::attachments::ROLE }),
+                "clear must not include the current draft attachment",
+            );
+            assert_eq!(
+                view.launched,
+                vec!["/goal clear".to_string()],
+                "the × sends a raw clear, not an expanded prompt"
+            );
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn deferred_goal_clear_preserves_attachments_added_during_history_restore(cx: &mut TestAppContext) {
+    let window = conversation(cx);
+    let file = std::env::current_exe().unwrap();
+    window
+        .update(cx, |view, _, cx| {
+            view.hold_turn_worker = true;
+            view.loading = true;
+            view.clear_goal(cx);
+            assert_eq!(view.history_actions.len(), 1);
+            assert!(!view.busy);
+
+            view.attachments.push(file.clone());
+            view.input.update(cx, |input, cx| {
+                input.set_text("Draft during restore".into(), cx)
+            });
+            view.loading = false;
+            view.run_history_actions(cx);
+
+            assert!(view.busy);
+            assert_eq!(view.attachments.as_slice(), std::slice::from_ref(&file));
+            assert_eq!(view.input.read(cx).content, "Draft during restore");
+            assert_eq!(view.launched, ["/goal clear"]);
+            assert!(
+                view.transcript
+                    .read(cx)
+                    .source_rows()
+                    .iter()
+                    .all(|row| { row.role != monocode_core::transcript::attachments::ROLE }),
+                "the restored clear must not send a newer draft attachment",
+            );
+        })
+        .unwrap();
 }

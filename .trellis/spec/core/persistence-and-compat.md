@@ -65,6 +65,22 @@
   Native chunks. Reconstructing all history blocks there repeats payload work before
   `Store::load`. The full reader supplies the history and write revision.
 
+## Native local send recovery
+
+- `Store::prepare_send_attempt` writes a stable message ID, request source,
+  attachments, provider binding and submission settings before a local Claude
+  or Codex request can cross the transport. These records live in the Native
+  SQLite sidecar and do not require a desktop schema migration.
+- Update an attempt with its generation and expected state. Prepared and
+  rejected attempts are eligible for an explicit retry. Writing without a
+  receipt stays delivery unconfirmed, and delivered attempts are suppressed
+  from the recovered queue. A receipt for an older attempt cannot settle its
+  replacement. No restart or cancellation implicitly rewrites a message.
+- Merge recovery with the existing queue by message ID, retaining its order.
+  Persist the retry transition before writing to the transport. Retain
+  attachments through the existing managed-attachment path before preparing
+  the attempt. Session deletion cleans up its sidecar records.
+
 ## Writing files and databases
 
 - Atomic file writes: write a sibling temp file and `rename` over the target
