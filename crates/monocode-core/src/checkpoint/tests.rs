@@ -465,6 +465,132 @@ fn final_checkpoint_timeout_survives_reopen_and_cannot_be_reused_for_undo() {
 }
 
 #[test]
+fn stale_finalize_timeout_does_not_hide_a_saved_checkpoint() {
+    let f = Fixture::new();
+    f.store.begin_turn("session", f.cwd(), "saved").unwrap();
+    f.write("a.txt", "edited in a completed turn\n");
+    f.store.finish_turn("session", f.cwd(), "saved").unwrap();
+
+    let outcome = f.store.finish_turn_with_budget(
+        "session",
+        f.cwd(),
+        "saved",
+        Duration::ZERO,
+        || false,
+        || panic!("a stale finalization must not capture edits"),
+    );
+    assert_eq!(outcome, Ok(CheckpointFinish::NoCheckpoint));
+    let marker = finish_timeout_path(&f.store.session_dir("session"), "saved");
+    assert!(!marker.exists());
+
+    // An older build could already have written this stray marker.
+    write_json(&marker, &()).unwrap();
+    let reopened = Store::new(f.store.root.clone());
+    let files = reopened.status("session", f.cwd()).unwrap().files;
+    assert!(files
+        .iter()
+        .any(|file| file.relative == "a.txt" && file.undoable));
+    reopened.undo("session", f.cwd(), Some("a.txt")).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(f.repo.join("a.txt")).unwrap(),
+        "original\n"
+    );
+}
+
+#[test]
+fn stopped_finalization_disowns_only_its_active_checkpoint() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let f = Fixture::new();
+    f.store.begin_turn("session", f.cwd(), "active").unwrap();
+    f.write("a.txt", "edited before stopping\n");
+    let current = || {
+        read_review(&f.store.session_dir("session"))
+            .unwrap()
+            .unwrap()
+            .active
+            .unwrap()
+    };
+    let before = current().before;
+
+    // A stale Stop before it can enter the gate leaves the new owner intact.
+    assert_eq!(
+        f.store.finish_turn_with_budget(
+            "session",
+            f.cwd(),
+            "older",
+            Duration::ZERO,
+            || true,
+            Vec::new
+        ),
+        Err("Stopped".into())
+    );
+    assert!(current().owner.is_some());
+
+    let stopped = Arc::new(AtomicBool::new(false));
+    let flag = stopped.clone();
+    assert_eq!(
+        f.store.finish_turn_with_budget(
+            "session",
+            f.cwd(),
+            "active",
+            Duration::from_secs(30),
+            move || flag.load(Ordering::Relaxed),
+            || {
+                stopped.store(true, Ordering::Relaxed);
+                Vec::new()
+            }
+        ),
+        Err("Stopped".into())
+    );
+    let active = current();
+    assert_eq!(active.id, "active");
+    assert_eq!(active.before, before);
+    assert!(active.after.is_none());
+    assert!(active.owner.is_none());
+}
+
+#[test]
+fn timed_out_preparation_leaves_only_the_skipped_writer_in_charge() {
+    let f = Fixture::new();
+    let held = CaptureGuard::acquire(&private_guard(&f)).unwrap();
+    let CheckpointStart::Skipped(writer) = f
+        .store
+        .begin_turn_with_budget(
+            "session",
+            f.cwd(),
+            "prepared",
+            Duration::from_secs(6),
+            || false,
+            Vec::new,
+        )
+        .unwrap()
+    else {
+        panic!("the private capture guard is still held");
+    };
+    let active = read_review(&f.store.session_dir("session"))
+        .unwrap()
+        .unwrap()
+        .active
+        .unwrap();
+    assert_eq!(active.id, "prepared");
+    assert!(active.before.is_none());
+    assert!(active.owner.is_none());
+
+    let reopened = Store::new(f.store.root.clone());
+    assert!(reopened.check_session_owner("session").is_err());
+    writer.start_writing().unwrap();
+    assert!(reopened.reserve_undo(f.cwd()).is_err());
+    drop(writer);
+    drop(held);
+    reopened.check_session_owner("session").unwrap();
+    reopened
+        .begin_turn("session", f.cwd(), "replacement")
+        .unwrap();
+    assert_usable_baseline(&reopened, "session", "replacement");
+}
+
+#[test]
 fn restarting_after_a_skipped_owner_exits_preserves_the_neighbors_undo() {
     let f = Fixture::new();
     // A real child waits for stdin. Closing the pipe also cleans it up on panic.

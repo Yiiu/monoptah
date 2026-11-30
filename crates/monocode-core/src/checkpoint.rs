@@ -339,7 +339,16 @@ impl Store {
                         {
                             store.capture(session, cwd, &edits())?;
                         }
-                        store.begin_turn_locked(session, cwd, turn)
+                        let result = store.begin_turn_locked(session, cwd, turn);
+                        if result
+                            .as_ref()
+                            .is_err_and(|error| error == cancellation::EXPIRED)
+                        {
+                            // We may have published a pending review before
+                            // Git timed out. The skip marker has its own owner.
+                            store.release_turn_owner_locked(session, turn)?;
+                        }
+                        result
                     })
                 })
             },
@@ -686,20 +695,25 @@ impl Store {
         validate_id(id, "turn")?;
         self.with_session_checkpoint(session, |store| {
             let _writer = availability::lock_writer_at(&store.root, session)?;
-            let dir = store.session_dir(session);
-            let Some(mut review) = read_review(&dir)? else {
-                return Ok(());
-            };
-            if let Some(active) = review
-                .active
-                .as_mut()
-                .filter(|turn| turn.id == id && turn.owner.is_some())
-            {
-                active.owner = None;
-                write_review(&dir, &review)?;
-            }
-            Ok(())
+            store.release_turn_owner_locked(session, id)
         })
+    }
+
+    /// The caller holds both the session and writer guards.
+    fn release_turn_owner_locked(&self, session: &str, id: &str) -> Result<(), String> {
+        let dir = self.session_dir(session);
+        let Some(mut review) = read_review(&dir)? else {
+            return Ok(());
+        };
+        if let Some(active) = review
+            .active
+            .as_mut()
+            .filter(|turn| turn.id == id && turn.owner.is_some())
+        {
+            active.owner = None;
+            write_review(&dir, &review)?;
+        }
+        Ok(())
     }
 
     fn begin_turn_locked(&self, session_id: &str, cwd: &str, id: &str) -> Result<(), String> {
@@ -888,15 +902,44 @@ impl Store {
                 })
             },
         );
+        // The writer is still held. Cleanup needs the session guard but must
+        // run outside the cancelled Git scope. Startup's writer lock is
+        // nonblocking, so it cannot wait on us while holding that guard.
+        let stopped_result = |store: &Self| {
+            store.release_turn_owner_locked(session_id, id)?;
+            Err("Stopped".into())
+        };
         match result {
             Ok(finish) => Ok(finish),
-            Err(error) if error == cancellation::EXPIRED && Instant::now() >= deadline => {
-                if stopped() {
-                    return Err("Stopped".into());
-                }
-                write_json(&finish_timeout_path(&self.session_dir(session_id), id), &())?;
-                Ok(CheckpointFinish::TimedOut)
+            Err(error) if error == "Stopped" => {
+                self.with_session_checkpoint(session_id, stopped_result)
             }
+            Err(error) if error == cancellation::EXPIRED && Instant::now() >= deadline => self
+                .with_session_checkpoint(session_id, |store| {
+                    if stopped() {
+                        return stopped_result(store);
+                    }
+                    let dir = store.session_dir(session_id);
+                    // A skip marker takes precedence over any captured baseline.
+                    if read_skipped(&store.skipped_path(session_id))?.is_some() {
+                        return Ok(CheckpointFinish::NoCheckpoint);
+                    }
+                    let Some(active) = read_review(&dir)?
+                        .and_then(|review| review.active)
+                        .filter(|turn| turn.id == id)
+                    else {
+                        return Ok(CheckpointFinish::NoCheckpoint);
+                    };
+                    if let Some(error) = active.error {
+                        store.release_turn_owner_locked(session_id, id)?;
+                        if error == cancellation::EXPIRED {
+                            return Ok(CheckpointFinish::TimedOut);
+                        }
+                        return Ok(CheckpointFinish::Unavailable(error));
+                    }
+                    write_json(&finish_timeout_path(&dir, id), &())?;
+                    Ok(CheckpointFinish::TimedOut)
+                }),
             Err(error) => Err(error),
         }
     }
@@ -2547,9 +2590,13 @@ fn read_review(dir: &Path) -> Result<Option<TurnReview>, String> {
     };
     for turn in review.active.iter_mut().chain(review.latest.iter_mut()) {
         validate_id(&turn.id, "turn")?;
-        if finish_timeout_path(dir, &turn.id)
-            .try_exists()
-            .map_err(|e| e.to_string())?
+        // Older builds could publish a timeout even after this checkpoint
+        // was saved. A recorded after-ref wins over such a stale marker.
+        if turn.after.is_none()
+            && turn.error.is_none()
+            && finish_timeout_path(dir, &turn.id)
+                .try_exists()
+                .map_err(|e| e.to_string())?
         {
             turn.owner = None;
             turn.error = Some(cancellation::EXPIRED.into());
