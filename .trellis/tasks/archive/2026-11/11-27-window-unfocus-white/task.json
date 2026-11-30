@@ -1,0 +1,28 @@
+{
+  "id": "window-unfocus-white",
+  "name": "window-unfocus-white",
+  "title": "Windows 暗色玻璃改用系统 Acrylic（修切换应用时背景变色）",
+  "description": "Windows 暗色玻璃用的是未公开的 accent 4 acrylic，背景色随窗口后面的窗口变化，切换应用时会变黑或变灰。Win11 22621+ 改用 DWMSBT_TRANSIENTWINDOW 系统 Acrylic，旧系统保留 accent 4。只改材质，不改默认外观。",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P1",
+  "creator": "Yiiu",
+  "assignee": "Yiiu",
+  "createdAt": "2026-11-27",
+  "completedAt": "2026-11-30",
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": "11-25-agent-overview",
+  "relatedFiles": [],
+  "notes": "Dropped 2026-12-01 by user decision: not doing the system Acrylic switch. Unfinished WIP (9 files, +192/-40, uncommitted) remains in .worktrees/window-unfocus-white.",
+  "meta": {
+    "outcome": "dropped"
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "id": "tree-collapsed-bar",
+  "name": "tree-collapsed-bar",
+  "title": "Tree 收起后的 48px 状态栏",
+  "description": "原 Tree 布局 PRD 要求收起后保留 48px 状态栏、点击项目头像打开滑出树，但 origin/main 上 Ctrl+B 会整个隐藏 Tree 侧边栏。补上这个状态栏。",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P3",
+  "creator": "Yiiu",
+  "assignee": "Yiiu",
+  "createdAt": "2026-11-27",
+  "completedAt": "2026-11-30",
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": "11-25-agent-overview",
+  "relatedFiles": [],
+  "notes": "Dropped 2026-12-01 by user decision: the 48px collapsed bar was removed on purpose in a552ac16 (PR #22); collapsing hides the Tree sidebar.",
+  "meta": {
+    "outcome": "dropped"
+  }
+}

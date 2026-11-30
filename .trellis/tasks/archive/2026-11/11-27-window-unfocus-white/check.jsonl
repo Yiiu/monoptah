@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/native/component-guidelines.md", "reason": "check glass/opaque/light appearances still follow theme.rs"}
+{"file": ".trellis/spec/native/testing.md", "reason": "tests must stay Linux-portable; Windows-only code gated by cfg"}
