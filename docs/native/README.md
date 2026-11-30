@@ -132,6 +132,10 @@ Support, Linux's XDG data directory, or Windows' `%APPDATA%`. The app uses the
 existing desktop schema and session IDs. GPUI preferences are saved beside the
 database in `monocode.db.gpui.sqlite3`.
 
+On Windows, an NSIS-installed executable also defaults to the desktop database.
+Use `--dev-data` with a standalone development build to test in a separate
+database. `--check-data` reports the database path without opening the UI.
+
 Supported desktop preferences and workspace state are read from the installed
 app's webview localStorage on macOS and Linux. The Windows WebView2 reader is
 implemented and covered by synthetic fixtures on Linux; reading a real Windows
