@@ -58,7 +58,7 @@ pub(super) fn fold(sizes: &DockSizes, budget: f32, overrides: &DockOverrides) ->
     };
     let background = sizes.background as f32 * BACKGROUND_ROW_HEIGHT;
     let queue_height = if overrides.queue_expanded == Some(false) {
-        queue_preview
+        0.
     } else {
         queue_expanded
     };
@@ -72,7 +72,7 @@ pub(super) fn fold(sizes: &DockSizes, budget: f32, overrides: &DockOverrides) ->
             .unwrap_or(queue_expanded <= remaining)
     {
         QueueFold::Expanded
-    } else if queue_preview <= remaining {
+    } else if overrides.queue_expanded.is_none() && queue_preview <= remaining {
         QueueFold::Next
     } else {
         QueueFold::Header
@@ -129,13 +129,13 @@ mod tests {
     }
 
     #[test]
-    fn manual_collapse_preserves_access_to_the_next_message_when_there_is_room() {
+    fn manual_collapse_shows_only_the_queue_header_even_when_there_is_room() {
         let overrides = DockOverrides {
             queue_expanded: Some(false),
             background_expanded: Some(false),
         };
         let state = fold(&BUSY_DOCK, dock_budget(900.), &overrides);
-        assert_eq!(state.queue, QueueFold::Next);
+        assert_eq!(state.queue, QueueFold::Header);
         assert!(!state.background_expanded);
     }
 }

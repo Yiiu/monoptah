@@ -71,26 +71,57 @@ pub(super) enum DockSection {
 
 #[derive(Default)]
 pub(super) struct DockDisclosures {
-    queue: Option<Disclosure>,
+    queue: Option<QueueDisclosures>,
     background: Option<Disclosure>,
+}
+
+pub(super) struct QueueDisclosures {
+    pub(super) first: Disclosure,
+    pub(super) rest: Disclosure,
+    pub(super) summary: Disclosure,
+}
+
+impl QueueDisclosures {
+    fn new(fold: QueueFold) -> Self {
+        Self {
+            first: Disclosure::new(fold != QueueFold::Header),
+            rest: Disclosure::new(fold == QueueFold::Expanded),
+            summary: Disclosure::new(fold == QueueFold::Next),
+        }
+    }
+
+    fn update(&mut self, fold: QueueFold, animate: bool, now: Instant) {
+        self.first.set(fold != QueueFold::Header, animate, now);
+        self.rest.set(fold == QueueFold::Expanded, animate, now);
+        self.summary.set(fold == QueueFold::Next, animate, now);
+    }
+
+    fn animating(&self, now: Instant) -> bool {
+        [&self.first, &self.rest, &self.summary]
+            .iter()
+            .any(|part| part.animating(now))
+    }
 }
 
 impl DockDisclosures {
     fn update(
         &mut self,
-        queue: bool,
+        queue: QueueFold,
         background: bool,
         animate: bool,
         now: Instant,
         window: &Window,
     ) {
-        for (disclosure, expanded) in [(&mut self.queue, queue), (&mut self.background, background)]
-        {
-            let disclosure = disclosure.get_or_insert_with(|| Disclosure::new(expanded));
-            disclosure.set(expanded, animate, now);
-            if disclosure.animating(now) {
-                window.request_animation_frame();
-            }
+        let queue_regions = self
+            .queue
+            .get_or_insert_with(|| QueueDisclosures::new(queue));
+        queue_regions.update(queue, animate, now);
+        let background_region = self
+            .background
+            .get_or_insert_with(|| Disclosure::new(background));
+        background_region.set(background, animate, now);
+        if queue_regions.animating(now) || background_region.animating(now) {
+            window.request_animation_frame();
         }
     }
 }
@@ -161,12 +192,12 @@ impl Conversation {
             .dock_budget
             .unwrap_or_else(|| dock_budget(window.viewport_size().height.as_f32()));
         let mut folded = fold(&sizes, budget, &self.dock_overrides);
-        if self.follow_ups.edit.is_some() {
+        if self.follow_ups.edit.is_some() && self.dock_overrides.queue_expanded != Some(false) {
             folded.queue = QueueFold::Expanded;
         }
         let now = Instant::now();
         self.dock_disclosures.update(
-            folded.queue == QueueFold::Expanded,
+            folded.queue,
             folded.background_expanded,
             !cx.reduce_motion(),
             now,
@@ -588,6 +619,69 @@ mod tests {
             )
             .unwrap()
         })
+    }
+
+    #[gpui::test]
+    fn a_single_queued_message_collapses_to_its_header(cx: &mut TestAppContext) {
+        let window = conversation(900., cx);
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        window
+            .update(visual, |view, _, cx| {
+                view.follow_ups.state.paused = true;
+                view.follow_ups.state.messages = vec![Message {
+                    id: "single".into(),
+                    text: "A queued message".into(),
+                    ..Default::default()
+                }];
+                cx.notify();
+            })
+            .unwrap();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("queued-single").is_some());
+        let header = visual.debug_bounds("dock-queue-header").unwrap();
+        visual.simulate_click(header.center(), Default::default());
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("queued-single").is_none());
+
+        let header = visual.debug_bounds("dock-queue-header").unwrap();
+        visual.simulate_click(header.center(), Default::default());
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("queued-single").is_some());
+    }
+
+    #[test]
+    fn queue_regions_animate_across_manual_collapse_and_automatic_preview() {
+        let now = Instant::now();
+        let middle = now + crate::disclosure::DURATION / 2;
+        let end = now + crate::disclosure::DURATION;
+        let in_motion = |value| 0. < value && value < 1.;
+
+        let mut regions = QueueDisclosures::new(QueueFold::Expanded);
+        regions.update(QueueFold::Header, true, now);
+        assert!(regions.animating(middle));
+        assert!(in_motion(regions.first.fraction(middle)));
+        assert!(in_motion(regions.rest.fraction(middle)));
+        assert!(!regions.first.mounted(end));
+        assert!(!regions.rest.mounted(end));
+
+        regions.update(QueueFold::Expanded, true, end);
+        assert!(in_motion(
+            regions
+                .first
+                .fraction(end + crate::disclosure::DURATION / 2)
+        ));
+        let automatic = end + crate::disclosure::DURATION;
+        regions.update(QueueFold::Next, true, automatic);
+        let automatic_middle = automatic + crate::disclosure::DURATION / 2;
+        assert_eq!(regions.first.fraction(automatic_middle), 1.);
+        assert!(in_motion(regions.rest.fraction(automatic_middle)));
+        assert!(in_motion(regions.summary.fraction(automatic_middle)));
+
+        regions.update(QueueFold::Header, false, automatic_middle);
+        let rest = automatic + crate::disclosure::DURATION;
+        assert!(!regions.animating(rest));
+        assert!(!regions.first.mounted(rest));
+        assert!(!regions.summary.mounted(rest));
     }
 
     #[gpui::test]

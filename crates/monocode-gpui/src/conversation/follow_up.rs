@@ -238,12 +238,11 @@ impl Conversation {
             .iter()
             .find(|queued| queued.id == message.id)
         {
-            if queued.error != message.error
-                || self.follow_ups.sending.as_ref() == Some(&message.id)
+            if (queued.error != message.error
+                || self.follow_ups.sending.as_ref() == Some(&message.id))
+                && let Some(error) = message.error
             {
-                if let Some(error) = message.error {
-                    self.fail_follow_up(&message.id, error, cx);
-                }
+                self.fail_follow_up(&message.id, error, cx);
             }
         } else {
             self.follow_ups.state.paused = true;
@@ -796,7 +795,7 @@ impl Conversation {
     pub(super) fn message_queue(
         &self,
         folded: composer_dock::QueueFold,
-        details: &crate::disclosure::Disclosure,
+        details: &composer_dock::QueueDisclosures,
         now: Instant,
         window: &Window,
         cx: &mut Context<Self>,
@@ -1045,10 +1044,12 @@ impl Conversation {
                 })
         };
         let messages = &self.follow_ups.state.messages;
-        let preview = match folded {
-            QueueFold::Expanded => messages.first(),
-            QueueFold::Next => self.next_queued().or_else(|| messages.first()),
-            QueueFold::Header => None,
+        let preview = if folded == QueueFold::Next
+            || (folded == QueueFold::Header && details.summary.mounted(now))
+        {
+            self.next_queued().or_else(|| messages.first())
+        } else {
+            messages.first()
         };
         let card = div()
             .id("message-queue-card")
@@ -1080,25 +1081,36 @@ impl Conversation {
                         )
                     }),
             )
-            .children(preview.map(render_row))
             .children(
-                (count > 1 && details.mounted(now))
+                preview
+                    .filter(|_| details.first.mounted(now))
+                    .and_then(|message| details.first.render(render_row(message), now)),
+            )
+            .children(
+                (count > 1 && details.rest.mounted(now))
                     .then(|| {
                         let rest = messages.iter().filter(|message| {
                             preview.is_none_or(|preview| message.id != preview.id)
                         });
-                        details.render(div().children(rest.map(render_row)), now)
+                        details
+                            .rest
+                            .render(div().children(rest.map(render_row)), now)
                     })
                     .flatten(),
             )
-            .when(folded == QueueFold::Next && count > 1, |d| {
-                d.child(
-                    composer_dock::dock_row(composer_dock::MORE_HEIGHT)
-                        .text_size(px(11.))
-                        .text_color(content(0.48))
-                        .child(format!("+{} more", count - 1)),
-                )
-            });
+            .children(
+                (count > 1 && details.summary.mounted(now))
+                    .then(|| {
+                        details.summary.render(
+                            composer_dock::dock_row(composer_dock::MORE_HEIGHT)
+                                .text_size(px(11.))
+                                .text_color(content(0.48))
+                                .child(format!("+{} more", count - 1)),
+                            now,
+                        )
+                    })
+                    .flatten(),
+            );
         Some(self.follow_ups.motion.card(card, card_width, window))
     }
 

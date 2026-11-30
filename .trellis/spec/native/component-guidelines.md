@@ -104,6 +104,10 @@ tests verify that only supported denial replies carry a reason.
   before the content was ever measured begins at the content's own height, not 0 (test
   `a_close_before_any_measure_starts_at_the_content_height`); a disclosure created at toggle
   time, as the project tree does, relies on this to avoid a one-frame snap shut.
+- Composer queue: a manual collapse leaves the header. Automatic folding can
+  keep the next message and the overflow count. Animate the first row, the
+  remaining rows and the overflow count as measured disclosure regions so a
+  single-message queue also moves when the user toggles it.
 - Tree rails: `shell/rails.rs` `step` / `step_tinted` draw the connector through the step's own
   `py(2.)`. In a virtualized list where each row is its own item (the project tree), put **no**
   outer spacing around a `step` row: a `pb(2.)` outside it leaves a 2px hole in the spine
