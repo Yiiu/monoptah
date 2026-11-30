@@ -1227,7 +1227,10 @@ impl Shell {
                 };
                 // Drop the session's recorded turns and their Git refs.
                 if let Some(checkpoints) = monocode_core::checkpoint::store() {
-                    let _ = checkpoints.exclusive(|c| c.forget(&id.to_string()));
+                    let _ = checkpoints
+                        .exclusive(monocode_core::turn_log::CheckpointOperation::Forget, |c| {
+                            c.forget(&id.to_string())
+                        });
                 }
                 Ok::<_, String>((request, data_dir, instance_note))
             });

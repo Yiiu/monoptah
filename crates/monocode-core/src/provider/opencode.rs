@@ -828,6 +828,103 @@ mod tests {
     use super::*;
 
     #[test]
+    fn opencode_permission_feedback_is_only_sent_with_rejection() {
+        use std::net::TcpListener;
+
+        let message = "Read the fixture first.";
+        for (v2, expected_path, decision_key) in [
+            (false, "/permission/perm_one/reply", "reply"),
+            (
+                true,
+                "/api/session/ses_one/permission/perm_one/reply",
+                "decision",
+            ),
+        ] {
+            for (decision, expected_body) in [
+                (
+                    Decision::DenyWith(message.into()),
+                    json!({(decision_key):"reject","message":message}),
+                ),
+                (Decision::Allow, json!({(decision_key):"once"})),
+            ] {
+                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                let client = Client::new(
+                    format!("http://{}", listener.local_addr().unwrap()),
+                    String::new(),
+                    v2,
+                    None,
+                );
+                let server = thread::spawn(move || {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(5)))
+                        .unwrap();
+                    let mut reader = BufReader::new(&mut stream);
+                    let mut request_line = String::new();
+                    reader.read_line(&mut request_line).unwrap();
+                    let mut length = None;
+                    loop {
+                        let mut line = String::new();
+                        let read = reader.read_line(&mut line).unwrap();
+                        assert_ne!(read, 0, "request ended before its body");
+                        if line == "\r\n" {
+                            break;
+                        }
+                        if let Some((_, value)) = line
+                            .split_once(':')
+                            .filter(|(key, _)| key.eq_ignore_ascii_case("content-length"))
+                        {
+                            length = Some(value.trim().parse::<usize>().unwrap());
+                        }
+                    }
+                    let mut body = vec![0; length.expect("JSON request body length")];
+                    reader.read_exact(&mut body).unwrap();
+                    stream
+                        .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                        .unwrap();
+                    (
+                        request_line,
+                        serde_json::from_slice::<Value>(&body).unwrap(),
+                    )
+                });
+                let request = Request {
+                    kind: Kind::OpenCode,
+                    binary: PathBuf::from("unused"),
+                    cwd: PathBuf::from("/project"),
+                    prompt: "hello".into(),
+                    provider_id: None,
+                    model: None,
+                    settings: Settings::default(),
+                };
+                let mut state = events::State::new(request, "ses_one".into(), false);
+                let frame = if v2 {
+                    json!({"type":"permission.asked","data":{"request":{"id":"perm_one","sessionID":"ses_one","action":"edit"}}})
+                } else {
+                    json!({"type":"permission.asked","properties":{"id":"perm_one","sessionID":"ses_one","permission":"edit"}})
+                };
+                let events = state.frame(&client, frame, true).unwrap();
+                let [Event::Approval(approval)] = events.as_slice() else {
+                    panic!("expected an interactive OpenCode request");
+                };
+                state
+                    .respond(
+                        &client,
+                        Control {
+                            id: approval.id.clone(),
+                            decision,
+                        },
+                    )
+                    .unwrap();
+                let (request_line, body) = server.join().unwrap();
+                assert_eq!(request_line.split_whitespace().next(), Some("POST"));
+                assert_eq!(request_line.split_whitespace().nth(1), Some(expected_path));
+                assert_eq!(body, expected_body);
+                assert!(approval.can_deny_with_message);
+            }
+        }
+    }
+
+    #[test]
     fn app_access_threads_skip_the_shared_v2_service() {
         let mut request = Request {
             kind: Kind::OpenCode,

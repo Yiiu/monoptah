@@ -355,6 +355,8 @@ pub struct Approval {
     /// no one-time option, so an allow would fall back to "always"; a remote
     /// device never answers such a request (U-13).
     pub can_allow_once: bool,
+    /// Whether this provider can accept feedback when denying this request.
+    pub can_deny_with_message: bool,
 }
 #[derive(Clone, Debug)]
 pub enum Decision {
@@ -362,9 +364,20 @@ pub enum Decision {
     Allow,
     Session,
     Deny,
+    /// Reject the request and provide feedback to a compatible transport.
+    DenyWith(String),
     Answer(Vec<Vec<String>>),
     KeepOpen,
 }
+impl Decision {
+    pub(crate) fn denial_message(&self) -> Option<&str> {
+        match self {
+            Self::DenyWith(message) if !message.trim().is_empty() => Some(message),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct QuestionOption {
     pub id: String,

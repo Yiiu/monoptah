@@ -3,8 +3,12 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+mod attempt;
+pub use attempt::{SendAttempt, SendSettings, SendState};
+
 /// Persisted in the shared queue's existing error field.
 pub const DELIVERY_UNCONFIRMED: &str = "Delivery unconfirmed";
+pub const NOT_DELIVERED: &str = "Not delivered";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -26,6 +30,10 @@ pub struct Message {
 impl Message {
     pub fn delivery_unconfirmed(&self) -> bool {
         self.error.as_deref() == Some(DELIVERY_UNCONFIRMED)
+    }
+
+    pub fn requires_explicit_retry(&self) -> bool {
+        self.error.as_deref() == Some(NOT_DELIVERED)
     }
 
     pub fn label(&self) -> String {
@@ -142,18 +150,48 @@ impl crate::store::Store {
                 .transpose()?
                 .unwrap_or_default()
         };
-        let mut remaining = Vec::new();
-        for message in state.messages {
-            if !self.message_delivered(session, &message.id)? {
+        let mut attempts = if session >= 0 {
+            self.send_attempts(session)?
+        } else {
+            Vec::new()
+        };
+        if !attempts.is_empty() && self.cloud_location(session)?.cloud().is_some() {
+            attempts.clear();
+        }
+        let evidence: std::collections::HashMap<_, _> = attempts
+            .iter()
+            .map(|attempt| (attempt.message.id.as_str(), attempt.state))
+            .collect();
+        let mut remaining = Vec::with_capacity(state.messages.len());
+        let mut represented = std::collections::HashSet::new();
+        for mut message in state.messages {
+            if let Some(state) = evidence.get(message.id.as_str()) {
+                represented.insert(message.id.clone());
+                if let Some(error) = state.recovery_error() {
+                    message.error = Some(error.into());
+                    remaining.push(message);
+                }
+            } else if !self.message_delivered(session, &message.id)? {
                 remaining.push(message);
             }
         }
-        state.messages = remaining;
         if let Some(draft) = &state.draft {
-            if self.message_delivered(session, &draft.id)? {
+            if evidence.contains_key(draft.id.as_str())
+                || self.message_delivered(session, &draft.id)?
+            {
                 state.draft = None;
             }
         }
+        for attempt in attempts {
+            if !represented.contains(&attempt.message.id) {
+                if let Some(error) = attempt.state.recovery_error() {
+                    let mut message = attempt.message;
+                    message.error = Some(error.into());
+                    remaining.push(message);
+                }
+            }
+        }
+        state.messages = remaining;
         // Recovery is always explicit, as in React's deserializeSession.
         state.paused = !state.messages.is_empty();
         Ok(state)

@@ -556,9 +556,15 @@ impl Client {
             let _ = self.request("POST", &format!("{base}/abort"), Some(json!({})));
         }
     }
-    pub fn permission(&self, session: &str, id: &str, allow: bool) -> Result<(), String> {
+    pub fn permission(
+        &self,
+        session: &str,
+        id: &str,
+        allow: bool,
+        denial_message: Option<&str>,
+    ) -> Result<(), String> {
         let reply = if allow { "once" } else { "reject" };
-        let (path, body) = if self.v2 {
+        let (path, mut body) = if self.v2 {
             (
                 self.path(&format!(
                     "/session/{}/permission/{}/reply",
@@ -573,6 +579,9 @@ impl Client {
                 json!({"reply":reply}),
             )
         };
+        if let Some(message) = denial_message.filter(|_| !allow) {
+            body["message"] = json!(message);
+        }
         self.request("POST", &path, Some(body)).map(|_| ())
     }
 }

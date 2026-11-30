@@ -222,7 +222,14 @@ fn stopping_a_send_before_reply_replay_finishes_keeps_one_explicit_retry(cx: &mu
     window
         .read_with(cx, |view, cx| {
             let db = locked(&view.store).unwrap();
-            assert!(db.message_delivered(view.summary.id, &id).unwrap());
+            // NoClis proves the retry stops before any transport write.
+            assert!(!db.message_delivered(view.summary.id, &id).unwrap());
+            let attempts = db.send_attempts(view.summary.id).unwrap();
+            let [attempt] = attempts.as_slice() else {
+                panic!("the explicit retry must create exactly one durable attempt");
+            };
+            assert_eq!(attempt.message.id, id);
+            assert_eq!(attempt.state, monocode_core::follow_up::SendState::Prepared);
             let saved = db.load(view.summary.id).unwrap().rows;
             assert_eq!(
                 saved
@@ -231,7 +238,11 @@ fn stopping_a_send_before_reply_replay_finishes_keeps_one_explicit_retry(cx: &mu
                     .count(),
                 1
             );
-            assert!(view.follow_ups.state.messages.is_empty());
+            let [message] = view.follow_ups.state.messages.as_slice() else {
+                panic!("the known-unsent message must stay available for retry");
+            };
+            assert_eq!(message.id, id);
+            assert!(message.requires_explicit_retry());
             assert_eq!(view.input.read(cx).content, "Later draft");
             assert_eq!(
                 view.launched.iter().filter(|s| s.as_str() == "B").count(),

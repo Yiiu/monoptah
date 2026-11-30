@@ -150,6 +150,50 @@ worker thread, never in a GPUI render/input handler (`provider.rs` header).
   alone is not a safe signal, because some launchers exit while the real
   provider keeps the pipe.
 
+## Native Git checkpoint admission
+
+Use `Store::exclusive_in_checkout(kind, session, cwd, operation)` for review,
+diff, Keep, and Undo scoped to one conversation and checkout. Use
+`Store::finish_turn_with_budget` for finalization so Stop and supersession can
+interrupt both reservation waits and Git subprocesses. A finalization timeout
+permits queue progression only after the worker releases its Git reservations
+and durably records the missing checkpoint for the exact turn.
+`Store::begin_turn_with_budget` applies its deadline to repository discovery,
+reservation, and the initial capture. Cross-repository cleanup and unknown scopes
+use the global reservation.
+
+- Resolve the physical worktree and Git common directory before taking an
+  operation reservation. Same-session and overlapping worktree ranges serialize.
+  Independent worktrees use their distinct private indexes and session-specific
+  refs. Keep, Undo, and Forget serialize conflicts in the Git common directory.
+- The in-process reservation table is held only while checking or changing
+  admission. Git runs after that table is unlocked. A gate timeout identifies
+  the conflicting operation only if its acquisition preceded the deadline.
+- For instances using the same checkpoint data directory, Undo holds a scoped
+  filesystem lease through restoration. Writer marker publication checks that
+  lease under the disk admission lock. A timeout cannot bypass a live overlapping
+  Undo by switching to a skipped baseline. Publication and Undo admission need
+  the same disk gate so each side observes the other before editing.
+- The per-session filesystem lock serializes checkpoint capture, finalization,
+  review updates and cleanup across instances sharing the checkpoint directory.
+  Mark another session's overlap at its exact turn ID with the existing
+  `.shared` marker. Rewriting a peer's review can overwrite a newer baseline.
+- Captured and skipped providers take a scoped writer lease before they can
+  write and keep it through a terminal frame or process retirement. A captured
+  writer also holds the session's writer lock, so a replacement or finalization
+  cannot snapshot files while the previous provider still has access. Undo checks
+  active writers even after a replacement changes the skipped-baseline marker.
+  Expired capture attempts only try admission once before publishing a skipped
+  baseline. If another process owns admission, the send stops with its input
+  retained and can be retried after the conflict clears.
+
+Verify independence with a blocked capture and a second real Git checkout. Its
+baseline must complete before the first reservation releases. Repeat with two
+linked worktrees, a same-checkout conflict, and a nested path. Use two processes
+to verify that Undo blocks overlapping capture and skipped-baseline publication
+while a disjoint path can proceed. A released file handle must become eligible
+for stale-marker cleanup when the application next enters the registry.
+
 ## Platform differences you must handle
 
 - Use `#[cfg(unix)]`, `#[cfg(windows)]`, `#[cfg(target_os = "macos")]` blocks inside one function

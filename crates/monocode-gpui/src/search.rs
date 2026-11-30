@@ -513,7 +513,7 @@ fn section(target: &Target, suggesting: bool) -> &'static str {
         (Target::Project(_), _) => "Projects",
     }
 }
-fn keycap(text: impl Into<gpui::SharedString>) -> gpui::Div {
+pub(crate) fn keycap(text: impl Into<gpui::SharedString>) -> gpui::Div {
     div()
         .min_w(px(18.))
         .h(px(18.))

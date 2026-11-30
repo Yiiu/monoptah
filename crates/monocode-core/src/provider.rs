@@ -24,11 +24,13 @@ pub use commands::{
 };
 mod attachments;
 mod compaction;
+mod delivery;
+pub use delivery::{SendOutcome, SendTracker, SendingAttempt};
 pub(crate) mod devin;
 mod discovery;
 mod follow_up;
 mod goal;
-pub use goal::recover_claude_goal;
+pub use goal::{recover_claude_goal, recover_claude_send_receipts};
 #[cfg(all(test, any(unix, windows)))]
 mod codex_stop_tests;
 mod kind;
@@ -303,6 +305,28 @@ fn write_json(out: &mut impl Write, value: Value) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+fn write_initial_prompt(out: &mut impl Write, frame: Value) -> Result<(), String> {
+    let trace = TurnTrace::current();
+    if let Some(trace) = &trace {
+        trace.record(Phase::PromptWriteStart);
+    }
+    let result = write_json(out, frame);
+    if let Some(trace) = trace {
+        trace.record(if result.is_ok() {
+            Phase::PromptWritten
+        } else {
+            Phase::PromptWriteFailed
+        });
+    }
+    result
+}
+
+fn codex_frame_turn(frame: &Value) -> Option<&str> {
+    frame["params"]["turnId"]
+        .as_str()
+        .or_else(|| frame["params"]["turn"]["id"].as_str())
+}
+
 /// State machine is deliberately testable without spawning a provider.
 struct Protocol {
     initialized: bool,
@@ -311,6 +335,10 @@ struct Protocol {
     compact_confirmed: bool,
     active_turn: Option<String>,
     previous_turn: Option<String>,
+    send_tracker: Option<Arc<dyn SendTracker>>,
+    initial_send: Option<SendingAttempt>,
+    codex_prompt_sent: bool,
+    codex_turn_accepted: Option<String>,
     interrupt_id: Option<String>,
     claude_prompt_sent: bool,
     claude_result_seen: bool,
@@ -369,6 +397,10 @@ impl Protocol {
             compact_confirmed: false,
             active_turn: None,
             previous_turn: None,
+            send_tracker: None,
+            initial_send: None,
+            codex_prompt_sent: false,
+            codex_turn_accepted: None,
             interrupt_id: None,
             claude_prompt_sent: false,
             claude_result_seen: false,
@@ -478,6 +510,23 @@ impl Protocol {
         Ok(events)
     }
 
+    /// Output can arrive before turn/start finishes. Treat its ID as a
+    /// candidate until the response to our request corroborates it.
+    fn codex_reply_candidate<'a>(&self, frame: &'a Value) -> Option<&'a str> {
+        let turn = codex_frame_turn(frame)?;
+        let candidate = self
+            .codex_turn_accepted
+            .as_deref()
+            .or(self.active_turn.as_deref());
+        (self.codex_prompt_sent
+            && candidate == Some(turn)
+            && self.previous_turn.as_deref() != Some(turn)
+            && frame["params"]["threadId"]
+                .as_str()
+                .is_none_or(|thread| self.request.provider_id.as_deref() == Some(thread)))
+        .then_some(turn)
+    }
+
     fn frame_inner(&mut self, v: Value, stdin: &mut impl Write) -> Result<Vec<Event>, String> {
         if self.request.kind == Kind::Codex {
             // Codex requests its clock before thread/start may have replied.
@@ -488,9 +537,7 @@ impl Protocol {
                 )?;
                 return Ok(Vec::new());
             }
-            let turn = v["params"]["turnId"]
-                .as_str()
-                .or_else(|| v["params"]["turn"]["id"].as_str());
+            let turn = codex_frame_turn(&v);
             if turn.is_some() && turn == self.previous_turn.as_deref() {
                 return Ok(Vec::new());
             }
@@ -542,10 +589,28 @@ impl Protocol {
                 self.claude_prompt(stdin)?;
             }
             let replay = v["type"] == "user" && v["isReplay"] == true;
+            if replay
+                && v["parent_tool_use_id"].is_null()
+                && self
+                    .initial_send
+                    .as_ref()
+                    .is_some_and(|attempt| v["uuid"].as_str() == Some(attempt.id.as_str()))
+            {
+                self.settle_initial_send(SendOutcome::Delivered);
+            }
             let steer_started = replay
+                && v["parent_tool_use_id"].is_null()
                 && v["uuid"]
                     .as_str()
                     .is_some_and(|uuid| self.claude_unstarted_steers.remove(uuid));
+            if steer_started {
+                if let Some(event) = v["uuid"]
+                    .as_str()
+                    .and_then(|uuid| self.claude_steer_replay(uuid))
+                {
+                    activity_events.push(event);
+                }
+            }
             let starts_message = v["parent_tool_use_id"].is_null()
                 && (steer_started
                     || (v["type"] == "assistant" && v["message"]["model"] != "<synthetic>")
@@ -589,6 +654,15 @@ impl Protocol {
         if self.request.kind == Kind::Codex {
             if v["id"] == 2 {
                 if let Some(id) = v["result"]["thread"]["id"].as_str() {
+                    if self.send_tracker.is_some()
+                        && self
+                            .request
+                            .provider_id
+                            .as_deref()
+                            .is_some_and(|saved| saved != id)
+                    {
+                        return Err("Codex did not resume the saved thread.".into());
+                    }
                     self.request.provider_id = Some(id.into());
                 }
             }
@@ -599,6 +673,21 @@ impl Protocol {
                     &v["params"]["turn"]
                 };
                 if let Some(id) = turn["id"].as_str() {
+                    // Only the successful reply to our turn/start request is
+                    // delivery evidence. A notification can arrive from a
+                    // different turn while this request is waiting.
+                    if v["id"] == 3
+                        && self.codex_prompt_sent
+                        && self.codex_turn_accepted.is_none()
+                        && self.previous_turn.as_deref() != Some(id)
+                        && v["error"].is_null()
+                    {
+                        self.codex_turn_accepted = Some(id.to_owned());
+                        if let Some(trace) = TurnTrace::current() {
+                            trace.record(Phase::CodexTurnAccepted);
+                        }
+                        self.settle_initial_send(SendOutcome::Delivered);
+                    }
                     if self.active_turn.as_deref() != Some(id) {
                         started_turn = Some(id.to_owned());
                     }
@@ -644,12 +733,18 @@ impl Protocol {
             Kind::Codex => {
                 if let Some(error) = v.get("error").filter(|e| !e.is_null()) {
                     let message = codex_error(error, "RPC request failed");
+                    if v["id"] == 3 && delivery::rpc_rejected(error) {
+                        self.settle_initial_send(SendOutcome::Rejected);
+                    }
                     if v["id"] == 2
                         && self.request.provider_id.is_some()
                         && lifecycle::recoverable_codex_resume(&message)
                     {
                         if self.request.settings.mono.is_some() {
                             return Err("The saved Mono Codex context could not be resumed. Retry to keep its saved context.".into());
+                        }
+                        if self.send_tracker.is_some() {
+                            return Err("The saved Codex thread could not be resumed. Retry to keep this conversation's context.".into());
                         }
                         self.request.provider_id = None;
                         return self.frame(json!({"id":1,"result":{}}), stdin);
@@ -721,12 +816,20 @@ impl Protocol {
                         } else {
                             "thread/start"
                         };
+                        if let Some(trace) = TurnTrace::current() {
+                            trace.record(Phase::CodexThreadRequest {
+                                resume: method == "thread/resume",
+                            });
+                        }
                         write_json(stdin, json!({"id":2,"method":method,"params":params}))?;
                     }
                     Some(2) if v.get("result").is_some() => {
                         let id = v["result"]["thread"]["id"]
                             .as_str()
                             .ok_or("Codex returned no thread id")?;
+                        if let Some(trace) = TurnTrace::current() {
+                            trace.record(Phase::CodexThreadReady);
+                        }
                         events.push(Event::SessionId(id.into()));
                         if let Some(model) = v["result"]["model"].as_str() {
                             events.push(Event::Model(model.into()));
@@ -780,7 +883,11 @@ impl Protocol {
                         if let Some(model) = &self.request.model {
                             params["model"] = model.clone().into();
                         }
-                        write_json(stdin, json!({"id":3,"method":"turn/start","params":params}))?;
+                        self.write_tracked_prompt(
+                            stdin,
+                            json!({"id":3,"method":"turn/start","params":params}),
+                        )?;
+                        self.codex_prompt_sent = true;
                     }
                     _ => {}
                 }
@@ -1310,6 +1417,7 @@ impl Protocol {
             detail,
             can_remember: self.request.kind != Kind::Codex && !file_change,
             can_allow_once: true,
+            can_deny_with_message: kind == "claude",
         }));
         Ok(())
     }
@@ -1374,7 +1482,11 @@ impl Protocol {
             let mut response = if allow {
                 json!({"behavior":"allow","updatedInput":request["input"]})
             } else {
-                json!({"behavior":"deny","message":"Denied by the user"})
+                let message = control
+                    .decision
+                    .denial_message()
+                    .unwrap_or("Denied by the user");
+                json!({"behavior":"deny","message":message})
             };
             if session && allow {
                 if let Some(suggestions) = request.get("permission_suggestions") {
@@ -1526,10 +1638,34 @@ pub fn run_with_checkpoint(
     request: Request,
     cancel: Arc<AtomicBool>,
     controls: Option<mpsc::Receiver<Control>>,
-    skipped: Option<crate::checkpoint::SkippedTurn>,
+    checkpoint_writer: Option<crate::checkpoint::CheckpointWriter>,
     emit: impl FnMut(Vec<Event>) -> Result<(), String>,
 ) -> Result<(), String> {
-    run_operation(request, cancel, controls, Operation::Turn(skipped), emit).map(|_| ())
+    run_with_tracked_send(request, cancel, controls, checkpoint_writer, None, emit)
+}
+
+pub fn run_with_tracked_send(
+    request: Request,
+    cancel: Arc<AtomicBool>,
+    controls: Option<mpsc::Receiver<Control>>,
+    checkpoint_writer: Option<crate::checkpoint::CheckpointWriter>,
+    tracker: Option<Arc<dyn SendTracker>>,
+    emit: impl FnMut(Vec<Event>) -> Result<(), String>,
+) -> Result<(), String> {
+    if tracker.is_some() && !matches!(request.kind, Kind::Claude | Kind::Codex) {
+        return Err("This provider does not support tracked sends.".into());
+    }
+    run_operation(
+        request,
+        cancel,
+        controls,
+        Operation::Turn {
+            checkpoint_writer,
+            tracker,
+        },
+        emit,
+    )
+    .map(|_| ())
 }
 
 /// A bounded, separate conversation for titles and other background text work.
@@ -1613,7 +1749,10 @@ pub(crate) fn catalog_for(kind: Kind, account: crate::accounts::Profile) -> Resu
 }
 
 enum Operation {
-    Turn(Option<crate::checkpoint::SkippedTurn>),
+    Turn {
+        checkpoint_writer: Option<crate::checkpoint::CheckpointWriter>,
+        tracker: Option<Arc<dyn SendTracker>>,
+    },
     Models,
     Compact,
     Commands,
@@ -1718,13 +1857,16 @@ fn run_operation(
     let probe = matches!(operation, Operation::Models);
     let compact = matches!(operation, Operation::Compact);
     let command_probe = matches!(operation, Operation::Commands);
-    let skipped_checkpoint = match operation {
-        Operation::Turn(skipped) => skipped,
-        _ => None,
+    let (checkpoint_writer, send_tracker) = match operation {
+        Operation::Turn {
+            checkpoint_writer,
+            tracker,
+        } => (checkpoint_writer, tracker),
+        _ => (None, None),
     };
     if request.kind == Kind::OpenCode {
-        if let Some(skip) = &skipped_checkpoint {
-            skip.start_writing()?;
+        if let Some(writer) = &checkpoint_writer {
+            writer.start_writing()?;
         }
         return opencode::run(request, cancel, controls, probe, compact, emit);
     }
@@ -1910,8 +2052,8 @@ fn run_operation(
         return Err("Stopped".into());
     }
     let eligible = !probe && !command_probe && !request.settings.text_only;
-    if let Some(skip) = &skipped_checkpoint {
-        skip.start_writing()?;
+    if let Some(writer) = &checkpoint_writer {
+        writer.start_writing()?;
     }
     let cached = eligible
         .then(|| parked::take(&parked::key_for(&request, &launch)))
@@ -1935,11 +2077,12 @@ fn run_operation(
             false,
         )
     };
-    wire.skipped_checkpoint = skipped_checkpoint;
+    wire.checkpoint_writer = checkpoint_writer;
     let rx = &wire.rx;
     let tail = &wire.tail;
     let mut stdin = &mut wire.stdin;
     protocol.launch = launch;
+    protocol.send_tracker = send_tracker;
     let mut pending = Vec::new();
     if let Some(id) = claude_new_session {
         protocol.request.provider_id = Some(id.clone());
@@ -1987,6 +2130,7 @@ fn run_operation(
         let mut interrupted = false;
         let mut first_frame = trace.as_ref();
         let mut first_response = trace.as_ref();
+        let mut early_codex_output = None;
         #[cfg(windows)]
         let mut last_exit_check = Instant::now();
         loop {
@@ -2070,13 +2214,22 @@ fn run_operation(
                     if let Some(trace) = first_frame.take() {
                         trace.record(Phase::FirstFrame);
                     }
-                    let main_reply = first_response.is_some()
+                    let claude_reply = first_response.is_some()
+                        && protocol.request.kind == Kind::Claude
                         && protocol.claude_prompt_sent
                         && value["parent_tool_use_id"].is_null()
                         && value["isReplay"] != true
                         && value["message"]["model"] != "<synthetic>"
                         && (matches!(value["type"].as_str(), Some("assistant" | "stream_event"))
+                            || (value["type"] == "control_request"
+                                && value["request"]["subtype"] == "can_use_tool")
                             || claude_turn_result(&value));
+                    let codex_reply =
+                        if first_response.is_some() && protocol.request.kind == Kind::Codex {
+                            protocol.codex_reply_candidate(&value).map(str::to_owned)
+                        } else {
+                            None
+                        };
                     if std::env::var_os("MONOCODE_NATIVE_TRACE").is_some() {
                         let method = value["method"].as_str().unwrap_or("");
                         let item = &value["params"]["item"];
@@ -2103,16 +2256,21 @@ fn run_operation(
                         Err(_) if interrupted => return Err("Stopped".into()),
                         Err(error) => return Err(error),
                     };
-                    if main_reply
+                    let useful_output = (claude_reply || codex_reply.is_some())
                         && events.iter().any(|event| match event {
                             Event::Text(s) | Event::Reasoning(s) => !s.is_empty(),
-                            Event::Tool(_) => true,
+                            Event::Tool(_) | Event::Approval(_) | Event::Question(_) => true,
                             _ => false,
-                        })
+                        });
+                    if useful_output && codex_reply.is_some() {
+                        early_codex_output = codex_reply;
+                    }
+                    let codex_response = early_codex_output.is_some()
+                        && early_codex_output == protocol.codex_turn_accepted;
+                    if let Some(trace) = first_response
+                        .take_if(|_| (claude_reply && useful_output) || codex_response)
                     {
-                        if let Some(trace) = first_response.take() {
-                            trace.record(Phase::FirstResponse);
-                        }
+                        trace.record(Phase::FirstResponse);
                     }
                     for event in events {
                         if controls.is_none() || interrupted {
@@ -2259,7 +2417,7 @@ fn run_operation(
             pending.push(Event::UsageLimited(limit));
         }
     }
-    pending.extend(protocol.unconfirmed_codex_steering(true));
+    pending.extend(protocol.unconfirmed_steering(true));
     if !pending.is_empty() {
         let _ = emit(std::mem::take(&mut pending));
     }
@@ -3010,6 +3168,75 @@ mod tests {
         assert_eq!(response["response"]["response"]["behavior"], "allow");
         assert_eq!(response["response"]["response"]["updatedInput"], input);
     }
+
+    #[test]
+    fn claude_rejection_sends_an_optional_message_to_the_provider() {
+        let reason = "Keep the original fixture unchanged.";
+        for (decision, message) in [
+            (Decision::DenyWith(reason.into()), reason),
+            (Decision::Deny, "Denied by the user"),
+            (Decision::DenyWith("  ".into()), "Denied by the user"),
+        ] {
+            let mut claude = protocol(Kind::Claude);
+            let mut out = Vec::new();
+            let events = claude
+                .frame(
+                    json!({"type":"control_request","request_id":"approval","request":{"subtype":"can_use_tool","tool_name":"Write","input":{"file_path":"fixture.txt","content":"example"}}}),
+                    &mut out,
+                )
+                .unwrap();
+            let [Event::Approval(approval)] = events.as_slice() else {
+                panic!("expected a Claude approval");
+            };
+            claude
+                .respond(
+                    Control {
+                        id: approval.id.clone(),
+                        decision,
+                    },
+                    &mut out,
+                )
+                .unwrap();
+            let response: Value = serde_json::from_slice(&out).unwrap();
+            assert_eq!(response["response"]["request_id"], "approval");
+            assert_eq!(
+                response["response"]["response"],
+                json!({"behavior":"deny","message":message}),
+            );
+            assert!(approval.can_deny_with_message);
+        }
+    }
+
+    #[test]
+    fn codex_rejection_keeps_the_original_wire_response() {
+        let mut codex = protocol(Kind::Codex);
+        let mut out = Vec::new();
+        let events = codex
+            .frame(
+                json!({"id":"approval","method":"item/commandExecution/requestApproval","params":{"command":"cargo test","itemId":"tool"}}),
+                &mut out,
+            )
+            .unwrap();
+        let [Event::Approval(approval)] = events.as_slice() else {
+            panic!("expected a Codex approval");
+        };
+        assert!(!approval.can_deny_with_message);
+        codex
+            .respond(
+                Control {
+                    id: approval.id.clone(),
+                    decision: Decision::DenyWith("Local note".into()),
+                },
+                &mut out,
+            )
+            .unwrap();
+        let response: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(
+            response,
+            json!({"id":"approval","result":{"decision":"decline"}})
+        );
+    }
+
     #[test]
     fn selected_model_effort_and_access_reach_the_codex_turn() {
         let mut p = protocol(Kind::Codex);

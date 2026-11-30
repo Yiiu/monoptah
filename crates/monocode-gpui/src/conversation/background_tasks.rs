@@ -1,18 +1,15 @@
 //! LiveFoldTitle's "running in background": once the agent has answered with
-//! commands or subagents still going, they sit on the composer's ledge above
-//! the message queue until they finish or the agent picks the thread back up.
+//! commands or subagents still going, the composer keeps their status visible
+//! until they finish or the agent picks the thread back up.
 use super::*;
 use monocode_core::provider::BackgroundTask;
 
-const ROW_HEIGHT: f32 = 38.;
 /// More rows than this scroll inside the card.
 const VISIBLE_ROWS: f32 = 4.;
-const LIVE: u32 = 0x4ade80;
 
 #[derive(Default)]
 pub(super) struct BackgroundTasks {
     pub tasks: Vec<BackgroundTask>,
-    pub collapsed: bool,
     pub motion: composer_shelf::Motion,
 }
 
@@ -34,7 +31,14 @@ impl Conversation {
         self.background.tasks.clear();
     }
 
-    pub(super) fn background_shelf(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn background_shelf(
+        &self,
+        expanded: bool,
+        details: &crate::disclosure::Disclosure,
+        now: Instant,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let width = self.composer_anchor.get().map(|bounds| bounds.size.width);
         let tasks = &self.background.tasks;
         self.background.motion.retain(
@@ -42,119 +46,71 @@ impl Conversation {
             !cx.reduce_motion() && width.is_some(),
         );
         if tasks.is_empty() {
-            return div().into_any_element();
+            return None;
         }
-        // Over a queued message the card tucks in behind it, a deck of two.
-        let inset = if self.follow_ups.state.messages.is_empty() {
-            px(8.)
+        let row_width = (width.unwrap_or_default() - px(2.)).max(px(0.));
+        let label = if tasks.len() == 1 {
+            "1 background task".to_owned()
         } else {
-            px(20.)
+            format!("{} background tasks", tasks.len())
         };
-        let card_width = (width.unwrap_or_default() - inset * 2.).max(px(0.));
-        let row_width = (card_width - px(22.)).max(px(0.));
-        let count = tasks.len();
-        // A lone task folds into the header: its title takes the subtitle's
-        // place and its clock sits at the end, so the card stays one row.
-        let single = (count == 1).then(|| &tasks[0]);
-        let collapsible = count > 1;
-        let collapsed = collapsible && self.background.collapsed;
-        let title = if count == 1 {
-            "Running in background".to_owned()
-        } else {
-            format!("{count} tasks running in background")
-        };
-        let agent = Kind::from_id(&self.summary.provider).label();
-        let header = div()
-            .id("background-tasks-header")
-            .debug_selector(|| "background-tasks-header".into())
-            .role(Role::Button)
-            .aria_label(title.clone())
-            .when(collapsible, |d| d.aria_expanded(!collapsed))
-            .h(px(30.))
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .when(collapsible, |d| {
-                d.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-                    this.background.collapsed = !this.background.collapsed;
-                    cx.notify();
-                }))
-            })
-            .child(
-                div()
-                    .size(px(16.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(crate::session_mark::spinner(
-                        "background-tasks-spinner",
-                        crate::pulse::Rate::Half,
-                    )),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .text_color(content(0.8))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .child(title),
-            )
-            .child(
+        let header = composer_dock::dock_header(
+            composer_dock::DockSection::Background,
+            &label,
+            expanded,
+            cx,
+        )
+        .when(!expanded, |d| {
+            d.child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_color(content(0.35))
-                    .child(if let Some(task) = single {
-                        task.description.clone()
-                    } else if collapsed {
+                    .text_color(content(0.45))
+                    .child(
                         tasks
                             .iter()
                             .map(|task| task.description.as_str())
                             .collect::<Vec<_>>()
-                            .join(" · ")
-                    } else {
-                        format!("{agent} continues when they finish")
-                    }),
+                            .join(", "),
+                    ),
             )
-            .when_some(single, |d, task| d.child(live_clock(task)))
-            .when(collapsible, |d| {
-                d.child(
-                    div()
-                        .size(px(20.))
-                        .flex_shrink_0()
-                        .rounded_md()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_color(content(0.45))
-                        .hover(|s| s.bg(content(0.08)).text_color(content(0.9)))
-                        .child(icon(
-                            if collapsed {
-                                "chevron-up"
-                            } else {
-                                "chevron-down-2"
-                            },
-                            12.,
-                        )),
-                )
-            });
-        let rows = div()
-            .id("background-tasks-rows")
-            .max_h(px(ROW_HEIGHT * VISIBLE_ROWS))
-            .overflow_y_scroll()
-            .children(tasks.iter().map(|task| {
-                let row = background_row(task);
-                self.background.motion.row(&task.id, row, row_width, window)
-            }));
-        let card = composer_shelf::card("background-tasks-card", self.classic_layout)
+            .children(
+                tasks
+                    .iter()
+                    .min_by_key(|task| task.started_at)
+                    .map(live_clock),
+            )
+        });
+        let section = div()
+            .id("background-tasks-card")
             .role(Role::Group)
             .aria_label("Background tasks")
+            .text_size(px(12.))
             .child(header)
-            .when(!collapsed && single.is_none(), |d| d.child(rows));
-        composer_shelf::shelf("background-tasks")
-            .px(inset)
-            .child(self.background.motion.card(card, card_width, window))
-            .into_any_element()
+            .children(
+                details
+                    .mounted(now)
+                    .then(|| {
+                        details.render(
+                            div()
+                                .id("background-tasks-rows")
+                                .max_h(px(composer_dock::BACKGROUND_ROW_HEIGHT * VISIBLE_ROWS))
+                                .overflow_y_scroll()
+                                .children(tasks.iter().map(|task| {
+                                    self.background.motion.row(
+                                        &task.id,
+                                        background_row(task),
+                                        row_width,
+                                        window,
+                                    )
+                                })),
+                            now,
+                        )
+                    })
+                    .flatten(),
+            );
+        Some(self.background.motion.card(section, row_width, window))
     }
 }
 
@@ -167,12 +123,13 @@ fn background_row(task: &BackgroundTask) -> gpui::Stateful<gpui::Div> {
         })
         .role(Role::Group)
         .aria_label(format!("Background task: {}", task.description))
-        .min_h(px(ROW_HEIGHT))
+        .h(px(composer_dock::BACKGROUND_ROW_HEIGHT))
+        .px_3()
         .flex()
         .items_center()
         .gap(px(10.))
-        .border_t_1()
-        .border_color(content(0.05))
+        .border_b_1()
+        .border_color(content(0.08))
         .child(
             div()
                 .size(px(24.))
@@ -222,7 +179,7 @@ fn live_clock(task: &BackgroundTask) -> impl IntoElement {
             let ms = monocode_core::time::now_ms().saturating_sub(started_at);
             // A slow breath: the dot swells and its halo fades out.
             let breath = 0.5 - 0.5 * (phase * std::f32::consts::TAU).cos();
-            let live: gpui::Hsla = gpui::rgb(LIVE).into();
+            let live = success_color();
             div()
                 .flex_shrink_0()
                 .flex()
@@ -231,6 +188,7 @@ fn live_clock(task: &BackgroundTask) -> impl IntoElement {
                 .child(
                     div()
                         .text_size(px(11.))
+                        .font_features(crate::right_panel::tabular())
                         .text_color(content(0.45))
                         .child(elapsed(ms)),
                 )
@@ -326,11 +284,11 @@ mod tests {
         assert!(visual.debug_bounds("background-task-dev").is_some());
         assert!(visual.debug_bounds("background-task-review").is_some());
 
-        let header = visual.debug_bounds("background-tasks-header").unwrap();
+        let header = visual.debug_bounds("dock-background-header").unwrap();
         visual.simulate_click(header.center(), Default::default());
         visual.refresh().unwrap();
         assert!(visual.debug_bounds("background-task-dev").is_none());
-        assert!(visual.debug_bounds("background-tasks-header").is_some());
+        assert!(visual.debug_bounds("dock-background-header").is_some());
 
         window
             .update(visual, |view, _, cx| {
@@ -344,11 +302,11 @@ mod tests {
             })
             .unwrap();
         visual.refresh().unwrap();
-        assert!(visual.debug_bounds("background-tasks-header").is_none());
+        assert!(visual.debug_bounds("dock-background-header").is_none());
     }
 
     #[gpui::test]
-    fn a_lone_task_folds_into_the_header(cx: &mut TestAppContext) {
+    fn a_lone_task_has_a_disclosure_header(cx: &mut TestAppContext) {
         let store = Store::open(Path::new(":memory:")).unwrap();
         let summary = store.create("claude", "/tmp").unwrap();
         let window = cx.update(|cx| {
@@ -366,7 +324,10 @@ mod tests {
         });
         let visual = &mut VisualTestContext::from_window(window.into(), cx);
         visual.refresh().unwrap();
-        assert!(visual.debug_bounds("background-tasks-header").is_some());
+        let header = visual.debug_bounds("dock-background-header").unwrap();
+        assert!(visual.debug_bounds("background-task-dev").is_some());
+        visual.simulate_click(header.center(), Default::default());
+        visual.refresh().unwrap();
         assert!(visual.debug_bounds("background-task-dev").is_none());
     }
 

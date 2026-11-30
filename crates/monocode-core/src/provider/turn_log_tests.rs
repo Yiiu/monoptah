@@ -13,6 +13,23 @@ fn request(cwd: &Path, binary: PathBuf) -> Request {
     }
 }
 
+fn python_fixture(dir: &Path, script: &str) -> PathBuf {
+    let source = dir.join("stream.py");
+    std::fs::write(&source, script).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o700)).unwrap();
+        source
+    }
+    #[cfg(windows)]
+    {
+        let wrapper = dir.join("stream.cmd");
+        std::fs::write(&wrapper, "@python -u \"%~dp0stream.py\"\r\n").unwrap();
+        wrapper
+    }
+}
+
 #[test]
 fn failed_spawn_or_stdin_flush_never_claims_the_prompt_was_written() {
     struct BrokenFlush;
@@ -44,11 +61,120 @@ fn failed_spawn_or_stdin_flush_never_claims_the_prompt_was_written() {
             Phase::TurnStart,
             Phase::ProcessLookup,
             Phase::ProviderStart,
+            Phase::ClaudeResumeStart,
             Phase::ProcessSpawnFailed,
             Phase::PromptWriteStart,
             Phase::PromptWriteFailed,
         ]
     );
+}
+
+#[test]
+fn codex_resume_write_and_acceptance_use_separate_protocol_evidence() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut req = request(dir.path(), dir.path().join("unused"));
+    req.kind = Kind::Codex;
+    let mut protocol = Protocol::new(req);
+    let mut stdin = Vec::new();
+    let (tx, rx) = mpsc::channel();
+    let trace = with_test_sink(
+        move |record| tx.send(record.phase.to_string()).unwrap(),
+        || TurnTrace::start(3, Kind::Codex),
+    );
+    let handoff_id = protocol.request.provider_id.clone().unwrap();
+    trace.scope(|| {
+        protocol.frame(json!({"id":1,"result":{}}), &mut stdin).unwrap();
+        protocol.frame(json!({"id":2,"result":{"thread":{"id":handoff_id}}}), &mut stdin).unwrap();
+        protocol
+            .frame(
+                json!({"method":"turn/started","params":{"threadId":handoff_id,"turn":{"id":"unrelated"}}}),
+                &mut stdin,
+            )
+            .unwrap();
+    });
+    assert_eq!(
+        rx.try_iter().collect::<Vec<_>>(),
+        [
+            "turn_start",
+            "codex_thread_request resume=true",
+            "codex_thread_ready",
+            "prompt_write_start",
+            "prompt_written",
+        ]
+    );
+    let unrelated = json!({"params":{"threadId":handoff_id,"turnId":"unrelated"}});
+    assert_eq!(
+        protocol.codex_reply_candidate(&unrelated),
+        Some("unrelated")
+    );
+    assert!(protocol.codex_turn_accepted.is_none());
+    trace.scope(|| {
+        protocol
+            .frame(json!({"id":3,"result":{"turn":{"id":"current"}}}), &mut stdin)
+            .unwrap();
+        protocol
+            .frame(
+                json!({"method":"turn/started","params":{"threadId":handoff_id,"turn":{"id":"current"}}}),
+                &mut stdin,
+            )
+            .unwrap();
+    });
+    assert_eq!(rx.try_iter().collect::<Vec<_>>(), ["codex_turn_accepted"]);
+    assert_eq!(protocol.codex_turn_accepted.as_deref(), Some("current"));
+    assert_eq!(protocol.codex_reply_candidate(&unrelated), None);
+}
+
+#[test]
+fn codex_first_response_requires_output_correlated_to_the_accepted_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let binary = python_fixture(
+        dir.path(),
+        r#"#!/usr/bin/env python3
+import json, sys
+def emit(frame):
+    print(json.dumps(frame), flush=True)
+def reply(thread, turn):
+    emit({"method":"turn/started","params":{"threadId":thread,"turn":{"id":turn}}})
+    emit({"method":"item/agentMessage/delta","params":{"threadId":thread,"turnId":turn,"itemId":turn,"delta":"answer"}})
+for line in sys.stdin:
+    frame = json.loads(line)
+    if frame.get("id") == 1:
+        emit({"id":1,"result":{}})
+    elif frame.get("id") == 2:
+        thread = frame["params"]["threadId"]
+        emit({"id":2,"result":{"thread":{"id":thread}}})
+    elif frame.get("id") == 3:
+        reply(thread, "unrelated")
+        if "answer" in json.dumps(frame["params"]["input"]):
+            reply(thread, "current")
+        emit({"id":3,"result":{"turn":{"id":"current"}}})
+        emit({"method":"turn/completed","params":{"threadId":thread,"turn":{"id":"current","status":"completed"}}})
+"#,
+    );
+    for (prompt, expected) in [("quiet", false), ("answer", true)] {
+        let mut req = request(dir.path(), binary.clone());
+        req.kind = Kind::Codex;
+        req.prompt = prompt.into();
+        let (tx, rx) = mpsc::channel();
+        with_test_sink(
+            move |record| {
+                let _ = tx.send(record.phase);
+            },
+            || {
+                TurnTrace::start(4, Kind::Codex)
+                    .scope(|| run(req, Arc::default(), |_| Ok(())).unwrap());
+            },
+        );
+        let phases: Vec<_> = rx.try_iter().collect();
+        let accepted = phases
+            .iter()
+            .position(|&phase| phase == Phase::CodexTurnAccepted);
+        let first = phases
+            .iter()
+            .position(|&phase| phase == Phase::FirstResponse);
+        assert!(accepted.is_some(), "turn was never accepted: {phases:?}");
+        assert_eq!(first, accepted.filter(|_| expected).map(|index| index + 1));
+    }
 }
 
 #[test]
@@ -67,8 +193,9 @@ fn cold_and_warm_turns_record_only_real_frames_and_the_last_owner_records_exit()
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let script = dir.path().join("stream.py");
-    std::fs::write(&script, r#"#!/usr/bin/env python3
+    let binary = python_fixture(
+        dir.path(),
+        r#"#!/usr/bin/env python3
 import json, sys
 def emit(frame):
     print(json.dumps(frame), flush=True)
@@ -83,19 +210,8 @@ for line in sys.stdin:
             for s in ["first", "second"]:
                 emit({"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":s}}})
         emit({"type":"result","subtype":"success","result":""})
-"#).unwrap();
-    #[cfg(unix)]
-    let binary = {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
-        script
-    };
-    #[cfg(windows)]
-    let binary = {
-        let wrapper = dir.path().join("stream.cmd");
-        std::fs::write(&wrapper, "@python -u \"%~dp0stream.py\"\r\n").unwrap();
-        wrapper
-    };
+"#,
+    );
     let (tx, rx) = mpsc::channel();
     with_test_sink(
         move |record| {
@@ -130,7 +246,7 @@ for line in sys.stdin:
             .collect::<Vec<_>>()
     };
     let first = phases(true);
-    let pid = match first[3] {
+    let pid = match first[4] {
         Phase::ProcessReady { pid, reused: false } => pid,
         other => panic!("expected cold process, got {other:?}"),
     };
@@ -140,6 +256,7 @@ for line in sys.stdin:
             Phase::TurnStart,
             Phase::ProcessLookup,
             Phase::ProviderStart,
+            Phase::ClaudeResumeStart,
             Phase::ProcessReady { pid, reused: false },
             Phase::FirstFrame,
             Phase::PromptWriteStart,

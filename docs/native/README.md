@@ -160,11 +160,13 @@ order. Missing executables and Unix-only shell paths are ignored.
 Provider CLI paths can be changed in Settings → Providers. CLI authentication
 continues to use each provider's existing sign-in.
 
-### Diagnosing a stalled local Claude turn on Windows
+### Diagnosing a stalled local Claude or Codex turn on Windows
 
 The installed app writes `%APPDATA%\com.monoptah.desktop\gpui-hangs\native.log`.
 Development builds write `gpui-hangs\native.log` next to the active database.
-To watch new turn records while the conversation is stalled, run this in PowerShell.
+Use **Copy turn diagnostics** beside the wait or error in Chat to copy the
+current turn's timeline with per-stage durations. To watch new turn records
+as they arrive, run this in PowerShell.
 
 ```powershell
 Get-Content "$env:APPDATA\com.monoptah.desktop\gpui-hangs\native.log" -Tail 100 -Wait |
@@ -179,14 +181,18 @@ since the turn began.
 | Last observation for that turn | What the app has observed |
 | --- | --- |
 | `provider_resolve_start`, before `provider_resolve_end` | The app is locating the provider executable. |
-| `checkpoint_start` | The turn is waiting for access to the checkpoint. |
+| `checkpoint_start`, before `checkpoint_acquired` | The turn is waiting for access to the checkpoint. `checkpoint_gate_timeout` includes the operation holding the gate and its elapsed time when known. |
 | `checkpoint_acquired` | The turn has the checkpoint lock and is preparing the Git snapshot. `checkpoint_ready`, `checkpoint_failed` or `checkpoint_skipped` reports the outcome. |
-| `process_lookup` or `provider_start` | The app is looking for a reusable process or starting a new one. `process_ready` gives the PID of its direct child and whether it was reused. With reclaude this can be the launcher's PID. |
-| `process_ready`, before `prompt_written` | A CLI exists. Initialization and the input write have separate milestones. `prompt_write_start` marks the attempt. |
-| `prompt_written` | The write to the local CLI's standard input completed. Upstream model receipt is still unknown. |
-| `first_frame` | The CLI produced protocol traffic. On a cold start the initialization frame can arrive before the app writes the prompt. |
-| Both `prompt_written` and `first_frame`, before `first_response` | The input write succeeded and the CLI has spoken on stdout. The host is still waiting for assistant output for this request. |
-| `first_response` | The host observed assistant output for the current request. Later records can show an interruption, completion or checkpoint finalization. |
+| `process_lookup` or `provider_start` | The app is looking for a reusable process or starting a new one. `process_ready` gives the direct child's PID and whether it was reused. With reclaude this can be the launcher's PID. |
+| `claude_resume_start` or `codex_thread_request resume=true` | The app is resuming the bound Claude session or Codex thread. `codex_thread_ready` confirms Codex has returned the thread. |
+| `prompt_write_start`, before `prompt_written` | The app has begun writing the request to the local CLI. |
+| `prompt_written` | The local CLI's standard input accepted the write. For Claude this is the write milestone. Codex acceptance has its own milestone. |
+| `codex_turn_accepted` | Codex successfully returned a turn ID for the matching start request. |
+| `first_frame` | The CLI produced protocol traffic. The initialization handshake can precede the write. |
+| `first_response` | The app received current-turn output, a question or an approval request. |
+| `provider_completed` | The provider emitted its completion event. Finalization has separate milestones. |
+| `checkpoint_finish_start` and `checkpoint_finish_acquired` | The app is waiting for the final checkpoint gate or has acquired it and begun saving the checkpoint. |
+| `reply_save_start` and `reply_save_end` | The app is saving the final transcript. The result records whether saving succeeded and whether recovery data is available. |
 
 Stop adds `stop_requested` to the same turn. A forced Stop adds `forced_stop`.
 The `turn_ended` record gives the terminal outcome. A cancelled worker can still

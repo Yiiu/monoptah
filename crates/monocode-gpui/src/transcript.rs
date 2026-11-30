@@ -817,6 +817,7 @@ pub(crate) struct TranscriptView {
     /// The prompt whose action strip the pointer is on. The strip hangs
     /// below the row's hitbox, so leaving the row must not hide it.
     hovered_prompt_actions: Option<usize>,
+    prompt_delivery_status: Option<(usize, crate::runtime::turn_progress::MessageStatus)>,
     /// Every hovered row and its turn. Entering the next row can arrive
     /// before leaving the last, so the turn is hovered while any row is.
     hover_rows: HashMap<(usize, usize), usize>,
@@ -2830,6 +2831,7 @@ impl TranscriptView {
             hovered_turn: None,
             hovered_prompt: None,
             hovered_prompt_actions: None,
+            prompt_delivery_status: None,
             hover_rows: HashMap::new(),
             entrances: HashMap::new(),
             reactions: HashMap::new(),
@@ -3307,6 +3309,31 @@ impl TranscriptView {
             self.submitted_mono_message = settings.mono_message_id.clone();
         }
         self.patch_view(self.source.len(), submitted.rows, cx);
+    }
+
+    pub(crate) fn prompt_delivery_status(
+        &mut self,
+        status: Option<(usize, crate::runtime::turn_progress::MessageStatus)>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.prompt_delivery_status == status {
+            return;
+        }
+        let old = std::mem::replace(&mut self.prompt_delivery_status, status);
+        for (start, _) in old.into_iter().chain(status) {
+            if let Some(index) = self.rows.iter().rposition(|row| {
+                row.last
+                    && self
+                        .messages
+                        .get(row.message)
+                        .is_some_and(|message| message.start == self.base + start)
+            }) {
+                self.list.remeasure_items(index..index + 1);
+            }
+        }
+        self.list
+            .remeasure_items(self.footer_ix()..self.footer_ix() + 1);
+        cx.notify();
     }
 
     /// Patch the store's window from `start`, a row of `source_rows`.
@@ -6233,7 +6260,45 @@ impl TranscriptView {
                                                 .bg(crate::theme::rail_color()),
                                         )
                                     })
-                                    .child(body),
+                                    .child(body)
+                                    .when_some(
+                                        self.prompt_delivery_status.filter(|(at, _)| {
+                                            user && last && self.base + *at == message_start
+                                        }),
+                                        |d, (_, status)| {
+                                            d.child(
+                                                div()
+                                                    .id(("prompt-delivery-status", message_start))
+                                                    .debug_selector(|| {
+                                                        "prompt-delivery-status".into()
+                                                    })
+                                                    .role(Role::Status)
+                                                    .aria_label(status.label)
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(6.))
+                                                    .when(self.chat_layout, |d| d.justify_end())
+                                                    .pt(px(4.))
+                                                    .pr(px(6.))
+                                                    .text_size(px(12.))
+                                                    .line_height(px(16.))
+                                                    .text_color(content(0.55))
+                                                    .child(if status.pending {
+                                                        crate::right_panel::spinner(
+                                                            (
+                                                                "prompt-delivery-spinner",
+                                                                message_start,
+                                                            ),
+                                                            "loader",
+                                                            12.,
+                                                        )
+                                                    } else {
+                                                        icon("check", 12.).into_any_element()
+                                                    })
+                                                    .child(status.label),
+                                            )
+                                        },
+                                    ),
                             ),
                     ),
             );

@@ -10,6 +10,7 @@ const ICON_SLOT: &str = "\u{2003}\u{2002}";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Command {
     Draft,
+    Goal,
     Plan,
     Operator,
     Orchestrator,
@@ -18,6 +19,7 @@ impl Command {
     pub(crate) fn from_name(name: &str) -> Option<Self> {
         match name {
             "draft" => Some(Self::Draft),
+            "goal" => Some(Self::Goal),
             "plan" => Some(Self::Plan),
             "operator" => Some(Self::Operator),
             "orchestrator" => Some(Self::Orchestrator),
@@ -27,6 +29,7 @@ impl Command {
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Draft => "draft",
+            Self::Goal => "goal",
             Self::Plan => "plan",
             Self::Operator => "operator",
             Self::Orchestrator => "orchestrator",
@@ -35,18 +38,21 @@ impl Command {
     pub(crate) fn icon(self) -> &'static str {
         match self {
             Self::Draft => "circle-dashed-hi",
+            Self::Goal => "circle-dot",
             Self::Plan => "ai-idea",
             Self::Operator => "cursor-magic",
             Self::Orchestrator => "share",
         }
     }
     pub(crate) fn color(self) -> Hsla {
-        if self == Self::Draft {
-            return crate::theme::content(0.6);
+        match self {
+            Self::Draft => return crate::theme::content(0.6),
+            Self::Goal => return crate::theme::accent_color(),
+            _ => {}
         }
         let dark = crate::theme::content(1.).l > 0.5;
         let mut color: Hsla = rgb(match (self, dark) {
-            (Self::Draft, _) => unreachable!(),
+            (Self::Draft | Self::Goal, _) => unreachable!(),
             (Self::Plan, true) => 0xfff085,
             (Self::Plan, false) => 0xa65f00,
             (Self::Operator, true) => 0xb8e6fe,
@@ -62,7 +68,8 @@ impl Command {
     }
     pub(crate) fn leading(text: &str) -> Option<Self> {
         let token = text.strip_prefix('/')?.split(char::is_whitespace).next()?;
-        Self::from_name(token)
+        let command = Self::from_name(token)?;
+        (command != Self::Goal || text.len() > token.len() + 1).then_some(command)
     }
 }
 

@@ -3,13 +3,14 @@ use super::*;
 use crate::follow_up::Message;
 
 static STEER_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-const CODEX_STEER_ACK_TIMEOUT: Duration = Duration::from_secs(15);
+const STEER_ACK_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub(super) struct PendingSteer {
     message: Message,
     sent_at: Instant,
     turn_id: Option<String>,
     reported_unknown: bool,
+    send: Option<SendingAttempt>,
 }
 
 fn trace_codex_steer(phase: &str, wire: &str, pending: &PendingSteer) {
@@ -41,7 +42,10 @@ impl Kind {
 impl Protocol {
     pub(super) fn ready(&self) -> bool {
         match self.request.kind {
-            Kind::Codex => self.active_turn.is_some(),
+            Kind::Codex => {
+                self.active_turn.is_some()
+                    && (self.send_tracker.is_none() || self.active_turn == self.codex_turn_accepted)
+            }
             Kind::Claude | Kind::Pi | Kind::Omp => self.follow_up_ready,
             _ => self.acp_active_session().is_some(),
         }
@@ -75,13 +79,17 @@ impl Protocol {
         );
         match request.kind {
             Kind::Codex => {
+                let send = self.begin_tracked_steer(&message)?;
+                let client_id = send
+                    .as_ref()
+                    .map_or(message.id.as_str(), |attempt| &attempt.id);
                 let frame = json!({
                     "id": wire,
                     "method": "turn/steer",
                     "params": {
                         "threadId": self.request.provider_id,
                         "expectedTurnId": self.active_turn,
-                        "clientUserMessageId": message.id,
+                        "clientUserMessageId": client_id,
                         "input": request.codex_input(),
                     },
                 });
@@ -90,6 +98,7 @@ impl Protocol {
                     sent_at: Instant::now(),
                     turn_id: self.active_turn.clone(),
                     reported_unknown: false,
+                    send,
                 };
                 trace_codex_steer("dispatch", &wire, &pending);
                 let mut events = Vec::new();
@@ -118,10 +127,37 @@ impl Protocol {
                 } else {
                     request.prompt.clone()
                 };
-                let uuid = uuid::Uuid::new_v4().to_string();
-                let frame = json!({"type":"user","uuid":uuid,"session_id":"","parent_tool_use_id":null,"message":{"role":"user","content":request.claude_content(&prompt)?}});
+                let content = request.claude_content(&prompt)?;
+                let send = self.begin_tracked_steer(&message)?;
+                let uuid = send.as_ref().map_or_else(
+                    || uuid::Uuid::new_v4().to_string(),
+                    |attempt| attempt.id.clone(),
+                );
+                let frame = json!({"type":"user","uuid":uuid,"session_id":"","parent_tool_use_id":null,"message":{"role":"user","content":content}});
                 // The complete frame may already be in Claude's pipe when flush fails.
-                if write_json(stdin, frame).is_err() {
+                let failed = write_json(stdin, frame).is_err();
+                if let Some(attempt) = send {
+                    let id = message.id.clone();
+                    self.steering.insert(
+                        uuid.clone(),
+                        PendingSteer {
+                            message,
+                            sent_at: Instant::now(),
+                            turn_id: None,
+                            reported_unknown: failed,
+                            send: Some(attempt),
+                        },
+                    );
+                    self.claude_unstarted_steers.insert(uuid);
+                    if self.claude_result_seen {
+                        self.claude_resume_at = Some(Instant::now() + CLAUDE_CONTINUATION_GRACE);
+                    }
+                    return Ok(failed
+                        .then_some(Event::FollowUpUnknown { id })
+                        .into_iter()
+                        .collect());
+                }
+                if failed {
                     return Ok(vec![Event::FollowUpUnknown { id: message.id }]);
                 }
                 self.claude_unstarted_steers.insert(uuid);
@@ -177,10 +213,32 @@ impl Protocol {
                 sent_at: Instant::now(),
                 turn_id: None,
                 reported_unknown: false,
+                send: None,
             },
         );
         Ok(Vec::new())
     }
+
+    fn begin_tracked_steer(&self, message: &Message) -> Result<Option<SendingAttempt>, String> {
+        self.send_tracker
+            .as_ref()
+            .map(|tracker| tracker.begin(Some(message), self.request.provider_id.as_deref()))
+            .transpose()
+    }
+
+    fn settle_tracked_steer(&self, pending: &PendingSteer, outcome: SendOutcome) {
+        if let (Some(tracker), Some(attempt)) = (&self.send_tracker, &pending.send) {
+            tracker.settle(attempt, outcome);
+        }
+    }
+
+    pub(super) fn claude_steer_replay(&mut self, uuid: &str) -> Option<Event> {
+        let pending = self.steering.remove(uuid)?;
+        self.settle_tracked_steer(&pending, SendOutcome::Delivered);
+        self.text_key = None;
+        Some(Event::FollowUp(pending.message))
+    }
+
     pub(super) fn steer_response(&mut self, value: &Value) -> Option<Vec<Event>> {
         let wire = value["id"].as_str()?;
         let error = value.get("error").filter(|error| !error.is_null());
@@ -197,13 +255,21 @@ impl Protocol {
         if wire.starts_with("native-steer-") && !self.steering.contains_key(wire) {
             return Some(Vec::new());
         }
-        let pending = self.steering.get(wire)?;
+        let pending = self.steering.get_mut(wire)?;
         if self.request.kind == Kind::Codex
             && value["result"]["turnId"]
                 .as_str()
                 .is_some_and(|turn| Some(turn) != pending.turn_id.as_deref())
         {
             return Some(Vec::new());
+        }
+        if let Some(error) = error {
+            if pending.send.is_some() && !delivery::rpc_rejected(error) {
+                pending.reported_unknown = true;
+                return Some(vec![Event::FollowUpUnknown {
+                    id: pending.message.id.clone(),
+                }]);
+            }
         }
         let pending = self.steering.remove(wire)?;
         if self.request.kind == Kind::Codex {
@@ -217,6 +283,14 @@ impl Protocol {
                 &pending,
             );
         }
+        self.settle_tracked_steer(
+            &pending,
+            if error.is_some() {
+                SendOutcome::Rejected
+            } else {
+                SendOutcome::Delivered
+            },
+        );
         let message = pending.message;
         if error.is_some() || (self.request.kind.is_pi() && value["success"] != true) {
             let error = value["error"]["message"]
@@ -236,7 +310,7 @@ impl Protocol {
         // These deadlines report input acceptance. The current turn keeps
         // running, and Codex can still confirm a message with a later reply.
         let timeout = match self.request.kind {
-            Kind::Codex => return self.unconfirmed_codex_steering(false),
+            Kind::Claude | Kind::Codex => return self.unconfirmed_steering(false),
             Kind::Pi | Kind::Omp => Duration::from_secs(15),
             Kind::Hermes => Duration::from_secs(20),
             Kind::OpenCode => Duration::from_secs(30),
@@ -258,27 +332,30 @@ impl Protocol {
             .collect()
     }
 
-    pub(super) fn unconfirmed_codex_steering(&mut self, turn_closed: bool) -> Vec<Event> {
-        if self.request.kind != Kind::Codex {
+    pub(super) fn unconfirmed_steering(&mut self, turn_closed: bool) -> Vec<Event> {
+        let codex = self.request.kind == Kind::Codex;
+        if !matches!(self.request.kind, Kind::Claude | Kind::Codex) {
             return Vec::new();
         }
         self.steering
             .iter_mut()
             .filter_map(|(wire, pending)| {
                 if pending.reported_unknown
-                    || (!turn_closed && pending.sent_at.elapsed() < CODEX_STEER_ACK_TIMEOUT)
+                    || (!turn_closed && pending.sent_at.elapsed() < STEER_ACK_TIMEOUT)
                 {
                     return None;
                 }
-                trace_codex_steer(
-                    if turn_closed {
-                        "turn_closed_unconfirmed"
-                    } else {
-                        "ack_timeout"
-                    },
-                    wire,
-                    pending,
-                );
+                if codex {
+                    trace_codex_steer(
+                        if turn_closed {
+                            "turn_closed_unconfirmed"
+                        } else {
+                            "ack_timeout"
+                        },
+                        wire,
+                        pending,
+                    );
+                }
                 pending.reported_unknown = true;
                 Some(Event::FollowUpUnknown {
                     id: pending.message.id.clone(),
@@ -300,11 +377,16 @@ impl Protocol {
             .as_str()
             .or_else(|| params["turn"]["id"].as_str())?;
         let wire = self.steering.iter().find_map(|(wire, pending)| {
-            (pending.message.id == client_id && pending.turn_id.as_deref() == Some(turn))
+            let expected = pending
+                .send
+                .as_ref()
+                .map_or(pending.message.id.as_str(), |attempt| &attempt.id);
+            (expected == client_id && pending.turn_id.as_deref() == Some(turn))
                 .then(|| wire.clone())
         })?;
         let pending = self.steering.remove(&wire)?;
         trace_codex_steer("echoed", &wire, &pending);
+        self.settle_tracked_steer(&pending, SendOutcome::Delivered);
         self.text_key = None;
         Some(Event::FollowUp(pending.message))
     }

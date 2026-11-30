@@ -9,6 +9,13 @@ use std::time::Instant;
 // still commit immediately, independently of this streaming debounce.
 const SHARED_SAVE_INTERVAL: Duration = Duration::from_millis(650);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ReplyRetention {
+    None,
+    Memory,
+    Disk,
+}
+
 pub(super) struct PendingSave {
     from: Option<usize>,
     /// Non-adjacent dirty block ranges for a chunked-mode session, recorded
@@ -222,7 +229,7 @@ impl PendingSave {
         session: i64,
         transcript: &Transcript,
         context: &monocode_core::context::Usage,
-    ) -> (Result<(), String>, bool) {
+    ) -> (Result<(), String>, ReplyRetention) {
         let result = self.flush(
             store,
             session,
@@ -232,7 +239,7 @@ impl PendingSave {
             Instant::now(),
         );
         let Err(error) = result else {
-            return (result, false);
+            return (result, ReplyRetention::None);
         };
         let ranges = self.pending_ranges(transcript);
         if !ranges
@@ -240,26 +247,29 @@ impl PendingSave {
             .flat_map(|(_, rows)| rows.iter())
             .any(|row| row.role == "assistant" && !row.text.is_empty())
         {
-            return (Err(error), false);
+            return (Err(error), ReplyRetention::None);
         }
         let Some(revision) = self.recovery_revision else {
-            return (Err(error), false);
+            return (Err(error), ReplyRetention::None);
         };
         let retained = self.lock(store).and_then(|db| {
             recovery::retain_locked(store, db, session, revision, &transcript.rows, &ranges)
         });
         match retained {
-            Ok(Some(true)) => (Err(format!("{error} · {}", recovery::REPLY_RETAINED)), true),
+            Ok(Some(true)) => (
+                Err(format!("{error} · {}", recovery::REPLY_RETAINED)),
+                ReplyRetention::Disk,
+            ),
             Ok(Some(false)) => (
                 Err(format!("{error} · {}", recovery::REPLY_IN_MEMORY)),
-                true,
+                ReplyRetention::Memory,
             ),
-            Ok(None) => (Err(error), false),
+            Ok(None) => (Err(error), ReplyRetention::None),
             Err(recovery) => (
                 Err(format!(
                     "{error} · Could not preserve the reply: {recovery}"
                 )),
-                false,
+                ReplyRetention::None,
             ),
         }
     }
@@ -545,6 +555,7 @@ mod persistence_safety_tests {
             finished: false,
             reply_pending: false,
             unaccepted: None,
+            recovered_send: None,
         }
     }
 
@@ -697,7 +708,7 @@ mod tests {
         supersede_turn(&store, id);
         let (save, retained) = pending.flush_final(&store, id, &transcript, &Default::default());
         assert!(save.is_err());
-        assert!(!retained);
+        assert_eq!(retained, ReplyRetention::None);
         assert!(recovery::watch_pending(&store, id).is_none());
         assert!(
             locked(&store).unwrap().load(id).unwrap().rows[1]

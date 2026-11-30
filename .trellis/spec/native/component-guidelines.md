@@ -44,6 +44,36 @@
 Light themes paint the card opaque; macOS and Windows get backdrop blur, Linux gets the opaque
 fill (`modal::surface`). Do not hand-roll a card.
 
+### Conversation approval takeover
+
+**Scope.** The Native Chat composer uses its existing question overlay to
+present a pending tool approval. Mono keeps its inline approval shelf.
+
+**Contract.** `Approval.can_deny_with_message` controls the explanation field.
+Resolve the displayed request through
+`Conversation::decide_notification_request(&id, Decision, cx)`. A supported
+non-empty note produces `Decision::DenyWith(String)`. Claude sends it with the
+deny control response. OpenCode puts it in the reject reply's `message` field.
+Codex, ACP, pi, and remote-facing wire formats use their existing plain denial.
+
+| State or input | Behavior |
+| --- | --- |
+| The card renders a new request | Start a fresh 600 ms Enter guard for that request and move focus to the card. |
+| Enter during the guard or IME composition | Keep the request pending. |
+| Enter with an empty note after the guard | Allow once only when `can_allow_once` is true. |
+| Enter with a note after the guard | Reject that request with the note when its capability is present. |
+| Escape | Deny the displayed request after transient menus close. |
+| Another surface handles the request | Show the next request or exit the overlay and restore composer focus. |
+
+Keep the original input entity under the overlay so its draft survives.
+Route keyboard and pointer actions through the exact request ID. Following the
+queue head at dispatch time could resolve a different request after a response
+from a notification or phone.
+
+Tests cover the guard on consecutive requests, draft retention, note and no-note
+decisions, exact-request handling and Escape without stopping the turn. Wire
+tests verify that only supported denial replies carry a reason.
+
 ### Popovers, menus and selects — `src/popover.rs`
 
 - `popover(id, Anchor)` builds an anchored card with viewport flipping (`place`), entrance

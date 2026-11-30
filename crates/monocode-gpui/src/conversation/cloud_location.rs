@@ -208,6 +208,7 @@ impl Conversation {
                 confirming && id == "cloud-reset-confirm",
                 false,
             )
+            .map(composer_dock::focus_dock_action)
             .debug_selector(move || id.into())
             .child(label)
         };
@@ -235,41 +236,52 @@ impl Conversation {
                     )),
                 )
             });
-        let card = composer_shelf::card("cloud-sync-notice", self.classic_layout)
-            .debug_selector(|| "cloud-sync-notice".into())
-            .role(Role::Group)
-            .aria_label(title)
-            .py(px(6.))
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(icon("circle-alert", 14.).text_color(warning_color()))
-                    .child(
-                        div()
-                            .debug_selector(|| "cloud-sync-notice-title".into())
-                            .text_color(warning_color())
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .child(title),
-                    ),
-            )
-            .child(
-                div()
-                    .debug_selector(|| "cloud-sync-notice-message".into())
-                    .text_color(content(0.55))
-                    .child(message),
-            )
-            .child(actions);
-        Some(
-            composer_shelf::shelf("cloud-sync-notice-shelf")
-                .px(px(8.))
-                .child(card)
-                .into_any_element(),
-        )
+        let heading = div()
+            .debug_selector(|| "cloud-sync-notice-title".into())
+            .flex_shrink_0()
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .child(title);
+        let detail = div()
+            .debug_selector(|| "cloud-sync-notice-message".into())
+            .min_w_0()
+            .text_color(content(0.55))
+            .child(message);
+        let mark = icon("circle-alert", 14.).text_color(warning_color());
+        Some(if confirming {
+            // Preserve the full reset consequences at any pane width.
+            div()
+                .id("dock-alert-cloud-sync")
+                .debug_selector(|| "dock-alert-cloud-sync".into())
+                .role(Role::Alert)
+                .aria_label(title)
+                .w_full()
+                .border_b_1()
+                .border_color(content(0.08))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .px_3()
+                .py_2()
+                .text_size(px(12.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(mark)
+                        .child(heading),
+                )
+                .child(detail)
+                .child(actions)
+                .into_any_element()
+        } else {
+            composer_dock::alert_row("dock-alert-cloud-sync", title)
+                .child(mark)
+                .child(heading)
+                .child(detail.flex_1().truncate())
+                .child(actions.flex_shrink_0())
+                .into_any_element()
+        })
     }
 }
 

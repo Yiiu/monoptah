@@ -59,13 +59,15 @@ impl Conversation {
         else {
             return false;
         };
-        if !matches!(
-            decision,
-            Decision::Allow | Decision::Session | Decision::Deny
-        ) || (matches!(decision, Decision::Session) && !self.approvals[index].can_remember)
-        {
-            return false;
-        }
+        let approval = &self.approvals[index];
+        let decision = match decision {
+            Decision::Session if !approval.can_remember => return false,
+            Decision::DenyWith(_) if !approval.can_deny_with_message => Decision::Deny,
+            Decision::Allow | Decision::Session | Decision::Deny | Decision::DenyWith(_) => {
+                decision
+            }
+            _ => return false,
+        };
         let Some(controls) = &self.controls else {
             self.status = "The provider is no longer waiting for this approval".into();
             cx.notify();

@@ -1,4 +1,6 @@
 use super::*;
+use monocode_core::turn_log::{self, Phase};
+use std::sync::mpsc;
 
 #[gpui::test]
 fn forced_stop_recovers_the_retained_reply_and_sends_once_in_the_original_claude_session(
@@ -35,7 +37,17 @@ fn forced_stop_recovers_the_retained_reply_and_sends_once_in_the_original_claude
              BEGIN SELECT RAISE(ABORT, 'fixture blocked reply write'); END;",
         )
         .unwrap();
-    send(&window, "check-a", cx);
+    let (checkpoint_reached, checkpoint) = mpsc::channel();
+    let (continue_checkpoint, resume) = mpsc::channel();
+    let resume = Mutex::new(resume);
+    turn_log::with_test_sink(
+        move |record| {
+            if record.phase == Phase::CheckpointFinishStart && checkpoint_reached.send(()).is_ok() {
+                let _ = resume.lock().unwrap().recv_timeout(Duration::from_secs(20));
+            }
+        },
+        || send(&window, "check-a", cx),
+    );
     let worker = background_worker(
         &window,
         cx,
@@ -43,6 +55,16 @@ fn forced_stop_recovers_the_retained_reply_and_sends_once_in_the_original_claude
         "check-a",
         None,
     );
+    checkpoint
+        .recv_timeout(Duration::from_secs(15))
+        .expect("the worker never reached checkpoint finalization");
+    let journal_dir = project.0.join("test.db.gpui-unsaved");
+    let reply_available_at_checkpoint = fs::read_dir(&journal_dir).is_ok_and(|files| {
+        files.flatten().any(|file| {
+            fs::read_to_string(file.path()).is_ok_and(|text| text.contains("received check-a"))
+        })
+    });
+    continue_checkpoint.send(()).unwrap();
     let deadline = Instant::now() + Duration::from_secs(30);
     while !worker.is_finished() {
         assert!(
@@ -55,6 +77,10 @@ fn forced_stop_recovers_the_retained_reply_and_sends_once_in_the_original_claude
         .join()
         .unwrap()
         .expect("unpublished final worker update");
+    assert!(
+        reply_available_at_checkpoint,
+        "the reply must already survive a restart when checkpoint finalization starts"
+    );
     assert!(
         final_status.contains("fixture blocked reply write")
             && final_status.contains(crate::runtime::recovery::REPLY_RETAINED),
@@ -70,7 +96,6 @@ fn forced_stop_recovers_the_retained_reply_and_sends_once_in_the_original_claude
         assert!(!rows.iter().any(|row| row.text == "received check-a"));
         db.local_provider_binding(session).unwrap().1.unwrap()
     };
-    let journal_dir = project.0.join("test.db.gpui-unsaved");
     let journals: Vec<_> = fs::read_dir(&journal_dir)
         .unwrap()
         .map(|file| file.unwrap().path())

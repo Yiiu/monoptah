@@ -121,7 +121,7 @@ impl Conversation {
                     )),
             );
         let line = start.latest_log().map(str::to_owned);
-        let card = composer_shelf::card("cloud-start-panel", self.classic_layout)
+        let card = composer_shelf::panel("cloud-start-panel", self.classic_layout)
             .debug_selector(|| "cloud-start-panel".into())
             .role(Role::Group)
             .aria_label(title)

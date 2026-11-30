@@ -47,6 +47,8 @@ for line in sys.stdin:
         marker = re.search(r"check-[a-e]\b", json.dumps(msg["message"]["content"])).group()
         with (here / "wire-receipts").open("a", encoding="utf-8") as receipts:
             receipts.write(f"{marker} {mode} {session} {os.getpid()}\n")
+        if msg.get("uuid"):
+            emit(dict(msg, isReplay=True, session_id=session))
         if marker == "check-a" and (here / "hold-neighbour").exists():
             (here / "neighbour-reading").write_text(str(os.getpid()))
             deadline = time.monotonic() + 30
@@ -213,6 +215,76 @@ fn expect_reply(window: &WindowHandle<Conversation>, marker: &str, cx: &mut Test
                 );
             }
             assert!(!view.busy && !view.stopping);
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn forced_stop_recovers_a_direct_send_by_attempt_id_without_replaying_it(cx: &mut TestAppContext) {
+    use monocode_core::follow_up::{Message, SendSettings, SendState};
+
+    let project = Project::new();
+    let store = Arc::new(Mutex::new(
+        Store::open_monocode(&project.0.join("test.db")).unwrap(),
+    ));
+    cx.update(input::bind);
+    let window = chat(cx, &store, &project);
+    let session = window
+        .update(cx, |view, _, _| {
+            view.hold_turn_worker = true;
+            view.summary.id
+        })
+        .unwrap();
+    send(&window, "identical text", cx);
+
+    {
+        let store = locked(&store).unwrap();
+        for id in ["unconfirmed-attempt", "delivered-attempt"] {
+            let attempt = store
+                .prepare_send_attempt(
+                    session,
+                    Message {
+                        id: id.into(),
+                        text: "identical text".into(),
+                        ..Default::default()
+                    },
+                    SendSettings::capture(None, &Default::default()),
+                    Kind::Claude,
+                    Some("original-session"),
+                )
+                .unwrap();
+            store
+                .mark_send_writing(session, id, &attempt.id, Some("original-session"))
+                .unwrap();
+            if id == "delivered-attempt" {
+                assert!(
+                    store
+                        .settle_send_attempt(session, id, &attempt.id, SendState::Delivered)
+                        .unwrap()
+                );
+            }
+        }
+    }
+    window.update(cx, |view, _, cx| view.stop(cx)).unwrap();
+    cx.executor().advance_clock(STOP_GRACE);
+    cx.run_until_parked();
+    window
+        .read_with(cx, |view, _| {
+            assert!(!view.stopping && !view.recovering_stop);
+            let [message] = view.follow_ups.state.messages.as_slice() else {
+                panic!("only the uncertain message should remain in the queue");
+            };
+            assert_eq!(message.id, "unconfirmed-attempt");
+            assert!(message.delivery_unconfirmed());
+        })
+        .unwrap();
+
+    send(&window, "independent next send", cx);
+    window
+        .read_with(cx, |view, _| {
+            assert_eq!(view.launched, ["identical text", "independent next send"]);
+            assert_eq!(view.follow_ups.state.messages.len(), 1);
+            assert_eq!(view.follow_ups.state.messages[0].id, "unconfirmed-attempt");
         })
         .unwrap();
 }

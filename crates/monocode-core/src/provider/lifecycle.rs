@@ -131,6 +131,7 @@ impl Protocol {
             detail: String::new(),
             can_remember: false,
             can_allow_once: true,
+            can_deny_with_message: false,
         }));
         Ok(())
     }
@@ -153,19 +154,7 @@ impl Protocol {
         }
         let frame = json!({"type":"user","session_id":"","parent_tool_use_id":null,
             "message":{"role":"user","content":self.request.claude_content(&prompt)?}});
-        let trace = TurnTrace::current();
-        if let Some(trace) = &trace {
-            trace.record(Phase::PromptWriteStart);
-        }
-        let written = write_json(stdin, frame);
-        if let Some(trace) = trace {
-            trace.record(if written.is_ok() {
-                Phase::PromptWritten
-            } else {
-                Phase::PromptWriteFailed
-            });
-        }
-        written?;
+        self.write_tracked_prompt(stdin, frame)?;
         self.claude_prompt_sent = true;
         self.follow_up_ready = true;
         Ok(())

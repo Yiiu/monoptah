@@ -3,7 +3,7 @@
 use crate::{input, theme::*};
 use gpui::{
     Animation, AnimationExt, AnyElement, App, Context, Entity, EntityId, EventEmitter, FocusHandle,
-    Focusable, Hsla, MouseButton, Role, Subscription, Window, canvas, div, prelude::*, px,
+    Focusable, Hsla, MouseButton, Role, Subscription, Window, div, prelude::*, px,
 };
 use monocode_core::agent::Question;
 use std::time::{Duration, Instant};
@@ -649,8 +649,7 @@ impl Render for QuestionCard {
                     move |d, t| d.left(px(-shift * t)).opacity(1. - t),
                 )
         });
-        let (fill, blur) = (composer_fill(), composer_blur());
-        div()
+        takeover_frame()
             .id("provider-question")
             .key_context("QuestionCard")
             .track_focus(&self.focus)
@@ -658,45 +657,9 @@ impl Render for QuestionCard {
             .on_key_down(cx.listener(Self::key))
             .role(Role::Group)
             .aria_label(self.notification_label().to_owned())
-            .relative()
-            .w_full()
-            .rounded(px(RADIUS))
-            .border_1()
-            .border_color(composer_border(true))
-            .shadow(vec![gpui::BoxShadow {
-                color: gpui::hsla(0., 0., 0., 0.18),
-                offset: gpui::point(px(0.), px(8.)),
-                blur_radius: px(24.),
-                spread_radius: px(-6.),
-                inset: false,
-            }])
-            .occlude()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.keep_open(cx)),
-            )
-            .child(
-                canvas(
-                    |_, _, _| {},
-                    move |bounds, _, window, _| {
-                        let surface = gpui::fill(bounds, fill).corner_radii(px(RADIUS - 1.));
-                        #[cfg(any(target_os = "macos", target_os = "windows"))]
-                        let surface = if blur > 0. {
-                            surface.border_color(gpui::backdrop_blur_marker(
-                                blur * window.scale_factor(),
-                            ))
-                        } else {
-                            surface
-                        };
-                        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-                        let _ = blur;
-                        window.paint_quad(surface);
-                    },
-                )
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full(),
             )
             .child(
                 div()
@@ -711,22 +674,56 @@ impl Render for QuestionCard {
     }
 }
 
+pub(crate) fn takeover_frame() -> gpui::Div {
+    div()
+        .relative()
+        .w_full()
+        .rounded(px(RADIUS))
+        .border_1()
+        .border_color(composer_border(true))
+        .shadow(vec![gpui::BoxShadow {
+            color: gpui::hsla(0., 0., 0., 0.18),
+            offset: gpui::point(px(0.), px(8.)),
+            blur_radius: px(24.),
+            spread_radius: px(-6.),
+            inset: false,
+        }])
+        .occlude()
+        .child(crate::conversation::composer_surface(RADIUS))
+}
+
 /// Which card (if any) covers the composer, remembering the one leaving so
 /// both directions crossfade.
-#[derive(Default)]
-pub(crate) struct Overlay {
+pub(crate) struct Overlay<C: 'static = QuestionCard> {
     shown: Option<EntityId>,
+    composer_animation: &'static str,
     /// Bumped whenever the composer hides or returns, restarting its fade.
     flips: u64,
-    leaving: Option<(Entity<QuestionCard>, Instant)>,
+    leaving: Option<(Entity<C>, Instant)>,
 }
-impl Overlay {
+
+impl<C: Render + Focusable> Default for Overlay<C> {
+    fn default() -> Self {
+        Self::named("composer-under-question")
+    }
+}
+
+impl<C: Render + Focusable> Overlay<C> {
+    pub(crate) fn named(composer_animation: &'static str) -> Self {
+        Self {
+            shown: None,
+            composer_animation,
+            flips: 0,
+            leaving: None,
+        }
+    }
+
     /// Lays `card` over `composer`, which keeps its height so the transcript
     /// above does not move while the card is open.
     pub(crate) fn wrap(
         &mut self,
         composer: AnyElement,
-        card: Option<&Entity<QuestionCard>>,
+        card: Option<&Entity<C>>,
         composer_focus: &FocusHandle,
         window: &mut Window,
         cx: &mut App,
@@ -737,10 +734,9 @@ impl Overlay {
                 self.flips += 1;
                 // Answering hands the keyboard back to the composer, unless
                 // focus already moved somewhere else.
-                let answered = self
-                    .leaving
-                    .as_ref()
-                    .is_some_and(|(card, _)| card.read(cx).focus.contains_focused(window, cx));
+                let answered = self.leaving.as_ref().is_some_and(|(card, _)| {
+                    card.read(cx).focus_handle(cx).contains_focused(window, cx)
+                });
                 if current.is_none() && (answered || window.focused(cx).is_none()) {
                     let focus = composer_focus.clone();
                     window.defer(cx, move |window, cx| window.focus(&focus, cx));
@@ -756,13 +752,16 @@ impl Overlay {
             self.leaving = None;
         }
         let covered = card.is_some();
+        let reduced = cx.reduce_motion();
         let composer = div().child(composer);
-        let composer = if self.flips == 0 {
+        let composer = if reduced {
+            composer.when(covered, |d| d.invisible()).into_any_element()
+        } else if self.flips == 0 {
             composer.into_any_element()
         } else {
             composer
                 .with_animation(
-                    ("composer-under-question", self.flips),
+                    (self.composer_animation, self.flips),
                     Animation::new(FADE).with_easing(ease_out),
                     move |d, t| {
                         let opacity = if covered { 1. - t } else { t };
@@ -780,7 +779,7 @@ impl Overlay {
             .relative()
             .w_full()
             .child(composer)
-            .children(self.leaving.as_ref().map(|(card, _)| {
+            .children(self.leaving.as_ref().filter(|_| !reduced).map(|(card, _)| {
                 layer()
                     .child(card.clone())
                     .with_animation(
@@ -791,8 +790,11 @@ impl Overlay {
                     .into_any_element()
             }))
             .children(card.map(|card| {
-                layer()
-                    .child(card.clone())
+                let content = layer().child(card.clone());
+                if reduced {
+                    return content.into_any_element();
+                }
+                content
                     .with_animation(
                         ("question-card-in", card.entity_id()),
                         Animation::new(FADE).with_easing(ease_out),
@@ -804,7 +806,7 @@ impl Overlay {
     }
     /// Keeps `card` painting while it fades out after being answered, then
     /// repaints `owner` so the faded card stops covering the composer.
-    pub(crate) fn release<T: 'static>(&mut self, card: Entity<QuestionCard>, cx: &mut Context<T>) {
+    pub(crate) fn release<T: 'static>(&mut self, card: Entity<C>, cx: &mut Context<T>) {
         self.leaving = Some((card, Instant::now()));
         cx.spawn(async move |owner, cx| {
             cx.background_executor()

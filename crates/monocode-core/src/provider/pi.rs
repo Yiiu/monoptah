@@ -628,6 +628,7 @@ impl Protocol {
                         detail: v["message"].as_str().unwrap_or("").into(),
                         can_remember: false,
                         can_allow_once: true,
+                        can_deny_with_message: false,
                     }));
                 } else if matches!(method, "select" | "input" | "editor") {
                     self.question(v["id"].clone(), "pi", v.clone(), &mut events, stdin)?;

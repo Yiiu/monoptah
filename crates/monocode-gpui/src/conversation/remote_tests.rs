@@ -1972,11 +1972,11 @@ fn every_remote_notice_variant_sits_above_the_composer(cx: &mut TestAppContext) 
         visual.run_until_parked();
         visual.refresh().unwrap();
         let notice = visual
-            .debug_bounds("remote-notice")
+            .debug_bounds("dock-alert-remote")
             .unwrap_or_else(|| panic!("{name}: no notice"));
         let composer = visual.debug_bounds("composer-box").expect("composer");
         assert!(
-            notice.bottom() <= composer.top(),
+            composer.top() <= notice.top() && notice.bottom() <= composer.bottom(),
             "{name}: {notice:?} {composer:?}"
         );
         let action = visual

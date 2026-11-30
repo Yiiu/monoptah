@@ -19,6 +19,7 @@ use gpui::{
 use monocode_core::{
     diff,
     scm::{self, ChangedFile, FileDiff, FileDiffVersion},
+    turn_log::CheckpointOperation,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -340,7 +341,11 @@ fn entries(files: &[ChangedFile], staged: Option<bool>) -> Vec<(String, bool, Ch
 type Listed = (Vec<ChangedFile>, Option<HashMap<String, FileDiffVersion>>);
 fn session_files(cwd: &str, session: i64) -> Result<Listed, String> {
     let store = monocode_core::checkpoint::store().ok_or("Session changes are unavailable")?;
-    let status = store.exclusive(|s| s.status(&session.to_string(), cwd))?;
+    let session = session.to_string();
+    let status =
+        store.exclusive_in_checkout(CheckpointOperation::ReviewStatus, &session, cwd, |s| {
+            s.status(&session, cwd)
+        })?;
     Ok((
         status
             .files
@@ -360,7 +365,10 @@ fn session_files(cwd: &str, session: i64) -> Result<Listed, String> {
 }
 fn session_file_diff(cwd: &str, session: i64, relative: &str) -> Result<FileDiff, String> {
     let store = monocode_core::checkpoint::store().ok_or("Session changes are unavailable")?;
-    store.exclusive(|s| s.file_diff(&session.to_string(), cwd, relative))
+    let session = session.to_string();
+    store.exclusive_in_checkout(CheckpointOperation::ReviewDiff, &session, cwd, |s| {
+        s.file_diff(&session, cwd, relative)
+    })
 }
 
 impl ReviewPane {

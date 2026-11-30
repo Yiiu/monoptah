@@ -124,6 +124,8 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("shift-end", SelectEnd, Some("Composer")),
         KeyBinding::new("shift-enter", Newline, Some("Composer")),
         KeyBinding::new("enter", Submit, Some("Composer")),
+        // The approval card handles the raw event to reject held Enter repeats.
+        KeyBinding::new("enter", gpui::NoAction {}, Some("ApprovalCard > Composer")),
     ]);
     let modifier = if cfg!(target_os = "macos") {
         "cmd"
@@ -1179,6 +1181,23 @@ impl Input {
         self.replace_text_in_range(None, "", w, cx);
     }
     fn backspace(&mut self, _: &Backspace, w: &mut Window, cx: &mut Context<Self>) {
+        if self.inline_commands
+            && self.selection.is_empty()
+            && Command::leading(&self.content) == Some(Command::Goal)
+        {
+            let prefix_len = "/goal".len();
+            let separator = self.content[prefix_len..]
+                .chars()
+                .next()
+                .filter(|ch| ch.is_whitespace())
+                .map_or(0, char::len_utf8);
+            let end = prefix_len + separator;
+            if self.cursor() <= end {
+                self.selection = 0..end;
+                self.replace_text_in_range(None, "", w, cx);
+                return;
+            }
+        }
         if self.selection == (0..0)
             && self.inline_commands
             && Command::leading(&self.content).is_none()

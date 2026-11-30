@@ -487,6 +487,7 @@ impl Conversation {
                 detail: (*detail).into(),
                 can_remember: true,
                 can_allow_once: true,
+                can_deny_with_message: false,
             })
             .collect();
         receive

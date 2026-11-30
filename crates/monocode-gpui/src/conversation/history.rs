@@ -1,6 +1,77 @@
 //! Release inactive transcript payloads while the composer and provider live on.
 use super::*;
 
+/// A restart can obtain the same exact receipt from Claude's local history.
+/// An unacknowledged Steer has no local prompt row, so keep its message visible
+/// until a runtime receipt can also add the row to its original turn.
+pub(super) fn reconcile_claude_sends(
+    store: &crate::runtime::Database,
+    summary: &monocode_core::store::Session,
+    environment: &std::collections::HashMap<String, String>,
+) {
+    use monocode_core::follow_up::{SendAttempt, SendState};
+
+    let candidates = || {
+        let db = locked(store)?;
+        if db.cloud_location(summary.id)?.is_cloud() {
+            return Ok(None);
+        }
+        Ok::<_, String>(Some((
+            db.data_dir().map(Path::to_path_buf),
+            db.send_attempts(summary.id)?,
+        )))
+    };
+    let Ok(Some((root, attempts))) = candidates() else {
+        return;
+    };
+    let mut bindings = std::collections::HashMap::<_, Vec<SendAttempt>>::new();
+    for attempt in attempts {
+        if attempt.provider == Kind::Claude.id()
+            && attempt.state == SendState::Writing
+            && !attempt.message.steer
+            && let Some(binding) = &attempt.binding
+        {
+            bindings
+                .entry((binding.clone(), attempt.settings.account_id.clone()))
+                .or_default()
+                .push(attempt);
+        }
+    }
+    for ((binding, account), attempts) in bindings {
+        let settings = monocode_core::agent::Settings {
+            account: monocode_core::accounts::Profile {
+                id: account,
+                root: root.clone(),
+            },
+            environment: environment.clone(),
+            ..Default::default()
+        };
+        let ids: Vec<_> = attempts.iter().map(|attempt| attempt.id.as_str()).collect();
+        let evidence = monocode_core::provider::recover_claude_send_receipts(
+            Path::new(&summary.cwd),
+            &binding,
+            &settings,
+            &ids,
+        );
+        if evidence.is_empty() {
+            continue;
+        }
+        let Ok(db) = locked(store) else { return };
+        for attempt in attempts {
+            if evidence.contains(&attempt.id)
+                && let Err(error) = db.settle_send_attempt(
+                    summary.id,
+                    &attempt.message.id,
+                    &attempt.id,
+                    SendState::Delivered,
+                )
+            {
+                eprintln!("Could not restore the Claude message receipt: {error}");
+            }
+        }
+    }
+}
+
 pub(super) type HistoryAction = Box<dyn FnOnce(&mut Conversation, &mut Context<Conversation>)>;
 
 /// Commit disk evidence only while the local binding and transcript it was
@@ -224,6 +295,8 @@ impl Conversation {
     /// The retiring writer has been fenced. Recover its accepted message and rows
     /// together before allowing the next worker to choose its append position.
     fn resync_stopped_turn(&mut self, retry: bool, cx: &mut Context<Self>) {
+        use monocode_core::follow_up::{DELIVERY_UNCONFIRMED, NOT_DELIVERED, SendState};
+
         self.loading = true;
         let id = self.summary.id;
         let store = self.store.clone();
@@ -243,7 +316,7 @@ impl Conversation {
             if let Some(delay) = delay {
                 delay.await;
             }
-            let (history, before, delivery, binding, settings, recovery) = {
+            let (history, before, delivery, attempts, binding, settings, recovery) = {
                 let mut db = locked(&store)?;
                 let mut history = db.load(id)?;
                 let before = db.history_before(id)?;
@@ -265,18 +338,31 @@ impl Conversation {
                 if !db.uses_monocode_schema() {
                     history.restore_prompt_times(&stopped_turns);
                 }
+                let attempts = if mono {
+                    Vec::new()
+                } else {
+                    db.send_attempts(id)?
+                };
                 let delivery = sending
+                    .filter(|message| {
+                        !attempts
+                            .iter()
+                            .any(|attempt| &attempt.message.id == message)
+                    })
                     .map(|message| {
                         db.message_delivered(id, &message)
                             .map(|accepted| (message, accepted))
                     })
                     .transpose()?;
-                (history, before, delivery, binding, settings, recovery)
+                (
+                    history, before, delivery, attempts, binding, settings, recovery,
+                )
             };
             Ok::<_, String>((
                 crate::transcript::PreparedHistory::at(history.rows, mono, anchor),
                 before,
                 delivery,
+                attempts,
                 binding,
                 settings,
                 recovery,
@@ -291,6 +377,7 @@ impl Conversation {
                         history,
                         before,
                         delivery,
+                        attempts,
                         (provider, provider_id),
                         settings,
                         recovery,
@@ -327,6 +414,19 @@ impl Conversation {
                             } else {
                                 this.stopped_before_receipt(&id, cx);
                             }
+                        }
+                        for attempt in attempts {
+                            let mut message = attempt.message;
+                            let error = match attempt.state {
+                                SendState::Delivered | SendState::Discarded => {
+                                    this.follow_up_delivered(&message.id, cx);
+                                    continue;
+                                }
+                                SendState::Writing => DELIVERY_UNCONFIRMED,
+                                SendState::Prepared | SendState::Rejected => NOT_DELIVERED,
+                            };
+                            message.error = Some(error.into());
+                            this.restore_unsettled_send(message, cx);
                         }
                         this.recovering_stop = false;
                         this.history_unloaded = false;

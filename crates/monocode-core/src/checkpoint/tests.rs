@@ -1,5 +1,205 @@
 use super::*;
 
+#[test]
+fn overlapping_store_marks_peer_generation_without_rewriting_its_review() {
+    let f = Fixture::new();
+    f.store.begin_turn("sender", f.cwd(), "original").unwrap();
+    let directory = f.store.session_dir("sender");
+    let path = directory.join("turn-review.json");
+    let original = std::fs::read(&path).unwrap();
+    let reopened = Store::new(f.store.root.clone());
+    reopened.begin_turn("other", f.cwd(), "overlap").unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), original);
+    assert!(
+        read_review(&directory)
+            .unwrap()
+            .unwrap()
+            .active
+            .unwrap()
+            .shared
+    );
+}
+
+#[test]
+fn another_store_cannot_replace_a_live_skipped_generations_writer_marker() {
+    let f = Fixture::new();
+    let CheckpointStart::Skipped(skipped) = f
+        .store
+        .begin_turn_with_budget(
+            "sender",
+            f.cwd(),
+            "original",
+            Duration::ZERO,
+            || false,
+            Vec::new,
+        )
+        .unwrap()
+    else {
+        panic!("expected skipped baseline");
+    };
+    skipped.start_writing().unwrap();
+
+    let reopened = Store::new(f.store.root.clone());
+    let error = reopened.begin_turn("sender", f.cwd(), "new").unwrap_err();
+    assert!(error.contains("Another instance"));
+    let error = reopened
+        .begin_turn_with_budget(
+            "sender",
+            f.cwd(),
+            "new-skipped",
+            Duration::ZERO,
+            || false,
+            Vec::new,
+        )
+        .unwrap_err();
+    assert!(error.contains("Another instance"));
+    assert_eq!(
+        read_skipped(&reopened.skipped_path("sender"))
+            .unwrap()
+            .unwrap()
+            .turn,
+        "original"
+    );
+
+    drop(skipped);
+    reopened.begin_turn("sender", f.cwd(), "after").unwrap();
+}
+
+#[test]
+fn another_store_reserving_undo_blocks_overlapping_capture_and_skip() {
+    let f = Fixture::new();
+    let undo = f.store.reserve_undo(f.cwd()).unwrap();
+    let reopened = Store::new(f.store.root.clone());
+    let nested = f.repo.join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    let cwd = nested.to_str().unwrap();
+
+    assert!(reopened
+        .begin_turn("sender", cwd, "blocked")
+        .unwrap_err()
+        .contains("Undo is restoring"));
+    let exhausted = reopened
+        .begin_turn_with_budget(
+            "sender",
+            cwd,
+            "blocked-skip",
+            Duration::ZERO,
+            || false,
+            Vec::new,
+        )
+        .unwrap_err();
+    assert!(exhausted.contains("Undo is restoring"), "{exhausted}");
+    assert!(!reopened.skipped_path("sender").exists());
+
+    // A separate repository can still capture while Undo owns the first range.
+    let other = Fixture::new();
+    reopened
+        .begin_turn("other", other.cwd(), "unrelated")
+        .unwrap();
+    drop(undo);
+    reopened.begin_turn("sender", cwd, "allowed").unwrap();
+}
+
+#[test]
+fn different_repositories_finish_capture_before_the_first_gate_releases() {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    capture_while_another_checkout_is_reserved(&a, b.cwd());
+}
+
+#[test]
+fn linked_worktrees_finish_private_capture_before_the_first_gate_releases() {
+    let a = Fixture::new();
+    let linked = a.dir.join("linked");
+    let cwd = linked.to_str().unwrap();
+    run_git(&a.repo, &["worktree", "add", "--detach", cwd]).unwrap();
+    capture_while_another_checkout_is_reserved(&a, cwd);
+}
+
+fn capture_while_another_checkout_is_reserved(a: &Fixture, cwd: &str) {
+    use std::sync::mpsc;
+
+    let store = &a.store;
+    let first_scope = checkpoint_scope("a", a.cwd());
+    assert!(matches!(first_scope, Scope::Repository { .. }));
+    let _held = store
+        .gate
+        .enter(&first_scope, CheckpointOperation::Capture)
+        .unwrap();
+
+    // A is still holding its capture reservation when B records a real Git
+    // baseline through the same Store.
+    std::thread::scope(|threads| {
+        let (done, result) = mpsc::channel();
+        threads.spawn(move || {
+            let capture = store.begin_turn_with_budget(
+                "b",
+                cwd,
+                "b-turn",
+                Duration::from_secs(3),
+                || false,
+                Vec::new,
+            );
+            done.send(capture).unwrap();
+        });
+        assert!(matches!(
+            result
+                .recv_timeout(Duration::from_secs(4))
+                .unwrap()
+                .unwrap(),
+            CheckpointStart::FinishAfterTurn
+        ));
+    });
+}
+
+#[test]
+fn checkpoint_timeout_identifies_the_operation_holding_the_gate() {
+    use crate::{
+        provider::Kind,
+        turn_log::{with_test_sink, TurnTrace},
+    };
+    let f = Fixture::new();
+    let (tx, rx) = std::sync::mpsc::channel();
+    f.store
+        .exclusive(CheckpointOperation::ReviewStatus, |store| {
+            with_test_sink(
+                move |record| {
+                    let _ = tx.send(record.phase.to_string());
+                },
+                || {
+                    TurnTrace::start(12, Kind::Codex).scope(|| {
+                        assert!(matches!(
+                            store
+                                .begin_turn_with_budget(
+                                    "waiting",
+                                    f.cwd(),
+                                    "waiting-turn",
+                                    Duration::from_millis(750),
+                                    || false,
+                                    Vec::new,
+                                )
+                                .unwrap(),
+                            CheckpointStart::Skipped(_)
+                        ));
+                    });
+                },
+            );
+            Ok(())
+        })
+        .unwrap();
+    let phases: Vec<_> = rx.try_iter().collect();
+    assert!(
+        phases
+            .iter()
+            .any(|p| p.starts_with("checkpoint_gate_timeout holder=review_status held_ms=")),
+        "{phases:?}"
+    );
+    assert!(
+        !phases.iter().any(|p| p == "checkpoint_acquired"),
+        "{phases:?}"
+    );
+}
+
 struct Fixture {
     dir: PathBuf,
     repo: PathBuf,
@@ -63,6 +263,82 @@ fn interrupted_final_checkpoint_keeps_the_baseline_for_the_next_turn() {
     f.store.finish_turn("session", f.cwd(), "next").unwrap();
     let files = f.store.status("session", f.cwd()).unwrap().files;
     assert!(files.iter().any(|f| f.relative == "a.txt"));
+}
+
+#[test]
+fn captured_writer_protects_its_review_until_the_provider_releases_it() {
+    let f = Fixture::new();
+    f.store.begin_turn("session", f.cwd(), "original").unwrap();
+    let writer = f
+        .store
+        .captured_writer("session", "original")
+        .unwrap()
+        .unwrap();
+    writer.start_writing().unwrap();
+    let reopened = Store::new(f.store.root.clone());
+    assert!(reopened
+        .begin_turn("session", f.cwd(), "replacement")
+        .unwrap_err()
+        .contains("still write"));
+    assert!(reopened
+        .undo("neighbor", f.cwd(), None)
+        .unwrap_err()
+        .contains("Another turn"));
+    assert!(reopened
+        .finish_turn_with_budget(
+            "session",
+            f.cwd(),
+            "original",
+            Duration::ZERO,
+            || false,
+            Vec::new
+        )
+        .unwrap_err()
+        .contains("still write"));
+
+    drop(writer);
+    reopened
+        .begin_turn("session", f.cwd(), "replacement")
+        .unwrap();
+    assert!(f.store.captured_writer("session", "original").is_err());
+}
+
+#[test]
+fn final_checkpoint_timeout_survives_reopen_and_cannot_be_reused_for_undo() {
+    let f = Fixture::new();
+    f.store.begin_turn("session", f.cwd(), "original").unwrap();
+    f.write("a.txt", "edited before the timeout\n");
+    let finish = f.store.finish_turn_with_budget(
+        "session",
+        f.cwd(),
+        "original",
+        Duration::ZERO,
+        || false,
+        || panic!("a timed out finish must not start a capture"),
+    );
+    assert_eq!(finish, Ok(CheckpointFinish::TimedOut));
+
+    let reopened = Store::new(f.store.root.clone());
+    let undo = reopened.undo("session", f.cwd(), None).unwrap_err();
+    assert!(undo.contains(cancellation::EXPIRED), "{undo}");
+    reopened.begin_turn("session", f.cwd(), "next").unwrap();
+    f.write("delete.txt", "edited only in the next turn\n");
+    let finish = reopened.finish_turn_with_budget(
+        "session",
+        f.cwd(),
+        "next",
+        Duration::from_secs(10),
+        || false,
+        Vec::new,
+    );
+    assert_eq!(finish, Ok(CheckpointFinish::Saved));
+    let files = reopened.status("session", f.cwd()).unwrap().files;
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].relative, "delete.txt");
+    assert_eq!(
+        std::fs::read_to_string(f.repo.join("a.txt")).unwrap(),
+        "edited before the timeout\n"
+    );
 }
 
 #[test]
@@ -173,28 +449,22 @@ fn skip_finishing_after_the_before_snapshot_keeps_only_overlapping_reviews_share
             panic!("expected a skipped checkpoint")
         };
         skip.start_writing().unwrap();
-        let guard = Arc::new(Mutex::new(Some(skip)));
-        let released = guard.clone();
         let before = f
             .repo
             .join(".git")
             .join(turn_ref("peer", "review", "before"));
         let edit = skipped_root.repo.join("a.txt");
-        cancellation::during(
-            move || {
-                if before.exists() {
-                    if let Some(skip) = released.lock().unwrap().take() {
-                        std::fs::write(&edit, "edit from the finished skip").unwrap();
-                        drop(skip);
-                    }
-                }
-                false
-            },
-            None,
-            || f.store.begin_turn("peer", f.cwd(), "review"),
-        )
-        .unwrap();
-        assert!(guard.lock().unwrap().is_none());
+        let release = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while !before.exists() {
+                assert!(Instant::now() < deadline, "missing peer baseline ref");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            std::fs::write(&edit, "edit from the finished skip").unwrap();
+            drop(skip);
+        });
+        f.store.begin_turn("peer", f.cwd(), "review").unwrap();
+        release.join().unwrap();
         f.write("delete.txt", "peer edit");
         f.store
             .capture("peer", f.cwd(), &["delete.txt".into()])
@@ -275,7 +545,11 @@ fn skipped_startup_refuses_unsafe_undo_overlap_or_a_marker_it_cannot_publish() {
         f.store
             .begin_turn_with_budget(session, cwd, turn, Duration::ZERO, || false, Vec::new)
     };
-    let _gate = f.store.gate.lock().unwrap();
+    let _gate = f
+        .store
+        .gate
+        .enter(&Scope::Global, CheckpointOperation::Capture)
+        .unwrap();
     let reservation = f.store.reserve_undo(f.cwd()).unwrap();
     let nested = f.repo.join("nested");
     std::fs::create_dir(&nested).unwrap();
@@ -339,15 +613,18 @@ fn stopped_skipped_claude_protects_peer_undo_until_its_terminal_frame() {
     f.store.begin_turn("peer", f.cwd(), "edit").unwrap();
     f.write("a.txt", "peer's pending edit\n");
     f.store.finish_turn("peer", f.cwd(), "edit").unwrap();
-    let can_undo = || {
-        f.store
+    let reopened = Store::new(f.store.root.clone());
+    let can_undo_from = |store: &Store| {
+        store
             .status("peer", f.cwd())
             .unwrap()
             .files
             .iter()
             .any(|file| file.relative == "a.txt" && file.undoable)
     };
+    let can_undo = || can_undo_from(&f.store);
     assert!(can_undo());
+    assert!(can_undo_from(&reopened));
 
     let script = f.repo.join(".git/claude.py");
     std::fs::write(&script, r#"#!/usr/bin/env python3
@@ -412,6 +689,7 @@ for line in sys.stdin:
             Ok(())
         });
     assert_eq!(result.unwrap_err(), "Stopped");
+    assert!(!can_undo_from(&reopened));
 
     // Both a second skip and a fresh baseline may replace the old marker
     // while Claude is still able to edit. Neither may drop the old writer.
@@ -431,6 +709,8 @@ for line in sys.stdin:
     f.store.begin_turn("session", f.cwd(), "fresh").unwrap();
     f.store.finish_turn("session", f.cwd(), "fresh").unwrap();
     assert!(!can_undo());
+    assert!(!can_undo_from(&reopened));
+    assert!(reopened.undo("peer", f.cwd(), Some("a.txt")).is_err());
     assert!(f.store.undo("peer", f.cwd(), Some("a.txt")).is_err());
     assert_eq!(
         std::fs::read_to_string(f.repo.join("a.txt")).unwrap(),
@@ -438,7 +718,7 @@ for line in sys.stdin:
     );
     std::fs::write(f.repo.join(".git/release-claude"), b"").unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !can_undo() {
+    while !can_undo() || !can_undo_from(&reopened) {
         assert!(
             Instant::now() < deadline,
             "the terminal frame must release peer Undo"
@@ -517,9 +797,13 @@ fn stopping_a_blocked_git_checkpoint_releases_its_helper_and_gate_for_the_next_t
         let flag = stop.clone();
         let cwd = f.cwd();
         let blocked = threads.spawn(move || {
-            store.exclusive_cancellable(
+            store.begin_turn_with_budget(
+                "session",
+                cwd,
+                "blocked",
+                Duration::from_secs(45),
                 move || flag.load(Ordering::Relaxed),
-                |store| store.begin_turn("session", cwd, "blocked"),
+                Vec::new,
             )
         });
         let deadline = Instant::now() + Duration::from_secs(15);
@@ -531,6 +815,28 @@ fn stopping_a_blocked_git_checkpoint_releases_its_helper_and_gate_for_the_next_t
             std::thread::sleep(Duration::from_millis(20));
         }
 
+        // B completes a real capture before A's Git filter releases.
+        let (done, pending) = mpsc::channel();
+        let other_cwd = other.cwd();
+        threads.spawn(move || {
+            done.send(store.begin_turn_with_budget(
+                "other-live",
+                other_cwd,
+                "independent",
+                Duration::from_secs(5),
+                || false,
+                Vec::new,
+            ))
+            .unwrap();
+        });
+        assert!(matches!(
+            pending
+                .recv_timeout(Duration::from_secs(6))
+                .unwrap()
+                .unwrap(),
+            CheckpointStart::FinishAfterTurn
+        ));
+
         // Another session can cancel its own waiting checkpoint without
         // touching the worker that holds the gate.
         let waiting_stop = Arc::new(AtomicBool::new(false));
@@ -539,6 +845,7 @@ fn stopping_a_blocked_git_checkpoint_releases_its_helper_and_gate_for_the_next_t
         let (done, result) = mpsc::channel();
         threads.spawn(move || {
             let outcome = store.exclusive_cancellable(
+                CheckpointOperation::Capture,
                 move || {
                     let _ = entered.send(());
                     waiting_flag.load(Ordering::Relaxed)
@@ -564,7 +871,7 @@ fn stopping_a_blocked_git_checkpoint_releases_its_helper_and_gate_for_the_next_t
         ));
         let started = Instant::now();
         stop.store(true, Ordering::Relaxed);
-        assert_eq!(blocked.join().unwrap(), Err("Stopped".into()));
+        assert_eq!(blocked.join().unwrap().unwrap_err(), "Stopped");
         assert!(started.elapsed() < Duration::from_secs(10));
         filter_lock
             .try_lock()
@@ -614,7 +921,10 @@ fn stopping_a_blocked_git_checkpoint_releases_its_helper_and_gate_for_the_next_t
         .begin_turn("other-peer", other.cwd(), "overlap")
         .unwrap();
     let other_skipped = {
-        let _gate = store.gate.lock().unwrap();
+        let _gate = store
+            .gate
+            .enter(&Scope::Global, CheckpointOperation::Capture)
+            .unwrap();
         let CheckpointStart::Skipped(guard) = store
             .begin_turn_with_budget(
                 "other",

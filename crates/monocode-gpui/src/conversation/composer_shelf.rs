@@ -46,6 +46,18 @@ pub(super) fn frame(classic_layout: bool) -> Div {
         .bg(content(0.03))
 }
 
+/// A standalone panel above the shared composer card.
+pub(super) fn panel_frame(classic_layout: bool) -> Div {
+    frame(classic_layout)
+        .rounded(px(RADIUS))
+        .border_b_1()
+        .mb_1()
+}
+
+pub(super) fn panel(id: &'static str, classic_layout: bool) -> Stateful<Div> {
+    panel_frame(classic_layout).id(id).px(px(10.)).py(px(2.))
+}
+
 impl Motion {
     pub(super) fn insert(&self, id: &str, first: bool, animate: bool) {
         if !animate {

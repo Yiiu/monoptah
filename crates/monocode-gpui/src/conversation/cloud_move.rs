@@ -70,55 +70,46 @@ impl Conversation {
         }
         let button = |id: &'static str, label: &'static str| {
             crate::settings::widgets::secondary_button(id, label, false, false)
+                .map(composer_dock::focus_dock_action)
                 .debug_selector(move || id.into())
                 .child(label)
         };
-        let card = composer_shelf::card("cloud-move-notice", self.classic_layout)
-            .debug_selector(|| "cloud-move-notice".into())
-            .role(Role::Group)
-            .aria_label("Move to the cloud in progress")
-            .py(px(6.))
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(icon("cloud-upload", 14.).text_color(warning_color()))
-                    .child(
-                        div()
-                            .debug_selector(|| "cloud-move-notice-text".into())
-                            .text_color(warning_color())
-                            .child(MOVE_PAUSED),
-                    ),
-            )
-            .children(self.move_by_agent.then(|| {
-                div()
-                    .debug_selector(|| "cloud-move-by-agent".into())
-                    .text_color(warning_color())
-                    .child(crate::cloud_move_dialog::STARTED_BY_AGENT)
-            }))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(8.))
-                    .child(
-                        button("cloud-move-show", "Show move")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ContinueInCloud))),
-                    )
-                    .child(
-                        button("cloud-move-cancel", "Cancel move")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(CancelCloudMove))),
-                    ),
-            );
         Some(
-            composer_shelf::shelf("cloud-move-notice-shelf")
-                .px(px(8.))
-                .child(card)
+            composer_dock::alert_row("dock-alert-cloud-move", "Move to the cloud in progress")
+                .child(icon("cloud-upload", 14.).text_color(warning_color()))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .debug_selector(|| "cloud-move-notice-text".into())
+                                .min_w_0()
+                                .truncate()
+                                .child(MOVE_PAUSED),
+                        )
+                        .when(self.move_by_agent, |d| {
+                            d.child(
+                                div()
+                                    .debug_selector(|| "cloud-move-by-agent".into())
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(content(0.55))
+                                    .child(crate::cloud_move_dialog::STARTED_BY_AGENT),
+                            )
+                        }),
+                )
+                .child(
+                    button("cloud-move-show", "Show move")
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(ContinueInCloud))),
+                )
+                .child(
+                    button("cloud-move-cancel", "Cancel move")
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(CancelCloudMove))),
+                )
                 .into_any_element(),
         )
     }

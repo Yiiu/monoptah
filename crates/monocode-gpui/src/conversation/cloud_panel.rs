@@ -586,7 +586,7 @@ impl Conversation {
                     )
                     .child(div().flex_1().min_w_0().child(error))
             }));
-        let card = composer_shelf::card("cloud-target-panel", self.classic_layout)
+        let card = composer_shelf::panel("cloud-target-panel", self.classic_layout)
             .debug_selector(|| "cloud-target-panel".into())
             .role(Role::Group)
             .aria_label(format!("Run on {}", draft.target.label()))
