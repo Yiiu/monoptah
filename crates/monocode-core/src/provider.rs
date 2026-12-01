@@ -28,6 +28,7 @@ mod delivery;
 pub use delivery::{SendOutcome, SendTracker, SendingAttempt};
 pub(crate) mod devin;
 mod discovery;
+mod exit_drain;
 mod follow_up;
 mod goal;
 pub use goal::{recover_claude_goal, recover_claude_send_receipts};
@@ -2131,8 +2132,7 @@ fn run_operation(
         let mut first_frame = trace.as_ref();
         let mut first_response = trace.as_ref();
         let mut early_codex_output = None;
-        #[cfg(windows)]
-        let mut last_exit_check = Instant::now();
+        let mut exit = exit_drain::ExitDrain::new(started);
         loop {
             let mut activity_changed = false;
             if cancel.load(Ordering::Relaxed) && !interrupted {
@@ -2193,6 +2193,23 @@ fn run_operation(
             if protocol.request.settings.text_only && started.elapsed() >= Duration::from_secs(45) {
                 return Err("Background text request timed out".into());
             }
+            // On Windows an inherited stdout pipe can outlive the CLI, so EOF
+            // never comes. The pinned process handle still reports the exit.
+            let now = Instant::now();
+            if let Some(_status) = exit.poll(&mut wire.child, now) {
+                #[cfg(windows)]
+                parked::record_end(
+                    wire.trace.take(),
+                    wire.child.id(),
+                    ProcessEnd::Exited,
+                    _status.code(),
+                    tail,
+                );
+            }
+            if let Some(code) = exit.expired(now) {
+                return end_after_exit(&mut protocol, &mut pending, interrupted, code, tail);
+            }
+            // Non-JSON lines `continue` below, so this check comes first.
             match rx.recv_timeout(TICK) {
                 Ok(Ok(line)) => {
                     let value: Value = match serde_json::from_slice(&line) {
@@ -2209,6 +2226,7 @@ fn run_operation(
                         }
                         Err(e) => return Err(format!("Invalid provider JSON: {e}")),
                     };
+                    exit.frame(Instant::now());
                     // Only real stdout reaches this point. Warm Claude startup
                     // feeds a synthetic initialize acknowledgment to the parser.
                     if let Some(trace) = first_frame.take() {
@@ -2336,39 +2354,10 @@ fn run_operation(
                 }
                 Ok(Err(error)) => return Err(error),
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    if interrupted {
-                        return Err("Stopped".into());
-                    }
-                    if protocol.request.kind == Kind::Claude
-                        && protocol.claude_turn_activity == TurnActivity::Completed
-                    {
-                        pending.push(Event::Background(Vec::new()));
-                        pending.push(Event::Done);
-                        protocol.done = true;
-                        return Ok(None);
-                    }
-                    return Err(format!(
-                        "Provider exited before completing the turn. {}",
-                        String::from_utf8_lossy(&tail.lock().unwrap())
-                    ));
+                    let code = wire.child.try_wait().ok().flatten().and_then(|s| s.code());
+                    return end_after_exit(&mut protocol, &mut pending, interrupted, code, tail);
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    // On Windows an inherited stdout pipe can outlive the CLI.
-                    // Its pinned process handle still reports the actual exit.
-                    #[cfg(windows)]
-                    if wire.trace.is_some() && last_exit_check.elapsed() >= Duration::from_secs(1) {
-                        last_exit_check = Instant::now();
-                        if let Ok(Some(status)) = wire.child.try_wait() {
-                            parked::record_end(
-                                wire.trace.take(),
-                                wire.child.id(),
-                                ProcessEnd::Exited,
-                                status.code(),
-                                tail,
-                            );
-                        }
-                    }
-                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
             if !pending.is_empty()
                 && (last_emit.elapsed() >= TICK
@@ -2434,12 +2423,16 @@ fn run_operation(
     if !pending.is_empty() {
         let _ = emit(std::mem::take(&mut pending));
     }
+    // An exited process can never serve another turn.
+    let alive = matches!(wire.child.try_wait(), Ok(None));
     // A late turn/start reply would use the same RPC ID as the next turn.
-    let parkable =
-        eligible && (protocol.request.kind != Kind::Codex || protocol.initial_send.is_none());
+    let parkable = eligible
+        && alive
+        && (protocol.request.kind != Kind::Codex || protocol.initial_send.is_none());
     if codex_stop && !stop_confirmed {
         wire.terminate_and_wait();
     } else if eligible
+        && alive
         && cancelled
         && !codex_stop
         && !protocol.done
@@ -2458,6 +2451,33 @@ fn run_operation(
     } else {
         result
     }
+}
+
+/// How a turn ends once its provider process is gone: stdout reached EOF,
+/// or the process exited and its output stopped (see `exit_drain`).
+fn end_after_exit(
+    protocol: &mut Protocol,
+    pending: &mut Vec<Event>,
+    interrupted: bool,
+    code: Option<i32>,
+    tail: &Mutex<Vec<u8>>,
+) -> Result<Option<Value>, String> {
+    if interrupted {
+        return Err("Stopped".into());
+    }
+    if protocol.request.kind == Kind::Claude
+        && protocol.claude_turn_activity == TurnActivity::Completed
+    {
+        pending.push(Event::Background(Vec::new()));
+        pending.push(Event::Done);
+        protocol.done = true;
+        return Ok(None);
+    }
+    Err(exit_drain::exit_message(
+        protocol.request.kind,
+        code,
+        &tail.lock().unwrap(),
+    ))
 }
 
 #[cfg(test)]
