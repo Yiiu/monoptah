@@ -22,7 +22,7 @@ pub(super) struct ExitDrain { exited: Option<(Instant, Option<i32>)>, last_frame
 - `frame(&mut self, now)`：收到一帧**合法 JSON**时调用。非 JSON 行（例如开发服务器往继承的 stdout 打日志）不重置计时，否则会永远等下去。
 - `expired(&self, now) -> Option<Option<i32>>`：已退出，且距 `max(退出时刻, 最后一帧)` 已满 `EXIT_DRAIN` 时返回退出码。
 
-`run_operation` 每轮循环在 `recv_timeout` 之前 `poll`；只有 `recv_timeout` 返回 Timeout（队列里没有排队的帧）时才检查 `expired`，这样消费方（`emit`）卡住期间排队的帧，包括 `result`，总会先被处理（CodeRabbit 在 #42 指出）。被忽略的非 JSON 行到达时若已到期，先用 `next_frame` 向后看最多 256 行已排队的输出：找到协议帧就放回去照常处理，否则结束回合，所以不停打日志的进程也拖不住回合（CodeRabbit 第二轮指出）。到期后与 `Disconnected` 走同一个结束函数 `end_after_exit(code)`：
+`run_operation` 每轮循环在 `recv_timeout` 之前 `poll`；只有 `recv_timeout` 返回 Timeout（队列里没有排队的帧）时才检查 `expired`，这样消费方（`emit`）卡住期间排队的帧，包括 `result`，会先被处理（CodeRabbit 在 #42 指出）。被忽略的非 JSON 行到达时若已到期，先用 `next_frame` 向后看最多 256 行已排队的输出：找到协议帧就放回去照常处理，否则结束回合，所以不停打日志的进程也拖不住回合（CodeRabbit 第二轮指出）。取舍是“一定能结束”优先于“不丢帧”：排在 256 行以上被忽略的输出之后、或者还在系统管道里没进队列的帧会被丢掉，回合以退出错误结束。这只在 agent 已退出、仍有进程在往管道打日志、且退出 2 秒后才又来一帧时发生（CodeRabbit 第三轮指出）。到期后与 `Disconnected` 走同一个结束函数 `end_after_exit(code)`：
 
 1. `interrupted` → `Err("Stopped")`（与现在相同）。
 2. Claude 且 `claude_turn_activity == Completed` → 正常结束（与现在相同）。

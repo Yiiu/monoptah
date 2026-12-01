@@ -82,8 +82,13 @@ pub(super) fn looks_like_json(line: &[u8]) -> bool {
 }
 
 /// After the drain has expired: the first protocol frame already queued,
-/// skipping at most [`SKIP_LIMIT`] ignored lines. `None` when nothing but
-/// ignored output is queued, so the turn may end without dropping a frame.
+/// skipping at most [`SKIP_LIMIT`] ignored lines. `None` ends the turn.
+///
+/// Ending wins over completeness here: a frame that is behind more than
+/// [`SKIP_LIMIT`] ignored lines, or still in the OS pipe because the reader
+/// has not queued it yet, is dropped and the turn ends with the exit error.
+/// That needs a provider that has exited, a process still printing to its
+/// pipe, and a frame arriving after [`EXIT_DRAIN`] without any other frame.
 pub(super) fn next_frame(rx: &Receiver<Result<Vec<u8>, String>>) -> Option<Vec<u8>> {
     for _ in 0..SKIP_LIMIT {
         match rx.try_recv() {
@@ -165,7 +170,8 @@ mod tests {
         tx.send(Ok(b"{\"type\":\"later\"}".to_vec())).unwrap();
         assert_eq!(next_frame(&rx), Some(b"  {\"type\":\"result\"}".to_vec()));
 
-        // Endless ignored output: the look-ahead gives up instead of spinning.
+        // Endless ignored output: the look-ahead gives up instead of spinning,
+        // and a frame behind more than SKIP_LIMIT ignored lines is dropped.
         let (tx, rx) = std::sync::mpsc::channel();
         for _ in 0..SKIP_LIMIT {
             tx.send(Ok(b"log".to_vec())).unwrap();
