@@ -87,8 +87,10 @@ pub(super) fn looks_like_json(line: &[u8]) -> bool {
 /// Ending wins over completeness here: a frame that is behind more than
 /// [`SKIP_LIMIT`] ignored lines, or still in the OS pipe because the reader
 /// has not queued it yet, is dropped and the turn ends with the exit error.
-/// That needs a provider that has exited, a process still printing to its
-/// pipe, and a frame arriving after [`EXIT_DRAIN`] without any other frame.
+/// That needs an exited provider and more than [`SKIP_LIMIT`] ignored lines
+/// ahead of the frame: either a process kept printing until a frame came
+/// after [`EXIT_DRAIN`], or the consumer (`emit`) blocked past the deadline
+/// while that many lines and the frame were already queued.
 pub(super) fn next_frame(rx: &Receiver<Result<Vec<u8>, String>>) -> Option<Vec<u8>> {
     for _ in 0..SKIP_LIMIT {
         match rx.try_recv() {
