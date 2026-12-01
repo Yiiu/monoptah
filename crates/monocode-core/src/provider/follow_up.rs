@@ -946,7 +946,9 @@ for line in sys.stdin:
         let started = Instant::now();
         let (result, output) = run_fake_claude(binary, dir.path());
         assert_eq!(output, "ALPHA");
-        assert!(result.unwrap_err().contains("Provider exited"));
+        assert!(result
+            .unwrap_err()
+            .contains("exited before finishing the reply"));
         assert!(started.elapsed() < Duration::from_secs(10));
     }
 }
