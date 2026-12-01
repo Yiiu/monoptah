@@ -3,7 +3,7 @@
   "name": "agent-overview",
   "title": "多任务总览：agent 状态与项目树侧边栏",
   "description": "统一 agent 状态，提供项目树侧边栏，显示 Mono 派出的会话、计划和巡检结果。Windows 系统提醒另行安排。",
-  "status": "in_progress",
+  "status": "completed",
   "dev_type": null,
   "scope": null,
   "package": null,
@@ -11,12 +11,12 @@
   "creator": "Yiiu",
   "assignee": "Yiiu",
   "createdAt": "2026-11-25",
-  "completedAt": null,
+  "completedAt": "2026-11-30",
   "branch": "fix/agent-status-core",
   "base_branch": "main",
   "worktree_path": null,
   "commit": null,
-  "pr_url": null,
+  "pr_url": "#22, #26",
   "subtasks": [],
   "children": [
     "11-25-agent-status-core",
@@ -36,6 +36,6 @@
   ],
   "parent": null,
   "relatedFiles": [],
-  "notes": "",
+  "notes": "Closed 2026-12-01. Delivered in PR #22 and PR #26. 11-27-tree-collapsed-bar and 11-27-window-unfocus-white were dropped by user decision. Not verified at close: the real-provider, cloud and desktop checks this PRD lists as pending, and two review-findings 'should' items (archive written before its evidence; Windows PID reuse when OpenProcess fails).",
   "meta": {}
 }
