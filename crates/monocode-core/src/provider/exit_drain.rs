@@ -202,7 +202,12 @@ def text(id, value):
     send({'type': 'assistant', 'parent_tool_use_id': None, 'message': {'id': id, 'content': [{'type': 'text', 'text': value}]}})
 "#;
 
-    fn claude_turn(binary: PathBuf, cwd: &Path) -> (Result<(), String>, String, Option<Instant>) {
+    /// `stall` blocks the consumer on the first text, as a busy viewport does.
+    fn claude_turn(
+        binary: PathBuf,
+        cwd: &Path,
+        stall: Option<Duration>,
+    ) -> (Result<(), String>, String, Option<Instant>) {
         let mut output = String::new();
         let mut first_text = None;
         let mut settings = crate::agent::Settings::default();
@@ -225,7 +230,12 @@ def text(id, value):
             |events| {
                 for event in events {
                     if let Event::Text(text) = event {
-                        first_text.get_or_insert_with(Instant::now);
+                        if first_text.is_none() {
+                            first_text = Some(Instant::now());
+                            if let Some(stall) = stall {
+                                std::thread::sleep(stall);
+                            }
+                        }
                         output.push_str(&text);
                     }
                 }
@@ -264,7 +274,7 @@ for line in sys.stdin:
 "#
             ),
         );
-        let (result, output, first_text) = claude_turn(binary, dir.path());
+        let (result, output, first_text) = claude_turn(binary, dir.path(), None);
         let ended = Instant::now();
         assert_eq!(output, "LAST WORDS");
         let error = result.unwrap_err();
@@ -318,8 +328,57 @@ for line in sys.stdin:
 "#
             ),
         );
-        let (result, output, _) = claude_turn(binary, dir.path());
+        let (result, output, _) = claude_turn(binary, dir.path(), None);
         result.unwrap();
         assert_eq!(output, "p0 p1 p2 p3 p4 p5 ");
+    }
+
+    /// The consumer may block longer than [`EXIT_DRAIN`] after the provider
+    /// is gone. Frames that queued meanwhile, the end of the turn among them,
+    /// are still handled instead of being dropped as an unfinished reply.
+    #[test]
+    fn frames_queued_while_the_consumer_is_busy_are_not_lost_after_the_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("agent.pid");
+        let _agent = KillPidFile(pid_file.clone());
+        let agent = dir.path().join("agent.py");
+        std::fs::write(
+            &agent,
+            format!(
+                r#"{CLAUDE}
+send({{'type': 'system', 'subtype': 'init', 'session_id': 's'}})
+time.sleep(0.5)
+text('a', 'first ')
+time.sleep(0.5)
+text('b', 'second')
+send({{'type': 'result', 'subtype': 'success', 'num_turns': 1}})
+"#
+            ),
+        )
+        .unwrap();
+        let binary = python_fixture(
+            dir.path(),
+            "launcher",
+            &format!(
+                r#"{CLAUDE}
+for line in sys.stdin:
+    frame = json.loads(line)
+    if frame['type'] == 'control_request' and frame['request']['subtype'] == 'initialize':
+        send({{'type': 'control_response', 'response': {{'subtype': 'success', 'request_id': frame['request_id']}}}})
+    elif frame['type'] == 'user':
+        agent = subprocess.Popen([sys.executable, '-u', {agent:?}],
+            stdin=subprocess.DEVNULL, stdout=sys.stdout, stderr=sys.stderr)
+        open({pid_file:?}, 'w').write(str(agent.pid))
+        os._exit(0)
+"#
+            ),
+        );
+        let (result, output, _) = claude_turn(
+            binary,
+            dir.path(),
+            Some(EXIT_DRAIN + Duration::from_secs(1)),
+        );
+        result.unwrap();
+        assert_eq!(output, "first second");
     }
 }

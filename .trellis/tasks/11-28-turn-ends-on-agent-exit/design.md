@@ -22,7 +22,7 @@ pub(super) struct ExitDrain { exited: Option<(Instant, Option<i32>)>, last_frame
 - `frame(&mut self, now)`：收到一帧**合法 JSON**时调用。非 JSON 行（例如开发服务器往继承的 stdout 打日志）不重置计时，否则会永远等下去。
 - `expired(&self, now) -> Option<Option<i32>>`：已退出，且距 `max(退出时刻, 最后一帧)` 已满 `EXIT_DRAIN` 时返回退出码。
 
-`run_operation` 每轮循环（在 `recv_timeout` 处理之后）先 `poll`，再 `expired`；到期后与 `Disconnected` 走同一个结束函数 `end_after_exit(code)`：
+`run_operation` 每轮循环在 `recv_timeout` 之前 `poll`；只有 `recv_timeout` 返回 Timeout（队列里没有排队的帧）时才检查 `expired`，这样消费方（`emit`）卡住期间排队的帧，包括 `result`，总会先被处理（CodeRabbit 在 #42 指出）。代价：持续不间断（间隔小于 16 ms）地往继承的 stdout 打非 JSON 行的进程会推迟结束，实际中不会出现。到期后到期后与 `Disconnected` 走同一个结束函数 `end_after_exit(code)`：
 
 1. `interrupted` → `Err("Stopped")`（与现在相同）。
 2. Claude 且 `claude_turn_activity == Completed` → 正常结束（与现在相同）。

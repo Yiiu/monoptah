@@ -2206,10 +2206,7 @@ fn run_operation(
                     tail,
                 );
             }
-            if let Some(code) = exit.expired(now) {
-                return end_after_exit(&mut protocol, &mut pending, interrupted, code, tail);
-            }
-            // Non-JSON lines `continue` below, so this check comes first.
+            // Non-JSON lines `continue` below, so the poll comes first.
             match rx.recv_timeout(TICK) {
                 Ok(Ok(line)) => {
                     let value: Value = match serde_json::from_slice(&line) {
@@ -2357,7 +2354,19 @@ fn run_operation(
                     let code = wire.child.try_wait().ok().flatten().and_then(|s| s.code());
                     return end_after_exit(&mut protocol, &mut pending, interrupted, code, tail);
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    // Only with nothing queued: frames read late (a slow
+                    // `emit`) must still be handled before the turn ends.
+                    if let Some(code) = exit.expired(Instant::now()) {
+                        return end_after_exit(
+                            &mut protocol,
+                            &mut pending,
+                            interrupted,
+                            code,
+                            tail,
+                        );
+                    }
+                }
             }
             if !pending.is_empty()
                 && (last_emit.elapsed() >= TICK
