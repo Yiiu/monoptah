@@ -157,7 +157,8 @@ mod process_tests {
 
     fn python_fixture(dir: &Path, name: &str, script: &str) -> PathBuf {
         let source = dir.join(format!("{name}.py"));
-        std::fs::write(&source, script).unwrap();
+        // Unix runs the file directly, so it needs the interpreter line.
+        std::fs::write(&source, format!("#!/usr/bin/env python3\n{script}")).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
