@@ -8,6 +8,7 @@
 //! (a launcher that exits while the real agent streams on) reset the wait.
 
 use std::process::{Child, ExitStatus};
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use super::Kind;
@@ -18,6 +19,8 @@ pub(super) const EXIT_DRAIN: Duration = Duration::from_secs(2);
 const EXIT_POLL: Duration = Duration::from_millis(250);
 /// How much of the stderr tail an exit error shows.
 const SHOWN_STDERR: usize = 2000;
+/// How many queued lines one look-ahead for a protocol frame may skip.
+const SKIP_LIMIT: usize = 256;
 
 pub(super) struct ExitDrain {
     exited: Option<(Instant, Option<i32>)>,
@@ -67,6 +70,29 @@ impl ExitDrain {
         let (at, code) = self.exited?;
         (now.saturating_duration_since(at.max(self.last_frame)) >= EXIT_DRAIN).then_some(code)
     }
+}
+
+/// Whether a stdout line is meant as a protocol frame. Other lines (startup
+/// banners, a dev server logging to the inherited pipe) are ignored.
+pub(super) fn looks_like_json(line: &[u8]) -> bool {
+    line.iter()
+        .copied()
+        .find(|b| !b.is_ascii_whitespace())
+        .is_some_and(|b| b == b'{')
+}
+
+/// After the drain has expired: the first protocol frame already queued,
+/// skipping at most [`SKIP_LIMIT`] ignored lines. `None` when nothing but
+/// ignored output is queued, so the turn may end without dropping a frame.
+pub(super) fn next_frame(rx: &Receiver<Result<Vec<u8>, String>>) -> Option<Vec<u8>> {
+    for _ in 0..SKIP_LIMIT {
+        match rx.try_recv() {
+            Ok(Ok(line)) if looks_like_json(&line) => return Some(line),
+            Ok(Ok(_)) => {}
+            Ok(Err(_)) | Err(_) => return None,
+        }
+    }
+    None
 }
 
 /// The error for a provider that exited before the turn finished.
@@ -128,6 +154,28 @@ mod tests {
         // The first exit seen is kept.
         drain.exited(exit + Duration::from_secs(5), Some(1));
         assert_eq!(drain.expired(exit + EXIT_DRAIN), Some(None));
+    }
+
+    #[test]
+    fn the_look_ahead_finds_a_queued_frame_behind_ignored_output() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        assert_eq!(next_frame(&rx), None);
+        tx.send(Ok(b"server listening on :3000".to_vec())).unwrap();
+        tx.send(Ok(b"  {\"type\":\"result\"}".to_vec())).unwrap();
+        tx.send(Ok(b"{\"type\":\"later\"}".to_vec())).unwrap();
+        assert_eq!(next_frame(&rx), Some(b"  {\"type\":\"result\"}".to_vec()));
+
+        // Endless ignored output: the look-ahead gives up instead of spinning.
+        let (tx, rx) = std::sync::mpsc::channel();
+        for _ in 0..SKIP_LIMIT {
+            tx.send(Ok(b"log".to_vec())).unwrap();
+        }
+        tx.send(Ok(b"{}".to_vec())).unwrap();
+        assert_eq!(next_frame(&rx), None);
+        assert!(!looks_like_json(
+            b"  
+"
+        ));
     }
 
     #[test]
@@ -331,6 +379,51 @@ for line in sys.stdin:
         let (result, output, _) = claude_turn(binary, dir.path(), None);
         result.unwrap();
         assert_eq!(output, "p0 p1 p2 p3 p4 p5 ");
+    }
+
+    /// A process left holding the pipe that prints non-JSON lines without
+    /// pause must not keep the exited turn open.
+    #[test]
+    fn continuous_ignored_output_does_not_keep_an_exited_turn_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("logger.pid");
+        let _logger = KillPidFile(pid_file.clone());
+        let binary = python_fixture(
+            dir.path(),
+            "provider",
+            &format!(
+                r#"{CLAUDE}
+LOGGER = '''
+import sys, time
+end = time.time() + 10
+while time.time() < end:
+    sys.stdout.write('dev server: compiled\\n' * 100)
+    sys.stdout.flush()
+'''
+for line in sys.stdin:
+    frame = json.loads(line)
+    if frame['type'] == 'control_request' and frame['request']['subtype'] == 'initialize':
+        send({{'type': 'control_response', 'response': {{'subtype': 'success', 'request_id': frame['request_id']}}}})
+    elif frame['type'] == 'user':
+        send({{'type': 'system', 'subtype': 'init', 'session_id': 's'}})
+        logger = subprocess.Popen([sys.executable, '-c', LOGGER],
+            stdin=subprocess.DEVNULL, stdout=sys.stdout, stderr=sys.stderr)
+        open({pid_file:?}, 'w').write(str(logger.pid))
+        text('m', 'started')
+        os._exit(3)
+"#
+            ),
+        );
+        let (result, output, first_text) = claude_turn(binary, dir.path(), None);
+        let ended = Instant::now();
+        assert_eq!(output, "started");
+        let error = result.unwrap_err();
+        assert!(error.contains("(exit code 3)"), "{error}");
+        let waited = ended.duration_since(first_text.unwrap());
+        assert!(
+            waited < EXIT_DRAIN + Duration::from_secs(1),
+            "the turn ended {waited:?} after the last output"
+        );
     }
 
     /// The consumer may block longer than [`EXIT_DRAIN`] after the provider

@@ -2133,6 +2133,8 @@ fn run_operation(
         let mut first_response = trace.as_ref();
         let mut early_codex_output = None;
         let mut exit = exit_drain::ExitDrain::new(started);
+        // A protocol frame read ahead while skipping ignored output.
+        let mut requeued: Option<Vec<u8>> = None;
         loop {
             let mut activity_changed = false;
             if cancel.load(Ordering::Relaxed) && !interrupted {
@@ -2207,18 +2209,30 @@ fn run_operation(
                 );
             }
             // Non-JSON lines `continue` below, so the poll comes first.
-            match rx.recv_timeout(TICK) {
+            let received = match requeued.take() {
+                Some(line) => Ok(Ok(line)),
+                None => rx.recv_timeout(TICK),
+            };
+            match received {
                 Ok(Ok(line)) => {
                     let value: Value = match serde_json::from_slice(&line) {
                         Ok(value) => value,
                         // Some CLIs print startup banners before their NDJSON stream.
-                        Err(_)
-                            if !line
-                                .iter()
-                                .copied()
-                                .find(|b| !b.is_ascii_whitespace())
-                                .is_some_and(|b| b == b'{') =>
-                        {
+                        Err(_) if !exit_drain::looks_like_json(&line) => {
+                            // A process left holding the pipe may print forever;
+                            // that alone must not keep an exited turn open.
+                            if let Some(code) = exit.expired(Instant::now()) {
+                                requeued = exit_drain::next_frame(rx);
+                                if requeued.is_none() {
+                                    return end_after_exit(
+                                        &mut protocol,
+                                        &mut pending,
+                                        interrupted,
+                                        code,
+                                        tail,
+                                    );
+                                }
+                            }
                             continue;
                         }
                         Err(e) => return Err(format!("Invalid provider JSON: {e}")),
