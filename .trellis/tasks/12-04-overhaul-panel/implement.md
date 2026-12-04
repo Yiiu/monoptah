@@ -125,8 +125,7 @@ and reconcile with that task's design before coding.
 
 ## M5
 
-Not in this task. Create child `overhaul-session-import` under `12-04-session-overhaul` with
-`prd.md` R5.1–R5.5 and design §7 as its starting point.
+Not in this task: moved to child task `12-05-overhaul-session-import` (decided 2026-12-05).
 
 ## Review gate (each milestone)
 

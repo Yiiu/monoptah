@@ -140,6 +140,12 @@ notes `n-features-*` in `canvas.json`). Parent: `12-04-session-overhaul`. Code m
 - [ ] Each milestone's UI matches its board in a Native Dev screenshot; tests listed in
       `implement.md` pass; CI green.
 
+## Decisions (user, 2026-12-05: "都按你推荐")
+
+- Rewind saves an archived copy of the whole session before it changes anything (open question 1).
+- If rewind (milestone 6) does not fit in one PR, split it into its own child task under `12-04-session-overhaul` before starting it.
+- All other open questions below take their recommended default.
+
 ## Open questions (recommended default in bold)
 
 1. Where does the rewound conversation go? **Keep an archived copy of the whole session before

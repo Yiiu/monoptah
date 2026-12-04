@@ -86,6 +86,10 @@ and once the turn settles a completed run is folded into "worked for" with the t
   recorded teammate frame first, see Open questions).
 - Changing how the trail inside an open row is drawn.
 
+## Decisions (user, 2026-12-05: "都按你推荐")
+
+- All open questions below take their recommended default.
+
 ## Open questions (with the default the implementer uses)
 
 1. Timer format while running: board shows `2:41`, the background dock shows `1m 12s`.
