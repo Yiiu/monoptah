@@ -1,0 +1,33 @@
+{
+  "id": "session-overhaul",
+  "name": "session-overhaul",
+  "title": "Session overhaul (Native)",
+  "description": "Implement the six approved session-overhaul designs (native-ui artboard, pages overhaul-*) in Monoptah Native, one child task per page",
+  "status": "planning",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "Yiiu",
+  "assignee": "Yiiu",
+  "createdAt": "2026-12-04",
+  "completedAt": null,
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-04-overhaul-hooks",
+    "12-04-overhaul-fold",
+    "12-04-overhaul-scroll",
+    "12-04-overhaul-agents",
+    "12-04-overhaul-features",
+    "12-04-overhaul-panel"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}
