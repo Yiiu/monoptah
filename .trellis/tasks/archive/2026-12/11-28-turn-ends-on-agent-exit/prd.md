@@ -36,4 +36,4 @@ the turn spins until the user stops it. This is the "known gap" left open by PR 
 - [x] Core test: output written right before exit is still delivered.
 - [x] Core test: a launcher that exits while its child keeps writing frames does not end the
       turn early.
-- [ ] Existing provider and parked tests pass. (Windows: pass except 3 `turn_log_tests` that also fail on unmodified origin/main here because the app's GUI PATH hides the fixture's Python; Linux/macOS via CI.)
+- [x] Existing provider and parked tests pass. (CI green on Linux and Windows in #42.)
