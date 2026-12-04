@@ -54,12 +54,15 @@ including background programs the agent started (dev servers and the like).
 
 ## Child tasks
 
-| Order | Task | Delivers |
-|---|---|---|
-| 1 (ships alone first) | `11-28-stop-always-recovers` | Stop ends the turn in the UI within a bounded time, killing the session's processes when the worker does not finish |
-| 2 | `11-28-turn-ends-on-agent-exit` | A turn ends with an error shortly after its provider process exits, even if a grandchild holds stdout |
-| 3 | `11-28-silent-turn-hint` | A running turn with no provider output for a few minutes says so and offers Stop |
-| 4 | `11-28-windows-turn-log` | Native file log on Windows with turn phases and how each provider process ended |
+| Order | Task | Delivers | Status |
+|---|---|---|---|
+| 1 (ships alone first) | `11-28-stop-always-recovers` | Stop ends the turn in the UI within a bounded time, killing the session's processes when the worker does not finish | Shipped in #39, archived |
+| 2 | `11-28-turn-ends-on-agent-exit` | A turn ends with an error shortly after its provider process exits, even if a grandchild holds stdout | Shipped in #42, archived |
+| 3 | `11-28-silent-turn-hint` | A running turn with no provider output for a few minutes says so and offers Stop | Before the reply: shipped in #40. After the reply started: open |
+| 4 | `11-28-windows-turn-log` | Native file log on Windows with turn phases and how each provider process ended | Shipped in #39 and #40, archived |
+| – | `11-29-claude-session-stalls` | Investigation of the 2026-11-29 stalls | Not reproduced in 206 logged turns, archived |
+| – | `11-30-native-turn-lifecycle` | Send phases, Stop evidence and per-checkout Git checkpoints for local Claude and Codex | Shipped in #40, archived |
+| – | `12-04-turn-lifecycle-followups` | Validation and known gaps left after #40 | Open |
 
 Each child is its own PR. Child 1 is released before the others.
 

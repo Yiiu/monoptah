@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Monoptah Native · chat states</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+  html, body { margin: 0; }
+  body { font: 14px/20px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; background: var(--shell); color: var(--text); -webkit-font-smoothing: antialiased; }
+  .board { display: flex; flex-direction: column; }
+  .pane { background: var(--pane); border-bottom: 1px solid var(--line); display: flex; flex-direction: column; }
+  .head { height: 36px; display: flex; align-items: center; gap: 8px; padding: 0 14px; border-bottom: 1px solid var(--line); font-size: 13px; }
+  .head .title { font-weight: 600; }
+  .head .sub { color: var(--text-3); font-size: 12px; }
+  .head .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+  .head .dot.idle { background: rgba(var(--ink), .25); }
+  .head .dot.warn { background: var(--warning); }
+  .head .grow { flex: 1; }
+  .provider { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text-2); }
+  .transcript { padding: 18px 20px 12px; display: flex; flex-direction: column; gap: 14px; min-height: 240px; }
+  .assistant { max-width: 600px; color: var(--text); }
+  .assistant p { margin: 0 0 8px; }
+  .assistant code { font: 12.5px/18px "Cascadia Mono", Consolas, monospace; background: var(--hover); padding: 1px 4px; border-radius: 4px; }
+  .caret { display: inline-block; width: 7px; height: 15px; vertical-align: -2px; margin-left: 2px; background: var(--text-2); border-radius: 1px; animation: blink 1s steps(1) infinite; }
+  @keyframes blink { 50% { opacity: 0; } }
+  .user { align-self: flex-end; max-width: 520px; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+  .bubble { background: var(--bubble); border-radius: 18px; padding: 8px 12px; }
+  .meta { display: flex; align-items: center; gap: 6px; font-size: 12px; line-height: 16px; color: var(--text-3); padding-right: 6px; }
+  .meta.danger { color: var(--danger); }
+  .meta.warning { color: var(--warning); }
+  .meta .sep { opacity: .6; }
+  .link { background: none; border: 0; padding: 0 2px; font: inherit; color: var(--text-2); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; text-decoration-color: var(--line-strong); }
+  .link:hover { color: var(--text); }
+  .notice { align-self: center; font-size: 12px; color: var(--text-3); display: flex; align-items: center; gap: 8px; }
+  .notice::before, .notice::after { content: ""; width: 80px; height: 1px; background: var(--line); }
+  .changes { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; display: flex; align-items: center; gap: 10px; font-size: 12px; max-width: 600px; }
+  .changes.wrap { flex-wrap: wrap; }
+  .changes .files { flex: 1; color: var(--text-2); }
+  .changes .add { color: var(--success); }
+  .changes .del { color: var(--danger); }
+  .changes .why { flex-basis: 100%; color: var(--text-3); display: flex; gap: 6px; align-items: center; }
+  .chip-btn { border: 1px solid var(--line-strong); background: none; color: var(--text); font: inherit; font-size: 12px; border-radius: 6px; height: 24px; padding: 0 8px; display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+  .chip-btn[disabled] { opacity: .4; cursor: default; }
+  .spin { width: 12px; height: 12px; box-sizing: border-box; border-radius: 50%; border: 1.5px solid rgba(var(--ink), .18); border-top-color: var(--text-2); animation: spin .9s linear infinite; flex-shrink: 0; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .dock { padding: 0 12px 12px; display: flex; flex-direction: column; }
+  .shelf { padding: 0 8px; font-size: 12px; color: var(--text-2); }
+  .qcard { border: 1px solid var(--line); border-bottom: 0; border-radius: 10px 10px 0 0; padding: 2px 10px; background: var(--pane); }
+  .qhead { height: 28px; display: flex; align-items: center; gap: 8px; border-bottom: 1px solid rgba(var(--ink), .1); }
+  .qrow { min-height: 32px; display: flex; align-items: center; gap: 10px; }
+  .qrow + .qrow { border-top: 1px solid rgba(var(--ink), .05); }
+  .qrow .txt { flex: 1; min-width: 0; padding: 4px 0; }
+  .qrow .txt .t { color: rgba(var(--ink), .75); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .qrow .txt .s { color: var(--text-2); display: flex; gap: 6px; align-items: center; }
+  .qbtn { min-width: 22px; height: 22px; border: 0; border-radius: 5px; background: none; color: var(--text-2); display: inline-flex; align-items: center; justify-content: center; gap: 6px; cursor: pointer; font: inherit; font-size: 12px; }
+  .qbtn.wide { padding: 0 6px; }
+  .qbtn:hover { background: var(--hover); }
+  .composer { background: var(--composer); border: 1px solid var(--line-strong); border-radius: 12px; }
+  .field { padding: 10px 12px 4px; min-height: 22px; color: var(--text); }
+  .field.empty { color: var(--text-3); }
+  .bar { display: flex; align-items: center; gap: 8px; padding: 4px 6px 6px 8px; font-size: 12px; color: var(--text-2); }
+  .bar .pill { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 6px; border-radius: 6px; background: var(--chip); color: var(--text); }
+  .bar .pill.ghost { background: none; color: var(--text-3); }
+  .bar .pill .edits { color: var(--edits); display: inline-flex; }
+  .bar .grow { flex: 1; }
+  .hint { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-3); max-width: 320px; white-space: nowrap; padding: 0 2px; }
+  .hint .r { overflow: hidden; text-overflow: ellipsis; }
+  .hint.warning { color: var(--warning); }
+  .hint .copy { width: 20px; height: 20px; border: 0; background: none; color: inherit; border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+  .hint .copy:hover { background: var(--hover); color: var(--text); }
+  .send { min-width: 26px; height: 26px; padding: 0 10px; gap: 6px; font-size: 12px; font-weight: 600; border-radius: 6px; border: 0; background: var(--accent); color: var(--accent-ink); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; flex-shrink: 0; }
+  .send.off { opacity: .3; }
+  .send.stopping { opacity: .5; cursor: default; }
+  .send .sq { width: 9px; height: 9px; border-radius: 2px; background: var(--text); }
+  .send.icon { padding: 0; width: 26px; background: var(--chip); color: var(--text); }
+  .send .spin { border-color: rgba(var(--ink), .2); border-top-color: var(--text); }
+  .caption { padding: 12px 16px 14px; font: 12.5px/19px "Microsoft YaHei UI", "PingFang SC", "Segoe UI", system-ui, sans-serif; color: var(--text-2); background: var(--shell); display: flex; flex-direction: column; gap: 2px; }
+  .caption b { color: var(--text); font-weight: 600; font-size: 13.5px; margin-bottom: 2px; }
+  .caption .row { display: flex; gap: 8px; }
+  .caption .k { flex: 0 0 60px; color: var(--text-3); }
+  .mark { outline: 1.5px dashed var(--accent); outline-offset: 3px; border-radius: 6px; }
+</style>
+</head>
+<body>
+<div class="board" id="root"></div>
+<script>
+const P = window.ryugiProps || {};
+document.documentElement.setAttribute("data-appearance", P.appearance || "dark");
+const I = (n, s = 14) => `<ryugi-icon name="${n}" size="${s}"></ryugi-icon>`;
+const spin = `<span class="spin" aria-hidden="true"></span>`;
+const prior = { role: "assistant", html: `<p>The Windows job fails in <code>checkpoint::tests::capture_skips_locked_index</code>: the temp repo path is compared case-sensitively.</p>` };
+const ask = "Fix the path comparison and rerun the checkpoint tests";
+const next = "Then update the release notes draft";
+const written = { html: `${I("check", 12)}<span>Written to Claude</span>` };
+const done = { role: "assistant", html: `<p>Fixed. All 41 checkpoint tests pass on Windows, including the new case-folding test.</p>` };
+const S = {
+  git: {
+    items: [prior, { role: "user", text: ask, meta: { html: `${spin}<span>Preparing…</span>` } }],
+    queue: [{ text: next, status: "Sends after this turn" }],
+    hint: { text: "Waiting for Git checkpoint", diag: true }, button: "stop",
+    cap: ["等待 Git 检查点", "超过短延时（约 2 秒）仍在等相关锁；拿到锁后同一位置改为 Creating Git checkpoint。消息本身只写 Preparing…", "Stop；点复制图标拿到本轮阶段时间线"]
+  },
+  written: {
+    items: [prior, { role: "user", text: ask, meta: written }],
+    queue: [{ text: next, status: "Sends after this turn", steer: true }],
+    button: "stop",
+    cap: ["已写入，等待回复", "Claude 的 stdin 写完。Codex 在拿到关联 turn ID 后显示 Accepted by Codex。短等待不出底部提示，避免闪动", "Stop；队列项可 Steer"]
+  },
+  silent: {
+    dot: "warn",
+    items: [prior, { role: "user", text: ask, meta: written }],
+    queue: [{ text: next, status: "Sends after this turn", steer: true }],
+    hint: { text: "No reply from Claude yet", tone: "warning", diag: true }, button: "stop",
+    cap: ["首次回复长等待", "写入后 60 秒没有当前轮的有效输出（冷启动握手帧不算），按阶段重置计时", "Stop，或继续等；复制诊断"]
+  },
+  reply: {
+    items: [prior, { role: "user", text: ask }, { role: "assistant", html: `<p>I changed <code>same_path</code> to compare canonicalized, case-folded paths on Windows and added a regression test for <code>C:\\Dev</code> vs <code>c:\\dev</code>.</p><p>Running <code>cargo ntest -p monocode-core checkpoint::tests</code><span class="caret"></span></p>` }],
+    queue: [{ text: next, status: "Sends after this turn", steer: true }],
+    button: "stop",
+    cap: ["正在回复", "当前轮可归属的有效输出已到达；用户消息下的发送状态随之消失，已送达就是常态", "Stop；按现有条件 Steer"]
+  },
+  saving: {
+    items: [prior, { role: "user", text: ask }, done, { role: "changes", undo: "saving" }],
+    queue: [{ text: next, status: "Sends when the checkpoint is saved", spin: true }],
+    hint: { text: "Saving Git checkpoint" }, button: "send-off",
+    cap: ["回复已完成，正在保存检查点", "provider 已成功结束，最终回复已写入数据库或恢复日志，Git 收尾未完成。只有收尾实际在等才显示", "阅读回复；新消息进队列；本轮 Undo 等收尾后可用"]
+  },
+  skipped: {
+    dot: "idle",
+    items: [prior, { role: "user", text: ask }, done, { role: "changes", undo: "skipped" }],
+    queue: [], button: "send",
+    cap: ["检查点已跳过", "启动预算（30 秒）耗尽，且证明安全后跳过基线，原因持久记录。禁止用历史快照冒充本轮 Undo", "Review 和 Keep 照常；本轮 Undo 禁用并写明原因"]
+  },
+  stopping: {
+    dot: "warn",
+    items: [prior, { role: "user", text: ask, meta: written }],
+    queue: [{ text: next, status: "Sends after this turn" }],
+    draft: "Use dunce::canonicalize instead",
+    hint: { text: "Confirming the original session", diag: true }, button: "stopping",
+    cap: ["正在停止 · 确认原会话", "已发出取消，正在核对进程退出、原 provider_id 绑定和发送回执；约 10 秒宽限后强制停止本会话进程", "继续编辑输入；再点 Stop 不产生新请求"]
+  },
+  stopped: {
+    dot: "idle",
+    items: [prior, { role: "user", text: ask }, { role: "notice", text: "Stopped" }],
+    queue: [{ text: next }], paused: "Queue paused", button: "send",
+    cap: ["已停止 · 已送达", "停止前已有可靠回执或当前轮的有效输出。消息只出现一次，下一条沿用原 Claude 会话 ID", "发送新消息；Resume 队列"]
+  },
+  undelivered: {
+    dot: "idle",
+    items: [prior, { role: "user", text: ask, meta: { tone: "danger", html: `${I("circle-alert", 12)}<span>Not delivered</span><span class="sep">·</span><button class="link" type="button">Retry</button><button class="link" type="button">Edit</button>` } }, { role: "notice", text: "Stopped before sending" }],
+    queue: [{ text: next }], paused: "Queue paused", button: "send",
+    cap: ["已停止 · 未送达", "停止发生在写入边界之前，或协议明确拒收。正文、附件、模型与权限设置原样保留", "显式 Retry 或 Edit；不会自动重发"]
+  },
+  unconfirmed: {
+    dot: "idle",
+    items: [prior, { role: "user", text: ask, meta: { tone: "warning", html: `${I("circle-help", 12)}<span>Delivery unconfirmed</span><span class="sep">·</span><button class="link" type="button">View history</button><button class="link" type="button">Copy</button>` } }, { role: "notice", text: "Stopped" }],
+    queue: [{ text: next }], paused: "Queue paused", button: "send",
+    cap: ["已停止 · 送达待确认", "部分写入、崩溃或 CLI 退出后仍缺可关联证据。晚到回执按消息 ID 和尝试去重后，收敛为已送达", "查看历史或复制；没有 Retry；原会话安全释放后可发新消息"]
+  }
+};
+const s = S[P.state] || S.git;
+const esc = t => t.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const item = it => {
+  if (it.role === "assistant") return `<div class="assistant">${it.html}</div>`;
+  if (it.role === "notice") return `<div class="notice" role="status">${esc(it.text)}</div>`;
+  if (it.role === "changes") {
+    const label = it.undo === "saving" ? "Undo is available once the checkpoint is saved" : "Undo unavailable for this turn";
+    const why = it.undo === "skipped" ? `<div class="why">${I("info", 12)}Undo unavailable for this turn: the Git checkpoint was skipped after the lock timed out.</div>` : "";
+    return `<div class="changes ${why ? "wrap" : ""}">${I("file-diff", 14)}<span class="files">2 files changed <span class="add">+38</span> <span class="del">−6</span></span><button class="chip-btn" type="button">Review</button><button class="chip-btn" type="button">Keep</button><button class="chip-btn" type="button" disabled aria-label="${label}" title="${label}">${I("undo-2", 12)}Undo</button>${why}</div>`;
+  }
+  const meta = it.meta ? `<div class="meta ${it.meta.tone || ""}" role="status">${it.meta.html}</div>` : "";
+  return `<div class="user"><div class="bubble">${esc(it.text)}</div>${meta}</div>`;
+};
+const queue = () => {
+  if (!s.queue.length) return "";
+  const head = s.paused ? `<div class="qhead">${I("circle-pause", 14)}<span style="flex:1">${s.paused}</span><button class="qbtn wide" type="button">${I("play", 12)}Resume</button></div>` : "";
+  const rows = s.queue.map(q => `<div class="qrow" role="group" aria-label="Queued message: ${esc(q.text)}">
+      <span style="color:rgba(var(--ink),.35);display:inline-flex">${I("list", 14)}</span>
+      <div class="txt"><div class="t">${esc(q.text)}</div>${q.status ? `<div class="s" role="status">${q.spin ? spin : ""}${q.status}</div>` : ""}</div>
+      ${q.steer ? `<button class="qbtn wide" type="button" aria-label="Steer queued message">${I("corner-down-right", 12)}Steer</button>` : ""}
+      <button class="qbtn" type="button" aria-label="Edit queued message">${I("pencil", 13)}</button>
+      <button class="qbtn" type="button" aria-label="Remove queued message">${I("trash-2", 13)}</button>
+    </div>`).join("");
+  return `<div class="shelf"><div class="qcard">${head}${rows}</div></div>`;
+};
+const hint = () => !s.hint ? "" : `<span class="hint mark ${s.hint.tone || ""}" role="status">${s.hint.tone === "warning" ? I("clock", 12) : spin}<span class="r">${s.hint.text}</span>${s.hint.diag ? `<button class="copy" type="button" aria-label="Copy diagnostics" title="Copy diagnostics">${I("clipboard-copy", 12)}</button>` : ""}</span>`;
+const button = {
+  "stop": `<button class="send icon" type="button" aria-label="Stop"><span class="sq"></span></button>`,
+  "stopping": `<button class="send icon stopping" type="button" aria-label="Stopping…" aria-disabled="true">${spin}</button>`,
+  "send": `<button class="send" type="button" aria-label="Send">${I("chevron-up", 14)}Send</button>`,
+  "send-off": `<button class="send off" type="button" aria-label="Send" aria-disabled="true">${I("chevron-up", 14)}Send</button>`
+}[s.button];
+const c = s.cap;
+document.getElementById("root").innerHTML = `
+  <div class="pane">
+    <div class="head"><span class="dot ${s.dot || ""}"></span><span class="title">Fix Windows checkpoint tests</span><span class="sub">fix/checkpoint-case</span><span class="grow"></span><span class="provider">${I("bot", 13)}Claude · Opus</span></div>
+    <div class="transcript">${s.items.map(item).join("")}</div>
+    <div class="dock">${queue()}
+      <div class="composer">
+        <div class="field ${s.draft ? "" : "empty"}">${s.draft ? esc(s.draft) : "Ask Claude…"}</div>
+        <div class="bar"><span class="pill" style="width:26px;padding:0;justify-content:center">${I("plus", 15)}</span><span class="pill"><span style="color:var(--claude);display:inline-flex">${I("asterisk", 13)}</span>Opus 5.5 <span style="color:var(--text-3)">High</span></span><span class="pill"><span class="edits">${I("file-pen", 13)}</span>Accept edits</span><span class="grow"></span>${hint()}<span class="pill ghost">${I("gauge", 13)}38%</span>${button}</div>
+      </div>
+    </div>
+  </div>
+  <div class="caption"><b>${c[0]}</b><div class="row"><span class="k">进入条件</span><span>${c[1]}</span></div><div class="row"><span class="k">可以做</span><span>${c[2]}</span></div></div>`;
+</script>
+</body>
+</html>

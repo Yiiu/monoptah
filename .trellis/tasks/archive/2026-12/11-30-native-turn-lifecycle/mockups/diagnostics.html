@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Copy diagnostics · clipboard text</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+  html, body { margin: 0; }
+  body { font: 14px/20px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; background: var(--shell); color: var(--text); }
+  .wrap { padding: 20px; display: flex; flex-direction: column; gap: 14px; }
+  .toast { align-self: flex-start; display: inline-flex; align-items: center; gap: 8px; background: var(--pane); border: 1px solid var(--line-strong); border-radius: 8px; padding: 6px 10px; font-size: 12px; color: var(--text-2); }
+  .toast ryugi-icon { color: var(--success); }
+  pre { margin: 0; background: var(--pane); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; font: 12px/19px "Cascadia Mono", Consolas, monospace; color: var(--text-2); white-space: pre; font-variant-numeric: tabular-nums; }
+  pre .h { color: var(--text); }
+  pre .w { color: var(--warning); }
+  .caption { font: 12.5px/19px "Microsoft YaHei UI", "PingFang SC", "Segoe UI", system-ui, sans-serif; color: var(--text-2); display: flex; flex-direction: column; gap: 2px; }
+  .caption b { color: var(--text); font-size: 13.5px; }
+  .caption .row { display: flex; gap: 8px; }
+  .caption .k { flex: 0 0 60px; color: var(--text-3); }
+</style>
+</head>
+<body data-appearance="dark">
+<div class="wrap">
+  <div class="toast" role="status"><ryugi-icon name="check" size="13"></ryugi-icon>Diagnostics copied</div>
+<pre aria-label="Copied diagnostics text"><span class="h">Monoptah Native 0.9.0-preview.2 · windows-x86_64
+session 1842 · turn 7 · provider claude · attempt a3f1</span>
+
+phase                         start     took   result
+session.prepare               +0.00s    0.21s  ok
+checkpoint.wait_lock          +0.21s   <span class="w">31.04s  timeout</span>
+  held_by                     capture (session 1839, 31.6s)
+checkpoint.capture            +31.25s   —      skipped_baseline
+provider.resume               +31.26s   1.88s  ok (same provider_id)
+input.write                   +33.14s   0.01s  written
+reply.first_output            +33.15s   <span class="w">62.40s  waiting</span>
+
+stop.requested                +95.55s
+</pre>
+  <div class="caption">
+    <b>复制诊断 · 剪贴板内容</b>
+    <div class="row"><span class="k">内容</span><span>当前轮的阶段时间线和安全字段：内部会话和轮次 ID、provider、阶段、耗时、结果。等锁与 Git 执行分开计时。</span></div>
+    <div class="row"><span class="k">不包含</span><span>提示正文、附件、命令参数和凭证。锁持有方只记录操作类型和时长，看不到时写 unknown。</span></div>
+  </div>
+</div>
+</body>
+</html>

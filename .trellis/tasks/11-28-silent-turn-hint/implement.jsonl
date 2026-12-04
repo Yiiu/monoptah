@@ -1,0 +1,7 @@
+{"file": ".trellis/tasks/11-28-windows-stuck-turns/prd.md", "reason": "Parent evidence, research on t3code/Orca/vibe-kanban, cross-child acceptance"}
+{"file": ".trellis/spec/native/index.md", "reason": "Native GPUI package conventions"}
+{"file": ".trellis/spec/native/state-and-async.md", "reason": "Conversation state, spawned tasks and timers"}
+{"file": ".trellis/spec/native/testing.md", "reason": "GPUI test patterns, Linux-portable tests"}
+{"file": ".trellis/spec/core/processes-and-platforms.md", "reason": "Provider process lifecycle, Windows pipe and kill contracts"}
+{"file": ".trellis/spec/core/persistence-and-compat.md", "reason": "Store writes and single-writer rules"}
+{"file": ".trellis/spec/core/testing.md", "reason": "Core test conventions"}

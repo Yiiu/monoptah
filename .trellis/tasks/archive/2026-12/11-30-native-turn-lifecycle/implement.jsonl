@@ -1,0 +1,9 @@
+{"file":".trellis/spec/native/index.md","reason":"GPUI 边界、构建 profile 和质量检查"}
+{"file":".trellis/spec/native/state-and-async.md","reason":"会话状态、后台 I/O 与 UI 发布的边界"}
+{"file":".trellis/spec/native/component-guidelines.md","reason":"复用输入区和状态提示组件"}
+{"file":".trellis/spec/native/testing.md","reason":"Native 测试、隔离的应用和 Windows 验收"}
+{"file":".trellis/spec/core/index.md","reason":"Core 与 UI 所有权及验证约定"}
+{"file":".trellis/spec/core/persistence-and-compat.md","reason":"已安装版本的数据与迁移兼容"}
+{"file":".trellis/spec/core/processes-and-platforms.md","reason":"Windows 子进程所有权和退出"}
+{"file":".trellis/spec/core/testing.md","reason":"测试夹具、临时仓库与无真实凭证协议测试"}
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"Core、运行时与 UI 的状态传播"}

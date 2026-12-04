@@ -1,0 +1,51 @@
+/* Monoptah Native (GPUI) tokens, mirrored from crates/monocode-gpui/src/theme.rs.
+   Dark values sampled from a live Native window with a warm project theme and a
+   pink accent (the send button uses the accent when one is set). */
+:root, [data-appearance="light"] {
+  --pane: #fbf8f4;
+  --shell: #f2ede6;
+  --ink: 40, 30, 20;
+  --text: rgba(var(--ink), 0.9);
+  --text-2: rgba(var(--ink), 0.6);
+  --text-3: rgba(var(--ink), 0.42);
+  --line: rgba(var(--ink), 0.07);
+  --line-strong: rgba(var(--ink), 0.14);
+  --hover: rgba(var(--ink), 0.06);
+  --chip: rgba(var(--ink), 0.07);
+  --chip-hover: rgba(var(--ink), 0.11);
+  --bubble: rgba(var(--ink), 0.06);
+  --composer: #fffdfa;
+  --accent: #d6438a;
+  --accent-ink: #ffffff;
+  --warning: #b45309;
+  --danger: #dc2626;
+  --success: #059669;
+  --claude: #c2603f;
+  --edits: #13917c;
+  --inverse-bg: #1d180e;
+  --inverse-ink: #ffffff;
+}
+[data-appearance="dark"] {
+  --pane: #161208;
+  --shell: #110e06;
+  --ink: 236, 226, 214;
+  --text: #ece2d6;
+  --text-2: rgba(var(--ink), 0.62);
+  --text-3: rgba(var(--ink), 0.42);
+  --line: rgba(var(--ink), 0.08);
+  --line-strong: #413b31;
+  --hover: rgba(var(--ink), 0.07);
+  --chip: #312c22;
+  --chip-hover: #3b352b;
+  --bubble: rgba(var(--ink), 0.08);
+  --composer: #1d180e;
+  --accent: #f06eae;
+  --accent-ink: #000000;
+  --warning: #fbbf24;
+  --danger: #f87171;
+  --success: #4e9675;
+  --claude: #d97757;
+  --edits: #3fbfa8;
+  --inverse-bg: #ece2d6;
+  --inverse-ink: #000000;
+}
