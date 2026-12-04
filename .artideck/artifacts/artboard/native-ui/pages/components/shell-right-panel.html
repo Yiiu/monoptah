@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en" data-appearance="dark">
+<head>
+<meta charset="utf-8">
+<title>Shell · Right panel and project tools</title>
+<script type="application/json" data-ryugi-tweaks>
+{"version":1,"controls":{"mode":{"type":"enum","label":"Mode","section":"Theme","default":"dark","options":["dark","light"]},"palette":{"type":"enum","label":"Palette","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"harbor","label":"Harbor"},{"value":"moss","label":"Moss"},{"value":"ember","label":"Ember"},{"value":"orchid","label":"Orchid"},{"value":"tidepool","label":"Tidepool"},{"value":"dune","label":"Dune"},{"value":"rosewood","label":"Rosewood"},{"value":"glacier","label":"Glacier"},{"value":"arcade","label":"Arcade"},{"value":"ink","label":"Ink"}]},"accent":{"type":"enum","label":"Accent","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"blue","label":"Blue"},{"value":"violet","label":"Violet"},{"value":"pink","label":"Pink"},{"value":"red","label":"Red"},{"value":"orange","label":"Orange"},{"value":"green","label":"Green"},{"value":"custom","label":"Custom"}]},"accentCustom":{"type":"color","label":"Custom accent","section":"Theme","default":"#e47fa6","options":["#4da3f5","#8b5cf6","#ec4899","#ef4444","#f59e0b","#10b981","#e47fa6"]},"hue":{"type":"range","label":"Hue","section":"Theme","default":240,"min":0,"max":360,"step":1},"saturation":{"type":"range","label":"Saturation","section":"Theme","default":0,"min":0,"max":100,"step":1},"darkLightness":{"type":"range","label":"Dark lightness","section":"Theme","default":9,"min":0,"max":30,"step":1},"glass":{"type":"boolean","label":"Glass","section":"Glass","default":true},"sidebarOpacity":{"type":"range","label":"Sidebar opacity","section":"Glass","default":85,"min":15,"max":100,"step":1},"desktop":{"type":"color","label":"Desktop behind glass","section":"Glass","default":"#080808"},"redlines":{"type":"boolean","label":"Redlines","section":"Annotations","default":false},"sources":{"type":"boolean","label":"Sources","section":"Annotations","default":false}}}
+</script>
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="../kit/kit.css">
+<link rel="stylesheet" href="../kit/c/shell.css">
+<script src="../kit/theme.js"></script>
+<script src="../kit/sprites.js"></script>
+<script src="../kit/kit.js"></script>
+<script src="../kit/c/shell.js"></script>
+<style>
+.panel-sample { width: 328px; height: 356px; overflow: hidden; }
+.corner-sample { width: 328px; }
+.terminal-sample { width: 720px; height: 150px; }
+.panel-preview-cell .sh-state { max-width: 328px; }
+</style>
+</head>
+<body class="kit-surface">
+<main id="board" class="kit-sheet"></main>
+<script>
+const S = kit.c.shell;
+const noCap = '<span class="sh-nocap">from code, no capture yet</span>';
+function cell(html, label, source, cls = "corner-sample", surface = "pane") {
+  return `<div class="sh-cell panel-preview-cell"><div class="sh-stage ${surface} ${cls}">${html}</div><span class="sh-state"><b>${label}</b><span class="kit-src">${source}</span></span></div>`;
+}
+function corner(o = {}) {
+  return `<div style="position:relative">${S.corner({ width: 328, boxy: true, open: true, stat: ["42", "6"], label: false, ...o })}<span style="position:absolute;top:0;right:0">${S.windowControls({})}</span></div>`;
+}
+const corners = [
+  cell(corner({ tab: "explorer" }), "Explorer selected · compact", "ref-right-panel-header-crop"),
+  cell(corner({ tab: "history" }), "History selected", "ref-right-history-2"),
+  cell(corner({ statSelected: true, tab: "changes" }), "Changes selected by diff chip", "ref-changes"),
+  cell(corner({ terminal: true, tab: "terminal" }), `Terminal selected ${noCap}`, "shell/layout.rs:578"),
+  cell(corner({ open: false, dot: true }), `Panel closed · changes dot ${noCap}`, "shell/layout.rs:109"),
+  cell(corner({ boxy: false, dot: true }), "Rounded · separator and changes dot", "ref-shell-focused-rounded", "corner-sample", "chrome"),
+].join("");
+const files = [
+  { name: "crates", dir: true },
+  { name: "docs", dir: true, open: true, st: "selected" },
+  { name: "adr", dir: true, depth: 1 },
+  { name: "native", dir: true, depth: 1, st: "hover" },
+  { name: "agent-access.md", depth: 1, git: "modified" },
+  { name: "building.md", depth: 1 },
+  { name: "remote-access.md", depth: 1, git: "untracked" },
+  { name: "host", dir: true },
+  { name: "target", dir: true, ignored: true },
+];
+const explorer = S.explorerToolbar(0) + S.explorerRoot("monoptah") + files.map(S.explorerRow).join("");
+const refBlue = "#85c6ff"; // history.rs lane_pale hue from the captured blue branch.
+const commits = [
+  { subject: "Normalize Windows checkpoint paths", sha: "a4b52c9", date: "Dec 4", head: true, ref: { name: "main", local: true, color: refBlue }, lane: { first: true, color: refBlue } },
+  { subject: "Cover nested paths with spaces", sha: "1d4b7fa", date: "Dec 4" },
+  { subject: "Keep search indexing tests deterministic", sha: "1df20c6", date: "Dec 3", st: "hover" },
+  { subject: "Tag the Native test build", sha: "c3e2a60", date: "Dec 2", ref: { name: "native-v0.61.0", color: refBlue } },
+  { subject: "Add file tree keyboard shortcuts", sha: "0c3e758", date: "Nov 30", st: "selected", ref: { name: "feat/file-tree", local: true, color: refBlue } },
+  { subject: "Test quick open with an empty repo", sha: "f47d319", date: "Nov 30" },
+  { subject: "Document Windows test commands", sha: "c56b11f", date: "Nov 29", lane: { last: true } },
+];
+const history = S.historyHeader("main") + commits.map((entry) => S.historyRow({ author: "Sam", ...entry })).join("");
+const changes = S.changesHeader("main") + S.commitBox({ canGenerate: false }) + S.changesSection({ count: 4 }) + [
+  { name: "checkpoint.rs", dir: "crates/monocode-core/src", status: "modified" },
+  { name: "checkpoint_tests.rs", dir: "crates/monocode-core/src", status: "untracked", st: "hover" },
+  { name: "old-checkpoint.md", dir: "docs/native", status: "deleted" },
+  { name: "testing.md", dir: "docs/native", status: "added" },
+].map(S.changeRow).join("") + S.changesSection({ title: "Staged Changes", count: 2, open: false, staged: true });
+const exStates = S.explorerToolbar() + S.explorerRoot("monoptah", false) + [
+  { name: "checkpoint_tests.rs", rename: true },
+  { name: "temp-fixtures.json", cut: true },
+  { name: "README.md", focus: true, st: "selected" },
+].map(S.explorerRow).join("");
+const commitStates = S.changesHeader("main") + S.commitBox({ message: "Normalize Windows checkpoint paths", canCommit: true, amend: true, st: "hover" }) +
+  S.changesSection({ title: "Staged Changes", count: 1, staged: true, tree: true }) +
+  S.changeRow({ name: "checkpoint.rs", dir: "crates/monocode-core/src", status: "modified", staged: true, st: "hover" });
+kit.mount("#board", () => `
+  <header class="kit-sheet-head"><h1 class="kit-h1">Right panel and project tools</h1><span class="kit-meta">Project tabs, headers and shared rows</span></header>
+  <section class="sh-section"><h2 class="kit-h2">Title bar · project tools</h2><div class="sh-grid">${corners}</div></section>
+  <section class="sh-section"><h2 class="kit-h2">Project pane contents</h2><div class="sh-grid">
+    ${cell(explorer, "Explorer", "ref-right-explorer-expanded-hover-crop", "panel-sample")}
+    ${cell(history, "History", "ref-right-history-2", "panel-sample")}
+    ${cell(changes, "Changes", "ref-changes", "panel-sample")}
+    ${cell(exStates, `Explorer rename, cut and focus ${noCap}`, "explorer.rs:1622 · explorer.rs:1679", "panel-sample")}
+    ${cell(commitStates, `Staged changes and amend ${noCap}`, "changes.rs:1205 · changes.rs:1583", "panel-sample")}
+    ${cell(S.terminalDock({ panel: true, prompt: "PS C:\\dev\\monoptah>" }), `Terminal in side panel ${noCap}`, "shell/terminal_dock.rs:953", "panel-sample")}
+  </div></section>
+  <section class="sh-section"><h2 class="kit-h2">Terminal dock</h2><div class="sh-grid">
+    ${cell(S.terminalDock({ prompt: "PS Microsoft.PowerShell.Core\\FileSystem::\\\\?\\C:\\dev\\monoptah>" }), "Bottom dock · one active group", "ref-terminal-crop", "terminal-sample")}
+    ${cell(S.terminalDock({ tabs: ["monoptah", "dino-rogue", "line-lab"], hover: 1 }), `Compressed tabs and close on hover ${noCap}`, "shell/terminal_dock.rs:805", "terminal-sample")}
+  </div></section>
+  <p class="kit-caption" lang="zh-CN">Explorer、History 和 Changes 使用同一套 36px 工具栏边界。Changes 由增删行数按钮打开。终端在侧边时新增按钮紧跟标签，底部停靠时新增、移动和收起按钮在右侧。项目文件与提交记录均为示例，原参考截图留在本机。</p>`);
+</script>
+</body>
+</html>

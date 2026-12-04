@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en" data-appearance="dark">
+<head>
+<meta charset="utf-8">
+<title>Tokens · Type</title>
+<script type="application/json" data-ryugi-tweaks>
+{"version":1,"controls":{"mode":{"type":"enum","label":"Mode","section":"Theme","default":"dark","options":["dark","light"]},"palette":{"type":"enum","label":"Palette","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"harbor","label":"Harbor"},{"value":"moss","label":"Moss"},{"value":"ember","label":"Ember"},{"value":"orchid","label":"Orchid"},{"value":"tidepool","label":"Tidepool"},{"value":"dune","label":"Dune"},{"value":"rosewood","label":"Rosewood"},{"value":"glacier","label":"Glacier"},{"value":"arcade","label":"Arcade"},{"value":"ink","label":"Ink"}]},"accent":{"type":"enum","label":"Accent","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"blue","label":"Blue"},{"value":"violet","label":"Violet"},{"value":"pink","label":"Pink"},{"value":"red","label":"Red"},{"value":"orange","label":"Orange"},{"value":"green","label":"Green"},{"value":"custom","label":"Custom"}]},"accentCustom":{"type":"color","label":"Custom accent","section":"Theme","default":"#e47fa6","options":["#4da3f5","#8b5cf6","#ec4899","#ef4444","#f59e0b","#10b981","#e47fa6"]},"hue":{"type":"range","label":"Hue","section":"Theme","default":240,"min":0,"max":360,"step":1},"saturation":{"type":"range","label":"Saturation","section":"Theme","default":0,"min":0,"max":100,"step":1},"darkLightness":{"type":"range","label":"Dark lightness","section":"Theme","default":9,"min":0,"max":30,"step":1},"glass":{"type":"boolean","label":"Glass","section":"Glass","default":true},"sidebarOpacity":{"type":"range","label":"Sidebar opacity","section":"Glass","default":85,"min":15,"max":100,"step":1},"desktop":{"type":"color","label":"Desktop behind glass","section":"Glass","default":"#080808"},"redlines":{"type":"boolean","label":"Redlines","section":"Annotations","default":false},"sources":{"type":"boolean","label":"Sources","section":"Annotations","default":false}}}
+</script>
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="../kit/kit.css">
+<script src="../kit/theme.js"></script>
+<script src="../kit/sprites.js"></script>
+<script src="../kit/kit.js"></script>
+<style>
+  .stacks { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 28px; }
+  .stack { padding: 14px 16px; border-radius: 10px; background: rgba(var(--ink), 0.04); border: 1px solid rgba(var(--ink), 0.08); }
+  .stack b { display: block; font-size: 13px; font-weight: 600; margin-bottom: 4px; }
+  .stack p { margin: 0 0 6px; font-size: 12px; line-height: 18px; color: rgba(var(--ink), 0.6); }
+  .rows { border-top: 1px solid rgba(var(--ink), 0.08); }
+  .row { display: grid; grid-template-columns: 150px 1fr 260px; gap: 24px; align-items: center; padding: 14px 0; border-bottom: 1px solid rgba(var(--ink), 0.08); }
+  .spec { font: 500 12px/16px var(--font-mono); }
+  .spec small { display: block; font: 400 11px/15px var(--font-ui); color: rgba(var(--ink), 0.5); margin-top: 2px; }
+  .sample { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .where { font-size: 11.5px; line-height: 16px; color: rgba(var(--ink), 0.6); }
+  .where .kit-src { display: block; }
+  .inline-code { background: rgba(var(--ink), 0.08); border-radius: 6px; padding: 0 4px; }
+  .keycap { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 5px; background: rgba(var(--ink), 0.06); border: 1px solid rgba(var(--ink), 0.08); color: rgba(var(--ink), 0.55); font-size: 10.5px; margin-right: 4px; }
+</style>
+</head>
+<body class="kit-surface">
+<main id="board" class="kit-sheet"></main>
+<script>
+// [size, line height, weight, family, role, where, source, sample html, extra style]
+const ROWS = [
+  [22, 30, 600, "ui", "Heading 1", "Markdown in the transcript", "markdown.rs:1030", "Release checklist"],
+  [18, 27, 600, "ui", "Heading 2", "Markdown in the transcript", "markdown.rs:1031", "What changed in the pipeline"],
+  [16, 27, 600, "ui", "Heading 3–6", "Markdown in the transcript", "markdown.rs:1032", "Runner capacity"],
+  [15, 20, 600, "ui", "Modal title", "modal::title()", "modal.rs:153", "Delete this session?"],
+  [14, 24, 400, "ui", "Transcript prose", "Markdown body", "markdown.rs:1016", "The dips in weeks 3, 5 and 9 line up with the release freezes, so they aren't a reliability signal."],
+  [14, null, 500, "ui", "Sidebar navigation", "Today, New, Inbox, Notes…", "shell/sidebar_list.rs:817", "Today &nbsp; New &nbsp; Inbox &nbsp; Notes"],
+  [13, null, 400, "ui", "UI default", "Title tabs, menu items, modal buttons", "theme.rs:14 · popover.rs:1444 · modal.rs:189", "Native visuals · Charts insight &nbsp;·&nbsp; Copy path &nbsp;·&nbsp; Cancel"],
+  [13, 19, 400, "ui", "Modal body", "modal::body(), ink 0.6", "modal.rs:161", "<span style='color:rgba(var(--ink),.6)'>The session and its history are removed from this device.</span>"],
+  [12, null, 500, "ui", "Section label", "theme::section_label(), ink 0.5", "theme.rs:488", "<span style='color:rgba(var(--ink),.5)'>Today &nbsp;&nbsp; Monos &nbsp;&nbsp; Recent files</span>"],
+  [12, null, 400, "ui", "Composer bar trigger", "Current checkout, branch; ink 0.55", "conversation.rs:5143", "<span style='color:rgba(var(--ink),.55)'>Current checkout &nbsp;&nbsp; main</span>"],
+  [12, 18, 400, "ui", "Table cell", "Markdown tables", "markdown.rs:1129", "Flaky e2e tests &nbsp;&nbsp; 11 · 48%"],
+  [12, 20, 400, "mono", "Code block", "Fenced code", "markdown.rs:1242", "<span style='color:var(--syntax-keyword)'>pub</span> <span style='color:var(--syntax-keyword)'>fn</span> <span style='color:var(--syntax-callable)'>shell_fill</span>() -&gt; <span style='color:var(--syntax-type)'>Hsla</span> {"],
+  [11.2, 24, 400, "mono", "Inline code", "14 × 0.8 in prose, ink 0.08 plate, r6", "markdown.rs:674", "Run <span class='inline-code'>npm run native:check</span> before the release"],
+  [11, null, 400, "ui", "Footer, menu detail", "FOOTER_TEXT_SIZE; menu shortcut and detail", "theme.rs:679 · popover.rs:1534", "usage unavailable &nbsp;&nbsp; Actions &nbsp;&nbsp; Terminal &nbsp;&nbsp; Ctrl+T"],
+  [10.5, null, 400, "ui", "Keycap", "search::keycap(), ink 0.55", "search.rs:525", "<span class='keycap'>Ctrl</span><span class='keycap'>K</span><span class='keycap'>↵</span>"],
+  [10, null, 400, "mono", "Line numbers", "Numbered code fences, ink 0.35", "markdown.rs:1251", "<span style='color:rgba(var(--ink),.35)'>1 &nbsp; 2 &nbsp; 3 &nbsp; 41 &nbsp; 128</span>"],
+];
+const WEIGHT = { 400: "Regular", 500: "Medium", 600: "Semibold" };
+
+kit.mount("#board", () => {
+  const rows = ROWS.map(([size, lh, weight, fam, role, where, src, sample]) => {
+    const style = `font-family:var(--font-${fam});font-size:${size}px;${lh ? `line-height:${lh}px;` : ""}font-weight:${weight}`;
+    return `<div class="row">
+      <div class="spec" data-spec="${size}${lh ? " / " + lh : ""} · ${weight}">${size}${lh ? " / " + lh : ""}<small>${WEIGHT[weight]} · ${fam === "mono" ? "mono" : "UI"}</small></div>
+      <div class="sample" style="${style}">${sample}</div>
+      <div class="where" data-src="${kit.esc(src)}"><b style="font-weight:600;color:rgba(var(--ink),.85)">${role}</b> · ${where}<span class="kit-src">${kit.esc(src)}</span></div>
+    </div>`;
+  }).join("");
+  return `
+  <header class="kit-sheet-head"><h1 class="kit-h1">Type</h1><span class="kit-meta">sizes in px at 100% interface scale · line height where the code sets one</span></header>
+  <div class="stacks">
+    <div class="stack"><b style="font-family:var(--font-ui)">UI · Segoe UI</b>
+      <p>GPUI <code>.SystemUIFont</code> (fonts.rs:5). On Windows it is the icon-title font, Segoe UI on Windows 10/11 (vendor/gpui-pre-windows direct_write.rs:1898). Weights used: 400, 500 (Medium, drawn as 400 by Segoe UI), 600.</p>
+      <span class="kit-src">fonts.rs:5 · direct_write.rs:1898</span></div>
+    <div class="stack"><b style="font-family:var(--font-mono)">Mono · JetBrains Mono → Cascadia Mono → Consolas</b>
+      <p>The first installed of MONO_CANDIDATES (fonts.rs:10): JetBrainsMono NFM, … JetBrains Mono, Cascadia Mono, Consolas, … Courier New. Weight 400. This machine has no JetBrains Mono, so code shows in Cascadia Mono.</p>
+      <span class="kit-src">fonts.rs:10</span></div>
+  </div>
+  <div class="rows">${rows}</div>
+  <p class="kit-caption" lang="zh-CN"><b>字号表。</b>只列代码里真正用到的字号，按从大到小排列；每行给出字号/行高、字重、用途和 Rust 源位置。界面字体是 GPUI 的系统 UI 字体（Windows 上为 Segoe UI），等宽字体按 fonts.rs 的候选顺序取第一个已安装的。行内代码是正文 14px 的 0.8 倍，即 11.2px。</p>`;
+});
+</script>
+</body>
+</html>

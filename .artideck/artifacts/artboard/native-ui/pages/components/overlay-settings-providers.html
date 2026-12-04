@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en" data-appearance="dark">
+<head>
+<meta charset="utf-8">
+<title>Components · Providers settings</title>
+<script type="application/json" data-ryugi-tweaks>
+{"version":1,"controls":{"mode":{"type":"enum","label":"Mode","section":"Theme","default":"dark","options":["dark","light"]},"palette":{"type":"enum","label":"Palette","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"harbor","label":"Harbor"},{"value":"moss","label":"Moss"},{"value":"ember","label":"Ember"},{"value":"orchid","label":"Orchid"},{"value":"tidepool","label":"Tidepool"},{"value":"dune","label":"Dune"},{"value":"rosewood","label":"Rosewood"},{"value":"glacier","label":"Glacier"},{"value":"arcade","label":"Arcade"},{"value":"ink","label":"Ink"}]},"accent":{"type":"enum","label":"Accent","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"blue","label":"Blue"},{"value":"violet","label":"Violet"},{"value":"pink","label":"Pink"},{"value":"red","label":"Red"},{"value":"orange","label":"Orange"},{"value":"green","label":"Green"},{"value":"custom","label":"Custom"}]},"accentCustom":{"type":"color","label":"Custom accent","section":"Theme","default":"#e47fa6","options":["#4da3f5","#8b5cf6","#ec4899","#ef4444","#f59e0b","#10b981","#e47fa6"]},"hue":{"type":"range","label":"Hue","section":"Theme","default":240,"min":0,"max":360,"step":1},"saturation":{"type":"range","label":"Saturation","section":"Theme","default":0,"min":0,"max":100,"step":1},"darkLightness":{"type":"range","label":"Dark lightness","section":"Theme","default":9,"min":0,"max":30,"step":1},"glass":{"type":"boolean","label":"Glass","section":"Glass","default":true},"sidebarOpacity":{"type":"range","label":"Sidebar opacity","section":"Glass","default":85,"min":15,"max":100,"step":1},"desktop":{"type":"color","label":"Desktop behind glass","section":"Glass","default":"#080808"},"redlines":{"type":"boolean","label":"Redlines","section":"Annotations","default":false},"sources":{"type":"boolean","label":"Sources","section":"Annotations","default":false}}}
+</script>
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="../kit/kit.css">
+<link rel="stylesheet" href="../kit/c/overlay.css">
+<script src="../kit/theme.js"></script>
+<script src="../kit/sprites.js"></script>
+<script src="../kit/kit.js"></script>
+<script src="../kit/c/overlay.js"></script>
+</head>
+<body class="kit-surface">
+<main id="board" class="kit-sheet"></main>
+<script>
+const O = kit.c.overlay;
+const { sample, section, heading } = O.sheet;
+const S = O.st;
+const text = (title, desc, control) => S.row(title, desc, control);
+const toggle = (title, desc, on) => text(title, desc, S.toggle(on));
+const group = (title, rows, opts = {}) => S.group({ title, rows, ...opts });
+const groupAction = (label, icon = "rotate-ccw") => S.btn(label, { icon });
+const accounts = [
+  { id: "claude", name: "Claude Code", count: "1 account", canAdd: true, account: { name: "CLI login", status: "Claude usage updates after your next Claude message.", profile: "Provider CLI profile", default: true } },
+  { id: "codex", name: "Codex", count: "1 account", canAdd: true, account: { name: "CLI login", status: "Ready", tag: "Personal", ready: true, usage: 10, default: true } },
+  { id: "devin", name: "Devin", count: "1 account", account: { name: "CLI login", status: "Devin CLI not found", profile: "Provider CLI profile", default: true } },
+];
+const starts = [
+  { value: "chat", title: "Chat", desc: "Chat in Monoptah", glyph: "message-square" },
+  { value: "terminal", title: "Terminal (TUI)", desc: "The agent’s own terminal UI", glyph: "terminal" },
+  { value: "choose", title: "Choose per agent", desc: "Set it on each agent below" },
+];
+const installed = [
+  { id: "claude", name: "Claude Code", command: "claude", version: "v2.1.333", installed: true },
+  { id: "codex", name: "Codex", command: "codex app-server", version: "v0.172.0", installed: true },
+  { id: "omp", name: "omp", command: "omp --mode rpc", version: "v17.2.7", installed: true },
+];
+const available = [
+  ["cursor", "Cursor"], ["grok", "Grok Build"], ["opencode", "OpenCode"], ["pi", "Pi"],
+  ["fx", "fx"], ["hermes", "Hermes Agent"], ["antigravity", "Antigravity"], ["devin", "Devin"],
+];
+const line = (width, prompt = false) => `<div class="ovb-preview-line${prompt ? " prompt" : ""}" style="width:${width}%"></div>`;
+const illustration = [
+  line(60) + line(45, true) + line(70),
+  '<div class="ovb-preview-console">$ claude\nThinking…\nEdited 2 files</div>',
+  `<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px"><div>${line(80)}${line(60, true)}</div><div class="ovb-preview-console">$ codex</div></div>`,
+];
+const permission = (value) => S.select(value, { w: 248, icon: kit.icon("settings", 14), updown: true });
+const agentDetails = () => [
+  S.field("Opens in", "Same for all agents", [
+    S.radioCards(starts.slice(0, 2).map((v, i) => ({ ...v, desc: i === 0 ? v.desc : "Claude Code’s own terminal UI" })), "chat", { compact: true }),
+    S.help('Picking a different option here switches "Open new sessions in" to Choose per agent.'),
+  ]),
+  S.field("Permissions", null, permission("Same as all agents · Agent’s own settings")),
+  S.field("Command", null, [
+    `<div style="display:flex;gap:8px">${S.textBox({ placeholder: "claude", mono: true })}${S.iconAction("folder")}${S.iconAction("rotate-ccw")}</div>`,
+    S.status("var(--success)", [["Auto-detected", false], ["C:/Tools/claude.exe 2.1.333 (Claude Code)", true]]),
+  ]),
+  S.field("Model", null, [S.select("Agent default", { w: 240 }), S.help("Agent default passes no model.")]),
+  S.field("Reasoning effort", null, S.levels(["Low", "Medium", "High", "Extra High", "Max"], null)),
+].join("");
+function providers() {
+  return [
+    group("Accounts", accounts.flatMap((provider) => [S.accountProvider(provider), S.accountRow(provider.account)]), {
+      first: true, desc: "Manage sign-ins and choose accounts for each project.", action: groupAction("Refresh"),
+    }),
+    group("Usage and privacy", [
+      toggle("Show remaining usage", "Show remaining capacity in usage meters.", false),
+      toggle("Mask account emails", "Hide email addresses until clicked.", true),
+    ]),
+    group("Agent CLIs", [
+      S.row("Open new sessions in", "Where a new session with an agent starts.", S.radioCards(starts.map((v, i) => ({ ...v, preview: illustration[i] })), "chat"), { stacked: true }),
+      text("Permissions", "What every agent may do without asking. You can set one agent differently below.", permission("Agent’s own settings")),
+    ], { desc: "Detect, install and configure every agent. Changes apply to new sessions." }),
+    group("Installed", installed.map((record, i) => S.agentRow(i === 0 ? { ...record, detail: agentDetails() } : record)), {
+      titleHtml: 'Installed <span class="kit-src">3 detected</span>', action: groupAction("Refresh"),
+    }),
+    group("Available to install", available.map(([id, name], i) => S.agentRow({ id, name, command: "Not found on your PATH", hover: i === 1 })), {
+      titleHtml: 'Available to install <span class="kit-src">8 agents</span>',
+    }),
+    group("Background tasks", [
+      text("Background model", "Writes session titles, progress summaries, worktree branch names, commit messages and pull requests. Automatic uses each session’s provider and its quick model.", S.select("Automatic", { w: 240 })),
+    ], { desc: "Small jobs Monoptah runs with a model on your behalf." }),
+    group("Advanced", [
+      text("Keep idle agents ready", "Keep up to this many idle agents running for faster follow-ups. Uses additional memory.", S.segmented(["None", "1", "2", "3", "5"], "3")),
+      toggle("Claude Code hooks", "Run your configured Claude Code hooks. Changes apply on the next turn.", true),
+      toggle("Identify as Monoptah to Claude (experimental)", "Report Monoptah as the client instead of the default sdk-cli. Applies to new sessions.", false),
+    ]),
+  ];
+}
+kit.mount("#board", () => `
+  ${heading("Settings · Providers", "settings/pages/providers.rs · settings/pages/agents.rs · accounts/ui.rs")}
+  ${section("Accounts, Agent CLIs and background handling", [
+    sample("Providers · expanded installed agent", `<div class="ovb-settings-frame ovb-settings-stage" style="width:1286px">
+      ${S.nav("providers")}<div>${S.header("Providers")}${S.content("Providers", "Provider accounts, agent CLIs Monoptah can drive, and the model new sessions start with.", providers())}</div>
+    </div>`, "ref-settings-providers-1 / -2 / -3 / ref-settings-providers-agent-expanded-crop"),
+    sample("Disabled agent · per-agent surface", `<div class="st-card st" style="width:520px">
+      ${S.agentRow({ ...installed[0], disabled: true, surface: "chat" })}${S.agentRow({ id: "cursor", name: "Cursor", command: "Not found on your PATH" })}
+    </div>`),
+  ])}
+  <p class="kit-caption" lang="zh-CN"><b>提供商设置。</b>账户、版本和路径用合成示例还原；随附参考仅用于本地核对。支持展开的 CLI 配置、权限、命令、自定义模型和推理强度都由共享设置控件组成。</p>
+`);
+</script>
+</body>
+</html>

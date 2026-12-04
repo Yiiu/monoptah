@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en" data-appearance="dark">
+<head>
+<meta charset="utf-8">
+<title>Tokens · Sprites</title>
+<script type="application/json" data-ryugi-tweaks>
+{"version":1,"controls":{"mode":{"type":"enum","label":"Mode","section":"Theme","default":"dark","options":["dark","light"]},"palette":{"type":"enum","label":"Palette","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"harbor","label":"Harbor"},{"value":"moss","label":"Moss"},{"value":"ember","label":"Ember"},{"value":"orchid","label":"Orchid"},{"value":"tidepool","label":"Tidepool"},{"value":"dune","label":"Dune"},{"value":"rosewood","label":"Rosewood"},{"value":"glacier","label":"Glacier"},{"value":"arcade","label":"Arcade"},{"value":"ink","label":"Ink"}]},"accent":{"type":"enum","label":"Accent","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"blue","label":"Blue"},{"value":"violet","label":"Violet"},{"value":"pink","label":"Pink"},{"value":"red","label":"Red"},{"value":"orange","label":"Orange"},{"value":"green","label":"Green"},{"value":"custom","label":"Custom"}]},"accentCustom":{"type":"color","label":"Custom accent","section":"Theme","default":"#e47fa6","options":["#4da3f5","#8b5cf6","#ec4899","#ef4444","#f59e0b","#10b981","#e47fa6"]},"hue":{"type":"range","label":"Hue","section":"Theme","default":240,"min":0,"max":360,"step":1},"saturation":{"type":"range","label":"Saturation","section":"Theme","default":0,"min":0,"max":100,"step":1},"darkLightness":{"type":"range","label":"Dark lightness","section":"Theme","default":9,"min":0,"max":30,"step":1},"glass":{"type":"boolean","label":"Glass","section":"Glass","default":true},"sidebarOpacity":{"type":"range","label":"Sidebar opacity","section":"Glass","default":85,"min":15,"max":100,"step":1},"desktop":{"type":"color","label":"Desktop behind glass","section":"Glass","default":"#080808"},"redlines":{"type":"boolean","label":"Redlines","section":"Annotations","default":false},"sources":{"type":"boolean","label":"Sources","section":"Annotations","default":false}}}
+</script>
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="../kit/kit.css">
+<script src="../kit/theme.js"></script>
+<script src="../kit/sprites.js"></script>
+<script src="../kit/kit.js"></script>
+<style>
+  section { margin-bottom: 30px; }
+  .row { display: grid; grid-template-columns: repeat(10, 1fr); gap: 8px; }
+  .cell { border-radius: 8px; background: rgba(var(--ink), 0.035); padding: 12px 6px 9px; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+  .poses { display: flex; gap: 10px; align-items: flex-end; }
+  .cell span { font: 400 10.5px/13px var(--font-mono); color: rgba(var(--ink), 0.55); }
+  .small { display: flex; gap: 6px; align-items: center; }
+  .swatches { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; font: 400 10.5px/13px var(--font-mono); color: rgba(var(--ink), 0.55); }
+  .swatches > span { display: inline-flex; align-items: center; gap: 6px; }
+  .swatches i { display: inline-block; width: 14px; height: 14px; border-radius: 4px; vertical-align: -3px; margin-right: 4px; }
+  .note { font-size: 12px; line-height: 18px; color: rgba(var(--ink), 0.6); margin: 0 0 10px; }
+</style>
+</head>
+<body class="kit-surface">
+<main id="board" class="kit-sheet"></main>
+<script>
+const S = window.KitSprites;
+const hex = (n) => "#" + n.toString(16).padStart(6, "0");
+
+kit.mount("#board", () => {
+  const mascotColors = ["rgba(var(--ink),.75)", "var(--fail)", "rgba(var(--ink),.45)"];
+  const mascots = S.mascot.rest.map((_, i) => `<div class="cell">
+      <div class="poses">${kit.sprite("mascot", i, mascotColors[0], 32, "rest")}${kit.sprite("mascot", i, mascotColors[0], 32, "talk")}</div>
+      <div class="small">${mascotColors.map((c) => kit.sprite("mascot", i, c, 12, "rest")).join("")}</div>
+      <span>#${i}</span></div>`).join("");
+  const projects = S.project.names.map((name, i) => {
+    const color = hex(S.project.colors[(i % (S.project.colors.length - 1)) + 1]);
+    return `<div class="cell">
+      <div class="poses">${kit.sprite("project", i, color, 32)}${kit.sprite("project", i, hex(S.project.colors[0]), 32)}</div>
+      <div class="small">${kit.sprite("project", i, color, 18)}${kit.sprite("project", i, color, 14)}</div>
+      <span>${name}</span></div>`;
+  }).join("");
+  const monoBase = [0xe8b583, 0x6f84a3, 0xe47fa6, 0x39c363, 0x459cf7, 0xb168d4, 0xf4bf25, 0x37beb4, 0xea603e, 0x8b949c];
+  const monos = S.mono.map((m, i) => `<div class="cell">
+      <div class="poses">${kit.sprite("mono", i, hex(monoBase[i]), 34, "rest")}${kit.sprite("mono", i, hex(monoBase[i]), 34, "talk")}</div>
+      <div class="small">${kit.sprite("mono", i, hex(monoBase[(i + 3) % 10]), 18, "rest")}${kit.sprite("mono", i, hex(monoBase[i]), 18, "rest", "needs-you")}</div>
+      <span>${m.name}</span></div>`).join("");
+  const examples = ["monoptah", "dino-rogue", "line-lab"].map((p) => {
+    const path = "C:/dev/" + p, color = S.projectColor(path);
+    return `<span>${kit.sprite("project", path, color, 18)} ${p} · ${S.project.names[S.pick("project", path)]} · ${color}</span>`;
+  }).join("");
+  return `
+  <header class="kit-sheet-head"><h1 class="kit-h1">Sprites</h1><span class="kit-meta">8×8 pixel faces, copied verbatim; kit.sprite(kind, name|index, colour, size, frame)</span></header>
+  <section><h2 class="kit-h2">Subagent mascots · transcript/mascot.rs:10 (rest), :53 (talk)</h2>
+    <p class="note">Picked by hashing the subagent name (mascot.rs:118). Rest and talk at 32 px; row size 12 px in ink 0.75 (running), --fail (failed), ink 0.45 (done).</p>
+    <div class="row">${mascots}</div></section>
+  <section><h2 class="kit-h2">Project sprites · project_settings.rs:24</h2>
+    <p class="note">Mascot from the folder-name hash, colour from the full-path hash, skipping the grey (project_appearance.rs:40, :48). Second pose column shows the grey #8b949c. Sizes 32, 18 (tree), 14.</p>
+    <div class="row">${projects}</div>
+    <div class="swatches" style="margin-top:12px">${S.project.colors.map((c) => `<span><i style="background:${hex(c)}"></i>${hex(c)}</span>`).join("")}</div>
+    <div class="swatches" style="margin-top:10px">${examples}</div></section>
+  <section><h2 class="kit-h2">Mono avatars · monos/sprites.json, shaded by monos/avatar.rs:48</h2>
+    <p class="note">Rest and talk at 34 px with shading, depth and eyes; small row shows another base colour and the needs-you badge.</p>
+    <div class="row">${monos}</div></section>
+  <p class="kit-caption" lang="zh-CN"><b>像素小怪物。</b>三套 8×8 精灵都是从源码原样复制：子代理行的小怪物（按名字哈希挑选，运行中在 rest/talk 两帧间切换）、项目图标（文件夹名哈希挑形象、完整路径哈希挑颜色）、Mono 头像（带明暗、立体和眼睛）。颜色只是示例，真实颜色由各自的规则决定。</p>`;
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en" data-appearance="dark">
+<head>
+<meta charset="utf-8">
+<title>Tokens · Colours</title>
+<script type="application/json" data-ryugi-tweaks>
+{"version":1,"controls":{"mode":{"type":"enum","label":"Mode","section":"Theme","default":"dark","options":["dark","light"]},"palette":{"type":"enum","label":"Palette","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"harbor","label":"Harbor"},{"value":"moss","label":"Moss"},{"value":"ember","label":"Ember"},{"value":"orchid","label":"Orchid"},{"value":"tidepool","label":"Tidepool"},{"value":"dune","label":"Dune"},{"value":"rosewood","label":"Rosewood"},{"value":"glacier","label":"Glacier"},{"value":"arcade","label":"Arcade"},{"value":"ink","label":"Ink"}]},"accent":{"type":"enum","label":"Accent","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"blue","label":"Blue"},{"value":"violet","label":"Violet"},{"value":"pink","label":"Pink"},{"value":"red","label":"Red"},{"value":"orange","label":"Orange"},{"value":"green","label":"Green"},{"value":"custom","label":"Custom"}]},"accentCustom":{"type":"color","label":"Custom accent","section":"Theme","default":"#e47fa6","options":["#4da3f5","#8b5cf6","#ec4899","#ef4444","#f59e0b","#10b981","#e47fa6"]},"hue":{"type":"range","label":"Hue","section":"Theme","default":240,"min":0,"max":360,"step":1},"saturation":{"type":"range","label":"Saturation","section":"Theme","default":0,"min":0,"max":100,"step":1},"darkLightness":{"type":"range","label":"Dark lightness","section":"Theme","default":9,"min":0,"max":30,"step":1},"glass":{"type":"boolean","label":"Glass","section":"Glass","default":true},"sidebarOpacity":{"type":"range","label":"Sidebar opacity","section":"Glass","default":85,"min":15,"max":100,"step":1},"desktop":{"type":"color","label":"Desktop behind glass","section":"Glass","default":"#080808"},"redlines":{"type":"boolean","label":"Redlines","section":"Annotations","default":false},"sources":{"type":"boolean","label":"Sources","section":"Annotations","default":false}}}
+</script>
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="../kit/kit.css">
+<script src="../kit/theme.js"></script>
+<script src="../kit/sprites.js"></script>
+<script src="../kit/kit.js"></script>
+<style>
+  .halves { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+  .half {
+    border-radius: 12px;
+    padding: 24px 24px 8px;
+    color: rgb(var(--ink));
+    background: linear-gradient(var(--shell), var(--shell)), var(--desktop);
+    border: 1px solid rgba(var(--ink), 0.1);
+  }
+  .half-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 18px; }
+  .half-head b { font-size: 16px; font-weight: 600; }
+  .group { margin-bottom: 22px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 14px; }
+  .sw { display: flex; gap: 10px; align-items: center; min-width: 0; height: 40px; }
+  .chip {
+    width: 44px; height: 32px; flex: none; border-radius: 6px;
+    box-shadow: inset 0 0 0 1px rgba(var(--ink), 0.12);
+  }
+  .chip.text { display: grid; place-items: center; font: 600 13px/1 var(--font-mono); box-shadow: inset 0 0 0 1px rgba(var(--ink), 0.08); }
+  .sw-t { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+  .sw-n { font: 500 11.5px/15px var(--font-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sw-v { font: 400 10.5px/13px var(--font-mono); color: rgba(var(--ink), 0.6); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sw-s { font-size: 10.5px; line-height: 13px; color: rgba(var(--ink), 0.42); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .params { font: 400 11px/16px var(--font-mono); color: rgba(var(--ink), 0.55); }
+</style>
+</head>
+<body class="kit-surface">
+<main id="board" class="kit-sheet"></main>
+<script>
+const GROUPS = [
+  ["Surfaces", ["--shell", "--background-base", "--pane", "--inset-pane", "--chrome", "--chrome-solid", "--rail", "--floating", "--frost", "--composer-fill", "--composer-border", "--composer-border-focus", "--selection", "--user-bubble", "--draft-bubble", "--draft-bubble-edge", "--tab", "--tab-hover", "--tab-selected", "--desktop"]],
+  ["Ink ramp · content(a)", "ink"],
+  ["Accent and actions", ["--accent", "--picked-accent", "--send", "--send-ink", "--send-off", "--send-off-ink", "--button-primary", "--button-primary-hover", "--button-primary-ink", "--button-danger", "--button-danger-hover"]],
+  ["Status", ["--warning", "--running", "--unread", "--success", "--danger", "--fail"]],
+  ["Permission levels", ["--perm-own", "--perm-ask", "--perm-accept-edits", "--perm-auto", "--perm-full"]],
+  ["Diff", ["--diff-add", "--diff-del", "--diff-add-ink", "--diff-del-ink", "--diff-add-bg", "--diff-del-bg", "--diff-add-gutter", "--diff-del-gutter"]],
+  ["Syntax", "syntax"],
+];
+// content(a) alphas the code uses, with one place each appears.
+const INK = [
+  [0.04, "--tab, draft bubble"], [0.05, "chrome wash theme.rs:471"], [0.06, "keycap fill search.rs:524"],
+  [0.07, "hover fill (theme.rs header)"], [0.08, "inline code markdown.rs:672"], [0.1, "tool pill conversation.rs:5049"],
+  [0.15, "tool pill hover conversation.rs:5051"], [0.2, "composer focus border theme.rs:401"], [0.35, "line numbers markdown.rs:1252"],
+  [0.45, "meta, clocks background_tasks.rs:192"], [0.5, "icons, section labels theme.rs:489"], [0.55, "keycap text search.rs:526"],
+  [0.6, "modal body modal.rs:163"], [1, "body text"],
+];
+const S = window.KitTheme.SOURCES;
+const short = (v) => v.replace(/^rgba\((\d+), (\d+), (\d+), ([\d.]+)\)$/, "rgba($1,$2,$3,$4)");
+
+function swatch(name, vals, label) {
+  const v = vals[name];
+  const src = S[name] || "";
+  return `<div class="sw"><span class="chip" style="background:var(${name})"></span><span class="sw-t"><span class="sw-n">${label || name}</span><span class="sw-v">${kit.esc(short(v))}</span><span class="sw-s">${kit.esc(src)}</span></span></div>`;
+}
+function inkSwatch(a, use, vals) {
+  const t = vals["--ink"];
+  return `<div class="sw"><span class="chip" style="background:rgba(var(--ink),${a})"></span><span class="sw-t"><span class="sw-n">content(${a})</span><span class="sw-v">rgba(${t.replace(/ /g, "")},${a})</span><span class="sw-s">${kit.esc(use)}</span></span></div>`;
+}
+function syntaxSwatch(key, vals) {
+  const name = "--syntax-" + key;
+  return `<div class="sw"><span class="chip text" style="color:var(${name});background:rgba(var(--ink),0.04)">Ab</span><span class="sw-t"><span class="sw-n">${name}</span><span class="sw-v">${vals[name]}</span><span class="sw-s">${kit.esc(S[name])}</span></span></div>`;
+}
+function half(mode) {
+  const vals = kit.vars({ mode });
+  const groups = GROUPS.map(([title, names]) => {
+    let cells;
+    if (names === "ink") cells = INK.map(([a, use]) => inkSwatch(a, use, vals)).join("");
+    else if (names === "syntax") cells = KitTheme.SYNTAX_KEYS.map((k) => syntaxSwatch(k, vals)).join("");
+    else cells = names.map((n) => swatch(n, vals)).join("");
+    return `<section class="group"><h2 class="kit-h2">${title}</h2><div class="grid">${cells}</div></section>`;
+  }).join("");
+  const glass = vals["--glass"] === "1" ? "glass on" : "opaque";
+  return `<div class="half" data-kit-mode="${mode}"><div class="half-head"><b>${mode === "dark" ? "Dark" : "Light"}</b><span class="params">${glass} · ink ${vals["--ink-color"]} · accent ${vals["--accent"]}</span></div>${groups}</div>`;
+}
+
+kit.mount("#board", () => {
+  const v = kit.values();
+  const accent = v.accent === "custom" ? v.accentCustom : v.accent;
+  const fromPalette = v.palette !== "default" && Number(v.hue) === 240 && Number(v.saturation) === 0 && Number(v.darkLightness) === 9;
+  return `
+  <header class="kit-sheet-head"><h1 class="kit-h1">Colours</h1>
+    <span class="kit-meta">palette ${kit.esc(v.palette)} · accent ${kit.esc(accent)} · ${fromPalette ? "hue, saturation and lightness from the palette" : `hue ${v.hue} · saturation ${v.saturation} · dark lightness ${v.darkLightness}`} · sidebar opacity ${v.sidebarOpacity}</span></header>
+  <div class="halves">${half("dark")}${half("light")}</div>
+  <p class="kit-caption" lang="zh-CN"><b>颜色令牌。</b>左暗右亮，每个色块都由 kit/theme.js 按当前参数实时计算（移植自 theme.rs 的 configure_project 与 settings/palettes.rs），不是手写色值；名称下方是计算值和 Rust 源位置。半透明令牌画在“窗口表面”（--shell 叠在 --desktop 上）之上，和 App 里看到的一致。切换 Palette 时，色相/饱和度/亮度保持默认（240/0/9）就使用该配色自己的表面色，和设置页选配色的行为相同。</p>`;
+});
+</script>
+</body>
+</html>

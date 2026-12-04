@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en" data-appearance="dark">
+<head>
+<meta charset="utf-8">
+<title>Tokens · Sizes, spacing, radii</title>
+<script type="application/json" data-ryugi-tweaks>
+{"version":1,"controls":{"mode":{"type":"enum","label":"Mode","section":"Theme","default":"dark","options":["dark","light"]},"palette":{"type":"enum","label":"Palette","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"harbor","label":"Harbor"},{"value":"moss","label":"Moss"},{"value":"ember","label":"Ember"},{"value":"orchid","label":"Orchid"},{"value":"tidepool","label":"Tidepool"},{"value":"dune","label":"Dune"},{"value":"rosewood","label":"Rosewood"},{"value":"glacier","label":"Glacier"},{"value":"arcade","label":"Arcade"},{"value":"ink","label":"Ink"}]},"accent":{"type":"enum","label":"Accent","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"blue","label":"Blue"},{"value":"violet","label":"Violet"},{"value":"pink","label":"Pink"},{"value":"red","label":"Red"},{"value":"orange","label":"Orange"},{"value":"green","label":"Green"},{"value":"custom","label":"Custom"}]},"accentCustom":{"type":"color","label":"Custom accent","section":"Theme","default":"#e47fa6","options":["#4da3f5","#8b5cf6","#ec4899","#ef4444","#f59e0b","#10b981","#e47fa6"]},"hue":{"type":"range","label":"Hue","section":"Theme","default":240,"min":0,"max":360,"step":1},"saturation":{"type":"range","label":"Saturation","section":"Theme","default":0,"min":0,"max":100,"step":1},"darkLightness":{"type":"range","label":"Dark lightness","section":"Theme","default":9,"min":0,"max":30,"step":1},"glass":{"type":"boolean","label":"Glass","section":"Glass","default":true},"sidebarOpacity":{"type":"range","label":"Sidebar opacity","section":"Glass","default":85,"min":15,"max":100,"step":1},"desktop":{"type":"color","label":"Desktop behind glass","section":"Glass","default":"#080808"},"redlines":{"type":"boolean","label":"Redlines","section":"Annotations","default":false},"sources":{"type":"boolean","label":"Sources","section":"Annotations","default":false}}}
+</script>
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="../kit/kit.css">
+<script src="../kit/theme.js"></script>
+<script src="../kit/sprites.js"></script>
+<script src="../kit/kit.js"></script>
+<style>
+  section { margin-bottom: 30px; }
+  .bars { display: flex; flex-direction: column; gap: 10px; }
+  .bar-row { display: grid; grid-template-columns: 210px 1fr; gap: 16px; align-items: center; }
+  .label { font-size: 12.5px; line-height: 16px; }
+  .label b { font-weight: 600; }
+  .label .kit-src { display: block; }
+  .bar { position: relative; height: 22px; border-radius: 4px; background: rgba(var(--accent-rgb), 0.22); box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.6); }
+  .bar span { position: absolute; left: 8px; top: 3px; font: 500 11px/16px var(--font-mono); color: rgb(var(--ink)); white-space: nowrap; }
+  .range { position: relative; height: 22px; }
+  .range i { position: absolute; top: 0; height: 22px; border-radius: 4px; }
+  .range .min { background: rgba(var(--ink), 0.10); }
+  .range .def { background: rgba(var(--accent-rgb), 0.28); box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.7); }
+  .range .max { background: transparent; box-shadow: inset 0 0 0 1px rgba(var(--ink), 0.3); }
+  .range span { position: absolute; top: 26px; font: 400 10.5px/14px var(--font-mono); color: rgba(var(--ink), 0.6); transform: translateX(-100%); }
+  .heights { display: flex; flex-wrap: wrap; gap: 26px; align-items: flex-end; }
+  .h-item { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+  .h-box { width: 120px; background: rgba(var(--accent-rgb), 0.22); box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.6); border-radius: 3px; display: grid; place-items: center; font: 500 11px/1 var(--font-mono); }
+  .tiles, .buttons, .radii { display: flex; flex-wrap: wrap; gap: 28px; align-items: flex-start; }
+  .buttons .item > .shape { margin-top: calc(32px - var(--h)); }
+  .radii { gap: 16px; }
+  .radii .item { width: 116px; }
+  .radii .cap { overflow-wrap: anywhere; }
+  .tiles .item > .shape { margin-top: calc(60px - var(--h3)); }
+  .item { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+  .shape { background: rgba(var(--ink), 0.1); box-shadow: inset 0 0 0 1px rgba(var(--ink), 0.22); display: grid; place-items: center; font: 500 10.5px/1 var(--font-mono); color: rgba(var(--ink), 0.75); }
+  .radius { width: 64px; height: 64px; background: rgba(var(--accent-rgb), 0.18); box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.75); }
+  .scale { display: flex; gap: 18px; align-items: flex-start; flex-wrap: wrap; }
+  .scale .tick { background: rgba(var(--accent-rgb), 0.75); height: 10px; border-radius: 1px; }
+  .cap { font-size: 11.5px; line-height: 15px; }
+  .cap .kit-src { display: block; }
+</style>
+</head>
+<body class="kit-surface">
+<main id="board" class="kit-sheet"></main>
+<script>
+const src = (s) => `<span class="kit-src">${s}</span>`;
+const WIDTHS = [
+  ["Conversation column", 832, "COLUMN", "theme.rs:8"],
+  ["Sidebar (default width)", 260, "sidebar_width", "workspace.rs:502"],
+  ["Right panel (default)", 288, "right_panel::WIDTH_DEFAULT", "right_panel.rs:26"],
+  ["Modal card", 360, "modal::card()", "modal.rs:135"],
+  ["Title tab, max", 224, "TITLE_TAB_MAX_WIDTH", "theme.rs:15"],
+  ["Menu, min width", 160, "MENU_MIN_WIDTH", "popover.rs:1059"],
+];
+const HEIGHTS = [
+  ["Title bar", 40, "TITLE_BAR_HEIGHT", "theme.rs:13"],
+  ["Pane header", 36, "PANE_HEADER_HEIGHT", "theme.rs:16"],
+  ["Footer (rounded / boxy)", 30, "footer_row, 28 inside boxy", "shell/layout.rs:836"],
+  ["Tab plate", 27, "TAB_PLATE_HEIGHT, r6", "theme.rs:18"],
+];
+const TILES = [
+  ["Activity tile", 22, 18, 5, "ACTIVITY_TILE", "tab_tile.rs:482"],
+  ["Title-tab tile", 24, 20, 5, "TAB_TILE", "tab_tile.rs:42"],
+  ["Sidebar tile", 16, 14, 4, "SIDEBAR_TILE", "tab_tile.rs:48"],
+];
+const BUTTONS = [
+  ["Footer button", 0, 20, 999, "h20, pill (r6 boxy)", "theme.rs:684"],
+  ["Chrome button", 24, 24, 6, "24 square, r6", "theme.rs:625"],
+  ["Send button", 26, 26, 999, "26 round", "composer_box.rs:81"],
+  ["Tool pill", 0, 26, 6, "h26, px6, r6", "conversation.rs:5042"],
+  ["Modal button", 0, 32, 9, "h32, px14, r9", "modal.rs:186"],
+  ["Keycap", 18, 18, 5, "min 18, h18, r5", "search.rs:516"],
+  ["Toggle", 36, 20, 999, "36 × 20", "settings/widgets.rs:424"],
+];
+const RADII = [
+  [4, "rounded_sm · sidebar tile, settings widgets", "settings/widgets.rs:116"],
+  [5, "tiles, keycap", "tab_tile.rs:45"],
+  [6, "rounded_md · tab plate, chrome button, inline code", "theme.rs:421"],
+  [8, "rounded_lg", "gpui-pre-macros styles.rs"],
+  [9, "modal buttons", "modal.rs:188"],
+  [10, "rounded main card", "shell/layout.rs:19"],
+  [12, "composer, popover", "composer_box.rs:6 · popover.rs:288"],
+  [16, "modal card", "modal.rs:14"],
+];
+const SPACING = [
+  [4, "gap_1 · 1 unit (0.25rem)"], [6, "INSET_PANE_GUTTER, p_1p5"], [8, "gap_2, px_2, TAB_TILE_GAP"], [12, "px_3"], [20, "modal card padding"], [23, "COLUMN_PAD"],
+];
+
+kit.mount("#board", () => {
+  const scale = 1;
+  const widths = WIDTHS.map(([name, w, what, s]) => `<div class="bar-row"><div class="label"><b>${name}</b> · ${what}${src(s)}</div><div class="bar" data-spec="w ${w}" data-src="${s}" style="width:${w * scale}px"><span>${w}</span></div></div>`).join("");
+  const right = `<div class="bar-row"><div class="label"><b>Right panel range</b> · min 220 · default 288 · max 640${src("right_panel.rs:24-26")}</div>
+    <div class="range" style="height:40px"><i class="max" style="left:0;width:640px"></i><i class="def" style="left:0;width:288px"></i><i class="min" style="left:0;width:220px"></i>
+      <span style="left:220px">220</span><span style="left:288px;top:-16px">288</span><span style="left:640px">640</span></div></div>`;
+  const pad = `<div class="bar-row"><div class="label"><b>Column padding</b> · COLUMN_PAD each side${src("theme.rs:12")}</div>
+    <div style="display:flex;width:832px;height:22px;border-radius:4px;box-shadow:inset 0 0 0 1px rgba(var(--ink),.3)"><i style="width:23px;background:color-mix(in srgb,var(--warning) 35%,transparent)" data-spec="23"></i><i style="flex:1"></i><i style="width:23px;background:color-mix(in srgb,var(--warning) 35%,transparent)"></i></div></div>`;
+  const heights = HEIGHTS.map(([name, h, what, s]) => `<div class="h-item"><div class="h-box" style="height:${h}px" data-spec="h ${h}" data-src="${s}">${h}</div><div class="cap"><b>${name}</b><br>${what}${src(s)}</div></div>`).join("");
+  const tiles = TILES.map(([name, w, h, r, what, s]) => `<div class="item"><div class="shape" style="--h3:${h * 3}px;width:${w * 3}px;height:${h * 3}px;border-radius:${r * 3}px" data-spec="${w}×${h} · r${r}" data-src="${s}">${w}×${h}</div><div style="display:flex;gap:10px;align-items:center"><span class="shape" style="width:${w}px;height:${h}px;border-radius:${r}px"></span><span class="cap"><b>${name}</b> · r${r}<br>${what}${src(s)}</span></div></div>`).join("");
+  const buttons = BUTTONS.map(([name, w, h, r, what, s]) => `<div class="item"><div class="shape" style="--h:${h}px;${w ? `width:${w}px;` : "padding:0 10px;"}height:${h}px;border-radius:${r}px" data-spec="${what}" data-src="${s}">${w ? "" : "Label"}</div><div class="cap"><b>${name}</b><br>${what}${src(s)}</div></div>`).join("");
+  const radii = RADII.map(([r, what, s]) => `<div class="item"><div class="radius" style="border-radius:${r}px" data-spec="r ${r}" data-src="${s}"></div><div class="cap"><b>r ${r}</b><br>${what}${src(s)}</div></div>`).join("");
+  const spacing = SPACING.map(([v, what]) => `<div class="item"><div class="tick" style="width:${v}px" data-spec="${v}"></div><div class="cap" style="max-width:130px"><b>${v}</b><br>${what}</div></div>`).join("");
+  return `
+  <header class="kit-sheet-head"><h1 class="kit-h1">Sizes, spacing, radii</h1><span class="kit-meta">1:1 at 100% interface scale; tiles also at 3×</span></header>
+  <section><h2 class="kit-h2">Widths</h2><div class="bars">${widths}${right}${pad}</div></section>
+  <section><h2 class="kit-h2">Bar heights</h2><div class="heights">${heights}</div></section>
+  <section><h2 class="kit-h2">Tiles</h2><div class="tiles">${tiles}</div></section>
+  <section><h2 class="kit-h2">Buttons and controls</h2><div class="buttons">${buttons}</div></section>
+  <section><h2 class="kit-h2">Radii</h2><div class="radii">${radii}</div></section>
+  <section><h2 class="kit-h2">Spacing steps</h2><div class="scale">${spacing}</div>
+    <p class="kit-src" style="margin:10px 0 0">GPUI spacing unit = 4px (0.25rem, rem 16); radius scale sm 4 · md 6 · lg 8 · xl 12 · 2xl 16 (gpui-pre-macros 0.3.9 src/styles.rs:1228)</p></section>
+  <p class="kit-caption" lang="zh-CN"><b>尺寸、间距、圆角。</b>所有数值都是 Rust 常量或组件里写死的 px，按 1:1 画出（色块小的同时给出 3 倍图）。GPUI 的 rounded_md 等于 6px、rounded_lg 等于 8px、间距单位 1 = 4px，来自 gpui-pre-macros。打开 Redlines / Sources 参数可在每个图形上看到尺寸和源位置。</p>`;
+});
+</script>
+</body>
+</html>

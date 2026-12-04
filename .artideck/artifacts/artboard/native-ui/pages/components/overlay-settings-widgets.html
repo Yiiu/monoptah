@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en" data-appearance="dark">
+<head>
+<meta charset="utf-8">
+<title>Components · settings-widgets</title>
+<script type="application/json" data-ryugi-tweaks>
+{"version":1,"controls":{"mode":{"type":"enum","label":"Mode","section":"Theme","default":"dark","options":["dark","light"]},"palette":{"type":"enum","label":"Palette","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"harbor","label":"Harbor"},{"value":"moss","label":"Moss"},{"value":"ember","label":"Ember"},{"value":"orchid","label":"Orchid"},{"value":"tidepool","label":"Tidepool"},{"value":"dune","label":"Dune"},{"value":"rosewood","label":"Rosewood"},{"value":"glacier","label":"Glacier"},{"value":"arcade","label":"Arcade"},{"value":"ink","label":"Ink"}]},"accent":{"type":"enum","label":"Accent","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"blue","label":"Blue"},{"value":"violet","label":"Violet"},{"value":"pink","label":"Pink"},{"value":"red","label":"Red"},{"value":"orange","label":"Orange"},{"value":"green","label":"Green"},{"value":"custom","label":"Custom"}]},"accentCustom":{"type":"color","label":"Custom accent","section":"Theme","default":"#e47fa6","options":["#4da3f5","#8b5cf6","#ec4899","#ef4444","#f59e0b","#10b981","#e47fa6"]},"hue":{"type":"range","label":"Hue","section":"Theme","default":240,"min":0,"max":360,"step":1},"saturation":{"type":"range","label":"Saturation","section":"Theme","default":0,"min":0,"max":100,"step":1},"darkLightness":{"type":"range","label":"Dark lightness","section":"Theme","default":9,"min":0,"max":30,"step":1},"glass":{"type":"boolean","label":"Glass","section":"Glass","default":true},"sidebarOpacity":{"type":"range","label":"Sidebar opacity","section":"Glass","default":85,"min":15,"max":100,"step":1},"desktop":{"type":"color","label":"Desktop behind glass","section":"Glass","default":"#080808"},"redlines":{"type":"boolean","label":"Redlines","section":"Annotations","default":false},"sources":{"type":"boolean","label":"Sources","section":"Annotations","default":false}}}
+</script>
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="../kit/kit.css">
+<link rel="stylesheet" href="../kit/c/overlay.css">
+<script src="../kit/theme.js"></script>
+<script src="../kit/sprites.js"></script>
+<script src="../kit/kit.js"></script>
+<script src="../kit/c/overlay.js"></script>
+</head>
+<body class="kit-surface">
+<main id="board" class="kit-sheet"></main>
+<script>
+const O = kit.c.overlay;
+const { sample, section, heading } = O.sheet;
+const S = O.st;
+const strip = (items, width = 370) => `<div class="ovb-settings-stage ovb-control-strip" style="width:${width}px">${items.join("")}</div>`;
+const fieldCard = (rows, width = 500) => `<div class="ovb-settings-stage st" style="width:${width}px;padding:16px">${rows.join("")}</div>`;
+const toggle = (title, on, disabled) => S.row(title, null, S.toggle(on, disabled));
+const times = Array.from({ length: 10 }, (_, i) => `${String(Math.floor(i / 2)).padStart(2, "0")}:${i % 2 ? "30" : "00"}`);
+kit.mount("#board", () => `
+  ${heading("Settings widgets", "settings/widgets.rs · settings/mod.rs · input.rs")}
+  ${section("Toggle, segmented control and slider", [
+    sample("On and off", strip([S.toggle(true), S.toggle(false)]), "ref-settings-widgets-crop"),
+    sample("Disabled · on and off", `<div data-kit-mode="light">${strip([S.toggle(true, true), S.toggle(false, true)])}</div>`, "ref-light-settings-appearance · disabled glass"),
+    sample("Selected / hover / idle", strip([S.segmented(["Classic", "Focused", "Tree"], "Focused", { hover: "Tree" })]), "ref-settings-appearance-layout-defaults-crop"),
+    sample("Slider · hover", strip([S.slider(2 / 3, "240°", { hover: true })]), "ref-settings-slider-hover-crop"),
+    sample("Slider · disabled", `<div data-kit-mode="light">${strip([S.slider(.3, "9%", { disabled: true })])}</div>`, "ref-light-settings-appearance"),
+    sample("Radio levels · five choices", strip([S.levels(["Low", "Medium", "High", "Extra High", "Max"], "High")], 430), "ref-settings-providers-agent-expanded-crop"),
+  ])}
+  ${section("Select and filter cases", [
+    sample("Closed and open anchors", strip([S.select("04:00", { w: 96 }), S.select("04:00", { w: 96, open: true })]), "ref-settings-select-open-crop"),
+    sample("Search, keyboard highlight and current value", S.selectList(times, "04:00", { filter: true, active: 0, hover: 2 }), "ref-settings-select-open-crop"),
+    sample("Filtered to zero results", S.selectList([], "", { filter: true, query: "13:79" })),
+  ])}
+  ${section("Cards, rows and status", [
+    sample("Group heading, standard and stacked rows", fieldCard([S.group({
+      title: "Workspace", desc: "Set defaults for this device.", first: true, action: S.btn("Refresh", { icon: "rotate-ccw" }),
+      rows: [toggle("Word wrap", true), toggle("Tab animations", false), S.row("Default project", "Use this project in new windows.", S.select("monoptah"), { stacked: true })],
+    })]), "ref-settings-widgets-crop · row rhythm"),
+    sample("Reveal flash", fieldCard([S.group({ title: "Composer", first: true, flash: true, rows: [
+      S.row("Autocorrect", "Spell check and autocorrect prompts.", S.toggle(false), { flash: true }),
+    ] })])),
+    sample("Status · verification, badge, chip, tile", fieldCard([
+      `<div class="ovb-control-strip">${S.badge("Ready", "var(--success)", "check")}${S.badge("Needs setup", "var(--warning)")}${S.chip("main")}${S.tile("terminal", "var(--accent)", 24)}${S.saved()}</div>`,
+      S.status("var(--success)", [["Auto-detected", false], ["C:/Tools/codex.exe", true]]),
+    ]), "ref-settings-providers-agent-expanded-crop · Auto-detected"),
+    sample("Buttons, icon actions and checkboxes", strip([
+      S.btn("Refresh", { icon: "rotate-ccw", hover: true }), S.btn("Save", { primary: true }), S.btn("Remove", { danger: true }),
+      S.btn("Testing…", { disabled: true }), S.iconAction("folder", { hover: true }), S.iconAction("rotate-ccw", { disabled: true }),
+      S.checkbox(false), S.checkbox(true), S.checkbox(true, true),
+    ], 530)),
+  ])}
+  ${section("Field layouts and validation", [
+    sample("Command field · auto-detected", fieldCard([S.field("Command", null, [
+      `<div style="display:flex;gap:8px">${S.textBox({ placeholder: "claude", mono: true })}${S.iconAction("folder")}${S.iconAction("rotate-ccw")}</div>`,
+      S.status("var(--success)", [["Auto-detected", false], ["C:/Tools/claude.exe", true]]),
+    ])]), "ref-settings-providers-agent-expanded-crop"),
+    sample("Secret, selection and read-only", fieldCard([
+      S.field("API token", "Masked", S.textBox({ value: "example-value", secret: true })),
+      S.field("Profile", "Selected text", S.textBox({ value: "local-dev", focused: true, sel: [0, 9] })),
+      S.field("Executable", "Read-only", S.textBox({ value: "C:/Tools/codex.exe", mono: true, readOnly: true })),
+    ])),
+    sample("Textarea, validation error, help", fieldCard([S.field("Arguments", null, [
+      S.textArea({ value: "--profile\nworkspace", mono: true, bad: true }),
+      S.fieldError("Choose an installed profile."), S.help("One argument per line."),
+    ])])),
+    sample("Banner, skeleton and environment rows", fieldCard([
+      S.banner("circle-alert", "var(--warning)", "rgb(var(--ink))", "The configured executable could not be found.", S.btn("Locate")),
+      S.skeleton(), S.env([{ k: "MONOCODE_NATIVE_DATA_DIR", v: "C:/Temp/monoptah-dev" }, { k: "API_TOKEN", v: "••••••••", note: "Hidden" }]),
+    ])),
+    sample("Code-copy row", fieldCard([S.code("terminal", "Command", S.iconAction("copy", { side: 20 }), "codex app-server")])),
+  ])}
+  <p class="kit-caption" lang="zh-CN"><b>设置控件。</b>按原控件尺寸展示，包含禁用、键盘选中、字段验证和加载。真实画面用来核对开关、分段、下拉、滑块和行间距，源码变体另外标注。</p>
+`);
+</script>
+</body>
+</html>

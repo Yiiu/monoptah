@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en" data-appearance="dark">
+<head>
+<meta charset="utf-8">
+<title>Shell · Window frame and title tabs</title>
+<script type="application/json" data-ryugi-tweaks>
+{"version":1,"controls":{"mode":{"type":"enum","label":"Mode","section":"Theme","default":"dark","options":["dark","light"]},"palette":{"type":"enum","label":"Palette","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"harbor","label":"Harbor"},{"value":"moss","label":"Moss"},{"value":"ember","label":"Ember"},{"value":"orchid","label":"Orchid"},{"value":"tidepool","label":"Tidepool"},{"value":"dune","label":"Dune"},{"value":"rosewood","label":"Rosewood"},{"value":"glacier","label":"Glacier"},{"value":"arcade","label":"Arcade"},{"value":"ink","label":"Ink"}]},"accent":{"type":"enum","label":"Accent","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"blue","label":"Blue"},{"value":"violet","label":"Violet"},{"value":"pink","label":"Pink"},{"value":"red","label":"Red"},{"value":"orange","label":"Orange"},{"value":"green","label":"Green"},{"value":"custom","label":"Custom"}]},"accentCustom":{"type":"color","label":"Custom accent","section":"Theme","default":"#e47fa6","options":["#4da3f5","#8b5cf6","#ec4899","#ef4444","#f59e0b","#10b981","#e47fa6"]},"hue":{"type":"range","label":"Hue","section":"Theme","default":240,"min":0,"max":360,"step":1},"saturation":{"type":"range","label":"Saturation","section":"Theme","default":0,"min":0,"max":100,"step":1},"darkLightness":{"type":"range","label":"Dark lightness","section":"Theme","default":9,"min":0,"max":30,"step":1},"glass":{"type":"boolean","label":"Glass","section":"Glass","default":true},"sidebarOpacity":{"type":"range","label":"Sidebar opacity","section":"Glass","default":85,"min":15,"max":100,"step":1},"desktop":{"type":"color","label":"Desktop behind glass","section":"Glass","default":"#080808"},"redlines":{"type":"boolean","label":"Redlines","section":"Annotations","default":false},"sources":{"type":"boolean","label":"Sources","section":"Annotations","default":false}}}
+</script>
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="../kit/kit.css">
+<link rel="stylesheet" href="../kit/c/shell.css">
+<script src="../kit/theme.js"></script>
+<script src="../kit/sprites.js"></script>
+<script src="../kit/kit.js"></script>
+<script src="../kit/c/shell.js"></script>
+<style>
+.window-sample { width: max-content; }
+.window-chat { width: min(100% - 64px, 832px); margin: 42px auto 0; font: 400 14px/22px var(--font-ui); }
+.window-chat .question { margin: 0 0 22px auto; width: fit-content; max-width: 100%; padding: 8px 12px; border-radius: 18px; background: var(--user-bubble); }
+.window-chat .reply { margin: 0 0 16px; }
+.window-caption { padding-top: 3px; }
+.window-demo { display: flex; align-items: center; }
+</style>
+</head>
+<body class="kit-surface">
+<main id="board" class="kit-sheet"></main>
+<script>
+const S = kit.c.shell;
+const noCap = '<span class="sh-nocap">from code, no capture yet</span>';
+const title = "Fix Windows checkpoint tests";
+const tab = { title, provider: "codex" };
+const rows = [
+  { title, provider: "codex", age: "2m", st: "selected" },
+  { title: "Review search indexing", provider: "claude", age: "24m" },
+];
+const tabs = { tabs: [{ ...tab, width: 208, st: "selected", fade: true }, { kind: "search", title: "Search", width: 140 }] };
+const chat = `<div class="window-chat"><p class="question">Which checkpoint tests cover paths with spaces?</p><p class="reply">The restore suite covers paths with spaces. I found two cases in the Windows runner.</p></div>`;
+const explorer = S.explorerToolbar() + S.explorerRoot("monoptah") + [
+  { name: "crates", dir: true },
+  { name: "docs", dir: true, open: true, st: "selected" },
+  { name: "native", dir: true, depth: 1 },
+  { name: "README.md", depth: 1 },
+].map(S.explorerRow).join("");
+function shell(layout, style, platform = "windows", panels = true) {
+  const sidebar = layout === "tree"
+    ? S.treeSidebar({ projects: S.treeProject({ name: "monoptah", st: "selected" }) + rows.map((r, i) => S.treeSession({ ...r, last: i === rows.length - 1 })).join("") })
+    : S.focusedSidebar({
+      nav: [{ label: "Today" }, { label: "New", trailing: "Ctrl+T" }, { label: "Inbox" }, { label: "Notes", trailing: 0 }, { label: "Automations" }, { label: "Contributors" }],
+      sessions: [{ title: "Today", rows, filter: true }],
+    });
+  return S.frame({
+    w: 1192, h: layout === "tree" ? 365 : 496,
+    layout, style, platform, sidebar: panels ? sidebar : false, sidebarWidth: 260,
+    right: panels ? explorer : false, rightWidth: 328, tabs, main: chat,
+    corner: { stat: ["42", "6"], label: false, dot: true },
+  });
+}
+function frame(label, capture, layout, style, platform, panels) {
+  return `<div class="sh-cell"><div class="kit-desktop window-sample">${shell(layout, style, platform, panels)}</div>
+    <span class="sh-state"><b>${label}</b><span class="kit-src window-caption">${capture}</span></span></div>`;
+}
+function demo(html, label, capture) {
+  return `<div class="sh-cell"><div class="sh-stage pane pad window-demo">${html}</div><span class="sh-state"><b>${label}</b><span class="kit-src">${capture}</span></span></div>`;
+}
+const tabsDemo = [
+  demo(S.titleTab(tab), "Inactive", "ref-title-bar-crop"),
+  demo(S.titleTab({ ...tab, st: "hover", closeHover: true }), "Hover and close hover", "ref-title-tabs-hover-crop"),
+  demo(S.titleTab({ ...tab, st: "selected" }), "Selected", "ref-title-bar-crop"),
+  demo(S.titleTab({ ...tab, width: 142, fade: true }), "Compressed label", "shell.rs:9218"),
+  demo(S.titleTab({ ...tab, width: 35 }), "Tile only", "shell/title_tabs.rs"),
+  demo(S.titleTab({ kind: "search", title: "Search", width: 140 }), "Search", "ref-title-bar-crop"),
+  demo(S.titleTab({ ...tab, draft: true, width: 170 }), `Saved draft ${noCap}`, "shell.rs:9218"),
+  demo(S.titleTab({ ...tab, insert: "before", width: 170 }), `Drag insertion ${noCap}`, "shell/title_tabs.rs"),
+  demo(S.titleTab({ ...tab, panes: ["claude", "codex"], width: 172 }), `Split tab ${noCap}`, "tab_tile.rs"),
+  demo(S.titleTab({ ...tab, running: 0.38, width: 172 }), `Running tile ${noCap}`, "session_mark.rs:198"),
+  demo(S.titleTab({ ...tab, badge: { color: "var(--unread)" }, width: 172 }), `Unread tile ${noCap}`, "session_mark.rs:198"),
+  demo(S.newTab("hover"), "New tab hover", "shell.rs:9556"),
+].join("");
+const cards = [{ provider: "claude" }, { provider: "codex" }, { icon: "search" }, { icon: "file-script" }];
+const pinned = demo(S.pinnedDeck({ cards: cards.slice(0, 3), selected: 1 }), `Fanned pinned tabs ${noCap}`, "shell/pinned_tabs.rs:358") +
+  demo(S.pinnedDeck({ cards, selected: 0 }), `Stacked pins ${noCap}`, "shell/pinned_tabs.rs:358") +
+  demo(S.pinnedDeck({ cards, fanned: true, hovered: 1 }), `Fanned on hover ${noCap}`, "shell/pinned_tabs.rs:358");
+kit.mount("#board", () => `
+  <header class="kit-sheet-head"><h1 class="kit-h1">Window frame and title tabs</h1><span class="kit-meta">Window chrome, workspace inset and tab states</span></header>
+  <section class="sh-section"><h2 class="kit-h2">Windows · Boxy</h2><div class="sh-grid">
+  ${frame("Focused · Boxy", "ref-chat-charts-bottom.png", "focused", "boxy")}
+  ${frame("Tree · Boxy", "ref-shell-tree-boxy-session.png", "tree", "boxy")}
+  </div></section>
+  <section class="sh-section"><h2 class="kit-h2">Windows · Rounded</h2><div class="sh-grid">
+  ${frame("Focused · Rounded", "ref-shell-focused-rounded.png", "focused", "rounded")}
+  ${frame("Tree · Rounded", "ref-shell-tree-rounded.png", "tree", "rounded")}
+  </div></section>
+  <section class="sh-section"><h2 class="kit-h2">macOS title bar</h2>
+  ${frame(`Traffic lights and hidden sidebars ${noCap}`, "traffic_lights.rs:16 · shell/layout.rs:239", "tree", "rounded", "macos", false)}</section>
+  <section class="sh-section"><h2 class="kit-h2">Title tab states</h2><div class="sh-grid">${tabsDemo}</div></section>
+  <section class="sh-section"><h2 class="kit-h2">Pinned tabs</h2><div class="sh-grid">${pinned}</div></section>
+  <p class="kit-caption" lang="zh-CN">窗体按截图的 1× 组件尺寸绘制。示例缩窄了窗体、减少了标签和内容行。Boxy 在布局边沿分隔窗格，Rounded 将对话和项目面板放入圆角 10px 的工作区。macOS 左侧窗口按钮、固定与拖动标签、运行和未读图块按相应源码绘制。</p>`);
+</script>
+</body>
+</html>

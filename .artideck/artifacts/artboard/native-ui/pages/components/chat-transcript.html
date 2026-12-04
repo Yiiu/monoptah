@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en" data-appearance="dark">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="../kit/icons/monocode.png">
+<title>Chat · Special transcript rows</title>
+<script type="application/json" data-ryugi-tweaks>
+{"version":1,"controls":{"mode":{"type":"enum","label":"Mode","section":"Theme","default":"dark","options":["dark","light"]},"palette":{"type":"enum","label":"Palette","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"harbor","label":"Harbor"},{"value":"moss","label":"Moss"},{"value":"ember","label":"Ember"},{"value":"orchid","label":"Orchid"},{"value":"tidepool","label":"Tidepool"},{"value":"dune","label":"Dune"},{"value":"rosewood","label":"Rosewood"},{"value":"glacier","label":"Glacier"},{"value":"arcade","label":"Arcade"},{"value":"ink","label":"Ink"}]},"accent":{"type":"enum","label":"Accent","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"blue","label":"Blue"},{"value":"violet","label":"Violet"},{"value":"pink","label":"Pink"},{"value":"red","label":"Red"},{"value":"orange","label":"Orange"},{"value":"green","label":"Green"},{"value":"custom","label":"Custom"}]},"accentCustom":{"type":"color","label":"Custom accent","section":"Theme","default":"#e47fa6","options":["#4da3f5","#8b5cf6","#ec4899","#ef4444","#f59e0b","#10b981","#e47fa6"]},"hue":{"type":"range","label":"Hue","section":"Theme","default":240,"min":0,"max":360,"step":1},"saturation":{"type":"range","label":"Saturation","section":"Theme","default":0,"min":0,"max":100,"step":1},"darkLightness":{"type":"range","label":"Dark lightness","section":"Theme","default":9,"min":0,"max":30,"step":1},"glass":{"type":"boolean","label":"Glass","section":"Glass","default":true},"sidebarOpacity":{"type":"range","label":"Sidebar opacity","section":"Glass","default":85,"min":15,"max":100,"step":1},"desktop":{"type":"color","label":"Desktop behind glass","section":"Glass","default":"#080808"},"redlines":{"type":"boolean","label":"Redlines","section":"Annotations","default":false},"sources":{"type":"boolean","label":"Sources","section":"Annotations","default":false}}}
+</script>
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="../kit/kit.css">
+<link rel="stylesheet" href="../kit/c/chat.css">
+<script src="../kit/theme.js"></script>
+<script src="../kit/sprites.js"></script>
+<script src="../kit/kit.js"></script>
+<script src="../kit/c/chat.js"></script>
+<style>
+  .two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .wide { max-width: 832px; }
+
+</style>
+</head>
+<body class="kit-surface">
+<main id="board" class="kit-sheet"></main>
+<script>
+const C = kit.c.chat;
+const fromSource = { nocap: true };
+
+const hookText = "The native-ui inventory changed. Refresh the spec index before marking the work complete.";
+const phases = [
+  { title: "Read the checkpoint tests", kind: "research", open: true, steps: [
+    { action: "Read", target: "crates/monocode-gpui/src/transcript.rs" },
+    { action: "Search", patterns: ["checkpoint", "worktree"] },
+  ] },
+  { title: "Ran the checkpoint tests", kind: "run" },
+];
+kit.mount("#board", () => `
+  <header class="kit-sheet-head"><h1 class="kit-h1">Chat · Special transcript rows</h1><span class="kit-meta">transcript.rs · transcript/tasks.rs · transcript/goal.rs</span></header>
+
+  ${C.section("Reasoning", "", `<div class="cc-grid two">
+    ${C.cell(C.reasoning({ summary: "Check which path is stored before the reset." }), "Collapsed · summary", fromSource)}
+    ${C.cell(C.reasoning({ live: true }), "Streaming · shimmer", fromSource)}
+    ${C.cell(C.reasoning({ open: true, hover: true, text: ["The checkpoint stores the normalized path. Compare it with the path received from the watcher.", "The retry can keep the same workspace and preserve the draft."] }), "Expanded reasoning", fromSource)}
+    ${C.cell(C.rail(C.reasoning({ nested: true, summary: "Find the source path for the restore." }), { tail: true }), "Nested under a work group", fromSource)}
+  </div>`)}
+
+  ${C.section("Interjections", "", `<div class="cc-grid two">
+    ${C.cell(C.interjection({ label: "Hook", text: hookText }), "Hook output", fromSource)}
+    ${C.cell(C.interjection({ label: "Review", severity: "blocker", text: hookText }), "Blocker", fromSource)}
+    ${C.cell(C.interjection({ label: "Review", severity: "concern", long: true, text: Array(5).fill(hookText).join("<br>") }), "Concern · clamped", fromSource)}
+    ${C.cell(C.interjection({ label: "Review", severity: "nit", long: true, open: true, text: Array(5).fill(hookText).join("<br>") }), "Nit · expanded", fromSource)}
+  </div>`)}
+
+  ${C.section("Subagents", "", `<div class="cc-grid two">
+    ${C.cell(C.subagent({ name: "explorer", model: "Haiku", status: "Reading checkpoints", state: "running", active: true, talk: true }), "Running", fromSource)}
+    ${C.cell(C.subagent({ name: "explorer", model: "Haiku", status: "Complete", state: "completed", hover: true }), "Complete · hover", fromSource)}
+    ${C.cell(C.subagent({ name: "explorer", model: "Haiku", status: "Complete", state: "completed", open: true, phases, report: "Found a path separator mismatch when restoring a Windows worktree." }), "Expanded activity and report", fromSource)}
+    ${C.cell(C.subagent({ name: "reviewer", status: "Failed", state: "failed", detail: false }) + C.subagent({ name: "reviewer", status: "Cancelled", state: "cancelled", detail: false }), "Failed and cancelled", fromSource)}
+  </div>`)}
+
+  ${C.section("Goal notices and dividers", "", `<div class="cc-grid two">
+    ${C.cell(["set", "paused", "achieved", "error", "cleared"].map(phase => C.goal({ phase, detail: "Restore the checkpoint from a nested worktree." })).join(""), "Goal lifecycle", fromSource)}
+    ${C.cell(C.goal({ phase: "checkin", text: "Checkpoint restore passes on Windows." }) + C.providerSwitch("codex") + C.dateDivider("Today"), "Goal check-in, provider switch and date separator", fromSource)}
+  </div>`)}
+  <p class="kit-caption" lang="zh-CN">推理、插话、subagent 行、目标事件和分隔线均依照当前 Native 渲染分支绘制，这组暂无对应截图。</p>
+`);
+
+</script>
+</body>
+</html>

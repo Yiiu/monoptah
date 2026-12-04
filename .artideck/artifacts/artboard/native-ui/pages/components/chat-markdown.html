@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en" data-appearance="dark">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="../kit/icons/monocode.png">
+<title>Chat · Markdown and response actions</title>
+<script type="application/json" data-ryugi-tweaks>
+{"version":1,"controls":{"mode":{"type":"enum","label":"Mode","section":"Theme","default":"dark","options":["dark","light"]},"palette":{"type":"enum","label":"Palette","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"harbor","label":"Harbor"},{"value":"moss","label":"Moss"},{"value":"ember","label":"Ember"},{"value":"orchid","label":"Orchid"},{"value":"tidepool","label":"Tidepool"},{"value":"dune","label":"Dune"},{"value":"rosewood","label":"Rosewood"},{"value":"glacier","label":"Glacier"},{"value":"arcade","label":"Arcade"},{"value":"ink","label":"Ink"}]},"accent":{"type":"enum","label":"Accent","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"blue","label":"Blue"},{"value":"violet","label":"Violet"},{"value":"pink","label":"Pink"},{"value":"red","label":"Red"},{"value":"orange","label":"Orange"},{"value":"green","label":"Green"},{"value":"custom","label":"Custom"}]},"accentCustom":{"type":"color","label":"Custom accent","section":"Theme","default":"#e47fa6","options":["#4da3f5","#8b5cf6","#ec4899","#ef4444","#f59e0b","#10b981","#e47fa6"]},"hue":{"type":"range","label":"Hue","section":"Theme","default":240,"min":0,"max":360,"step":1},"saturation":{"type":"range","label":"Saturation","section":"Theme","default":0,"min":0,"max":100,"step":1},"darkLightness":{"type":"range","label":"Dark lightness","section":"Theme","default":9,"min":0,"max":30,"step":1},"glass":{"type":"boolean","label":"Glass","section":"Glass","default":true},"sidebarOpacity":{"type":"range","label":"Sidebar opacity","section":"Glass","default":85,"min":15,"max":100,"step":1},"desktop":{"type":"color","label":"Desktop behind glass","section":"Glass","default":"#080808"},"redlines":{"type":"boolean","label":"Redlines","section":"Annotations","default":false},"sources":{"type":"boolean","label":"Sources","section":"Annotations","default":false}}}
+</script>
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="../kit/kit.css">
+<link rel="stylesheet" href="../kit/c/chat.css">
+<script src="../kit/theme.js"></script>
+<script src="../kit/sprites.js"></script>
+<script src="../kit/kit.js"></script>
+<script src="../kit/c/chat.js"></script>
+<style>
+  .two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .wide { max-width: 864px; }
+  .outline-example { display:flex; justify-content:flex-end; min-height:120px; padding:16px 12px; }
+</style>
+</head>
+<body class="kit-surface">
+<main id="board" class="kit-sheet"></main>
+<script>
+const C = kit.c.chat;
+const fromSource = { nocap: true };
+
+const m = C.md;
+const days = [["Mon", "42"], ["Tue", "56"], ["Wed", "48"], ["Thu", "72"], ["Fri", "65"], ["Sat", "83"], ["Sun", "91"]];
+const syntax = [
+  [["keyword", "fn"], ["", " "], ["callable", "checkpoint"], ["", "(root: &"], ["type", "Path"], ["", ") -> "], ["type", "Result"], ["", "<()> {"]],
+  [["", "    "], ["comment", "// Preserve the checkout’s original path."]],
+  [["", "    "], ["callable", "save"], ["", "(root, "], ["string", "\"before-turn\""], ["", ")"]],
+  "}",
+];
+
+kit.mount("#board", () => `
+  <header class="kit-sheet-head"><h1 class="kit-h1">Chat · Markdown and response actions</h1><span class="kit-meta">markdown.rs · response_actions.rs · transcript/outline.rs</span></header>
+
+  ${C.section("Prose and headings", "", C.cell(C.column(
+    m.p(`Deploys had a strong quarter: volume climbed steadily and finished at a record 74 in the last week.`, { gap: 0 }) +
+    m.h(1, "Deployment health") +
+    m.h(2, "Retry patterns") +
+    m.h(3, "Checkpoint restore") +
+    m.p(`Review the ${m.b("failed runs")} before changing the runner. Use ${m.code("git status --short")} and check ${m.file("crates/monocode-gpui/src/transcript.rs")} for the event labels.`) +
+    m.list(["Keep the retry window at 30 seconds.", { html: `Record the failed path in ${m.i("both")} logs.`, indent: 2 }]) +
+    m.list([`Run the ${m.link("checkpoint tests")}.`, "Compare the recovery trace."], { ordered: true }) +
+    m.quote("A checkpoint should be usable after the process exits.") + m.hr()
+  ), "Body and heading scale, inline runs, lists and quote", { cap: "ref-chat-charts-top · body prose", cls: "wide" }))}
+
+  ${C.section("Code fences", "Unlabelled snippets use a floating copy control. A file label adds its own header and can be shown with line numbers.",
+    `<div class="cc-grid two">
+      ${C.cell(C.codeBlock({ lines: ["git status --short", "git log -3 --oneline"], gap: 0, copyHover: true }), "Plain fence · copy hover", fromSource)}
+      ${C.cell(C.codeBlock({ label: "checkpoint.rs", language: "rust", lines: syntax, numbered: true, startLine: 24, copied: true, gap: 0 }), "Labelled and numbered · copied", fromSource)}
+    </div>`)}
+
+  ${C.section("Tables", "", C.cell(C.column(C.table({ header: ["Day", "Requests"], rows: days })), "Markdown table", { cls: "wide", cap: "ref-chat-table-crop · content and alignment" }))}
+
+  ${C.section("Inline visual", "", C.cell(C.column(C.ditheredBars()), "Visual output · dithered bar chart", { cls: "wide", cap: "ref-chat-charts-top · approximate raster pattern" }))}
+
+  ${C.section("Response actions", "", `<div class="cc-grid two">
+    ${C.cell(m.p("Nearly half come from flaky end-to-end tests. Quarantining the five worst tests would cut most of that noise.", { gap: 0 }) + C.responseActions({ hover: "copy" }), "Copy response · hover", { cap: "ref-chat-response-actions-hover-crop" })}
+    ${C.cell(C.responseActions({ copied: true, saved: true, time: "02:52" }), "Copied, saved and response time", fromSource)}
+    ${C.cell(C.responseActions({ active: "handoff" }), "Handoff open", fromSource)}
+    ${C.cell(C.responseActions({ active: "opinion" }), "Second opinion open", fromSource)}
+    ${C.cell(C.responseActions({ metrics: true, hover: "metrics" }), "Turn metrics · hover", { ...fromSource, stage: "padding-top:64px" })}
+    ${C.cell(C.responseActions({ sideQuestion: true, empty: true }), "Empty side-question response", fromSource)}
+  </div>`)}
+
+  ${C.section("Prompt outline", "A rail appears once the transcript has multiple prompts.", `<div class="cc-grid two">
+    ${C.cell(`<div class="outline-example">${C.outlineRail({ count: 5, active: 2 })}</div>`, "Current prompt", fromSource)}
+    ${C.cell(`<div class="outline-example">${C.outlineRail({ count: 5, active: 2, hover: 1, preview: { title: "Fix the Windows checkpoint tests", reply: "The restore now handles paths with spaces.", detail: "Worked for 2m 8s" } })}</div>`, "Hovered prompt and preview", fromSource)}
+  </div>`)}
+  <p class="kit-caption" lang="zh-CN">正文、表格内容和回复动作参考现有 Native 截图。表格容器按当前 markdown.rs 绘制：当前分支使用外描边和 6% 底色，参考截图中的容器更平，行距也更高。代码块和消息导轨按源码补齐。</p>
+`);
+
+</script>
+</body>
+</html>

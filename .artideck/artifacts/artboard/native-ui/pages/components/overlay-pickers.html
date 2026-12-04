@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en" data-appearance="dark">
+<head>
+<meta charset="utf-8">
+<title>Components · pickers</title>
+<script type="application/json" data-ryugi-tweaks>
+{"version":1,"controls":{"mode":{"type":"enum","label":"Mode","section":"Theme","default":"dark","options":["dark","light"]},"palette":{"type":"enum","label":"Palette","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"harbor","label":"Harbor"},{"value":"moss","label":"Moss"},{"value":"ember","label":"Ember"},{"value":"orchid","label":"Orchid"},{"value":"tidepool","label":"Tidepool"},{"value":"dune","label":"Dune"},{"value":"rosewood","label":"Rosewood"},{"value":"glacier","label":"Glacier"},{"value":"arcade","label":"Arcade"},{"value":"ink","label":"Ink"}]},"accent":{"type":"enum","label":"Accent","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"blue","label":"Blue"},{"value":"violet","label":"Violet"},{"value":"pink","label":"Pink"},{"value":"red","label":"Red"},{"value":"orange","label":"Orange"},{"value":"green","label":"Green"},{"value":"custom","label":"Custom"}]},"accentCustom":{"type":"color","label":"Custom accent","section":"Theme","default":"#e47fa6","options":["#4da3f5","#8b5cf6","#ec4899","#ef4444","#f59e0b","#10b981","#e47fa6"]},"hue":{"type":"range","label":"Hue","section":"Theme","default":240,"min":0,"max":360,"step":1},"saturation":{"type":"range","label":"Saturation","section":"Theme","default":0,"min":0,"max":100,"step":1},"darkLightness":{"type":"range","label":"Dark lightness","section":"Theme","default":9,"min":0,"max":30,"step":1},"glass":{"type":"boolean","label":"Glass","section":"Glass","default":true},"sidebarOpacity":{"type":"range","label":"Sidebar opacity","section":"Glass","default":85,"min":15,"max":100,"step":1},"desktop":{"type":"color","label":"Desktop behind glass","section":"Glass","default":"#080808"},"redlines":{"type":"boolean","label":"Redlines","section":"Annotations","default":false},"sources":{"type":"boolean","label":"Sources","section":"Annotations","default":false}}}
+</script>
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="../kit/kit.css">
+<link rel="stylesheet" href="../kit/c/overlay.css">
+<script src="../kit/theme.js"></script>
+<script src="../kit/sprites.js"></script>
+<script src="../kit/kit.js"></script>
+<script src="../kit/c/overlay.js"></script>
+</head>
+<body class="kit-surface">
+<main id="board" class="kit-sheet"></main>
+<script>
+const O = kit.c.overlay;
+const { sample, section, heading } = O.sheet;
+const docs = [
+  { kind: "file", title: "<b>check</b>point.rs", file: "checkpoint.rs", meta: "crates/monocode-core/src" },
+  { kind: "file", title: "<b>check</b>point.md", file: "checkpoint.md", meta: "docs/native" },
+];
+const results = [
+  { kind: "conv", provider: "codex", title: "Fix Windows <b>checkpoint</b> tests", meta: "monoptah", active: true },
+  { kind: "msg", title: "The restore <b>checkpoint</b> already exists.", meta: "line-lab" },
+];
+const codex = [
+  { name: "Default", current: true, on: true },
+  { name: "GPT-6.2-Sol" }, { name: "GPT-6.2-Astra" }, { name: "GPT-6.1 Terra" },
+  { name: "GPT-6.1-Sol" }, { name: "GPT-6-Astra" }, { name: "GPT-6-Sol" },
+  { name: "GPT-6-Luna" }, { name: "GPT-5.6-Luna" },
+];
+const claude = [
+  { name: "Default", current: true }, { name: "Opus 5.5", hover: true, starred: true },
+  { name: "Fable 5.2" }, { name: "Sonnet 5.5" }, { name: "Haiku 4.5" },
+];
+const menuNextTo = (row, submenu) => {
+  const offset = { reasoning: 4, tier: 40, model: 76 };
+  return `<div class="ovb-row">${O.modelMenu({ open: row })}<div style="margin-top:${offset[row]}px">${submenu}</div></div>`;
+};
+kit.mount("#board", () => `
+  ${heading("Composer menus and model picker", "conversation.rs · conversation/mono.rs · git_picker.rs · pickers.rs")}
+  ${section("Composer menus", [
+    sample("Add to message · plan hover", O.presets.composerAdd({ hover: "plan" }), "ref-composer-add-menu-hover-crop"),
+    sample("Access · Supervised", O.presets.access({ active: "read-only" }), "ref-composer-access-menu-crop"),
+    sample("Workspace · current checkout", O.presets.workspace(), "ref-composer-workspace-menu-crop"),
+    sample("Branch · local and origin", O.gitPicker({ rows: [
+      { label: "main", current: true, on: true }, { label: "docs/native-ui-kit" },
+      { label: "feat/checkpoint" }, { label: "origin/main", icon: "cloud" },
+    ] }), "ref-composer-branch-menu-crop"),
+    sample("Add to message · remote / running", O.presets.composerAdd({ plan: true, remote: true, busy: true })),
+    sample("Access · change during a turn", O.presets.access({ checked: "own", busy: true })),
+  ])}
+  ${section("Model menu and flyouts", [
+    sample("Model · Codex catalogue", menuNextTo("model", O.modelFlyout({ rows: codex })), "ref-model-picker-model-codex-crop"),
+    sample("Reasoning · Low selected", menuNextTo("reasoning", O.choiceSubmenu(["Low", "Medium", "High", "Extra High", "Max", "Ultra"], "Low")), "ref-model-picker-reasoning"),
+    sample("Service Tier · Standard selected", menuNextTo("tier", O.choiceSubmenu(["Standard", "Fast", "Ultrafast"], "Standard")), "ref-model-picker-tier"),
+    sample("Claude catalogue · favourite affordance", O.modelFlyout({ tab: "claude", rows: claude }), "ref-model-picker-model-claude / ref-model-picker-model-row-hover"),
+    sample("Favourites · empty", O.modelFlyout({ tab: "favorites", empty: "No favorite models" }), "ref-model-picker-model-favorites"),
+    sample("omp · loading", O.modelFlyout({ tab: "omp", rows: [codex[0]], loading: true }), "ref-model-picker-model-other"),
+    sample("Search · filtered catalogue", O.modelFlyout({ query: "sol", rows: [{ name: "GPT-6.2-<b>Sol</b>" }, { name: "GPT-6.1-<b>Sol</b>" }, { name: "GPT-6-<b>Sol</b>" }] }), "ref-model-picker-model-search"),
+    sample("Provider unavailable · retry", O.modelFlyout({ error: "Could not load models." })),
+  ])}
+  ${section("Search command panel", [
+    sample("Recent conversations", O.searchPanel({ sections: [{ title: "Recent conversations", rows: [{ ...results[0], title: "Fix Windows checkpoint tests" }] }] }), "ref-search-floating-panel-empty"),
+    sample("All · matching conversations, messages, and files", O.searchPanel({ query: "checkpoint", sections: [{ title: "Conversations", rows: results }, { title: "Files", rows: docs }], count: 4 }), "ref-search-floating-panel-all"),
+    sample("Conversations · highlighted match", O.searchPanel({ query: "checkpoint", scope: "conversations", sections: [{ title: "Conversations", rows: [results[0]] }], count: 1 }), "ref-search-floating-panel-crop"),
+    sample("Files · no matches", O.searchPanel({ query: "checkpoint.txt", scope: "files", emptyMsg: "No results" })),
+  ])}
+  <p class="kit-caption" lang="zh-CN"><b>输入框菜单与搜索层。</b>模型选择器保留当前版本的三级入口与右侧目录，目录有搜索、收藏、加载、错误状态。搜索面板按结果类型显示徽记、命中项和路径。参考图使用 100% 缩放，示例文件和会话使用虚构内容。</p>
+`);
+</script>
+</body>
+</html>

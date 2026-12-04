@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en" data-appearance="dark">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="../kit/icons/monocode.png">
+<title>Chat · Work and tool rows</title>
+<script type="application/json" data-ryugi-tweaks>
+{"version":1,"controls":{"mode":{"type":"enum","label":"Mode","section":"Theme","default":"dark","options":["dark","light"]},"palette":{"type":"enum","label":"Palette","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"harbor","label":"Harbor"},{"value":"moss","label":"Moss"},{"value":"ember","label":"Ember"},{"value":"orchid","label":"Orchid"},{"value":"tidepool","label":"Tidepool"},{"value":"dune","label":"Dune"},{"value":"rosewood","label":"Rosewood"},{"value":"glacier","label":"Glacier"},{"value":"arcade","label":"Arcade"},{"value":"ink","label":"Ink"}]},"accent":{"type":"enum","label":"Accent","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"blue","label":"Blue"},{"value":"violet","label":"Violet"},{"value":"pink","label":"Pink"},{"value":"red","label":"Red"},{"value":"orange","label":"Orange"},{"value":"green","label":"Green"},{"value":"custom","label":"Custom"}]},"accentCustom":{"type":"color","label":"Custom accent","section":"Theme","default":"#e47fa6","options":["#4da3f5","#8b5cf6","#ec4899","#ef4444","#f59e0b","#10b981","#e47fa6"]},"hue":{"type":"range","label":"Hue","section":"Theme","default":240,"min":0,"max":360,"step":1},"saturation":{"type":"range","label":"Saturation","section":"Theme","default":0,"min":0,"max":100,"step":1},"darkLightness":{"type":"range","label":"Dark lightness","section":"Theme","default":9,"min":0,"max":30,"step":1},"glass":{"type":"boolean","label":"Glass","section":"Glass","default":true},"sidebarOpacity":{"type":"range","label":"Sidebar opacity","section":"Glass","default":85,"min":15,"max":100,"step":1},"desktop":{"type":"color","label":"Desktop behind glass","section":"Glass","default":"#080808"},"redlines":{"type":"boolean","label":"Redlines","section":"Annotations","default":false},"sources":{"type":"boolean","label":"Sources","section":"Annotations","default":false}}}
+</script>
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="../kit/kit.css">
+<link rel="stylesheet" href="../kit/c/chat.css">
+<script src="../kit/theme.js"></script>
+<script src="../kit/sprites.js"></script>
+<script src="../kit/kit.js"></script>
+<script src="../kit/c/chat.js"></script>
+<style>
+  .two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .wide { max-width: 832px; }
+</style>
+</head>
+<body class="kit-surface">
+<main id="board" class="kit-sheet"></main>
+<script>
+const C = kit.c.chat;
+const fromSource = { nocap: true };
+
+const read = { action: "Read", target: "ops/deploys.json" };
+const run = { action: "Run", target: "jq length ops/deploys.json" };
+const visualSteps = [
+  { action: "Checked", target: "a chart", visual: true },
+  { action: "Drew", target: "Deploys per week, last 12 weeks", visual: true },
+  { action: "Checked", target: "a chart", visual: true },
+  { action: "Drew", target: "Pipeline health this week", visual: true },
+  { action: "Checked", target: "a chart", visual: true },
+  { action: "Drew", target: "Where the 23 failed deploys came from", visual: true },
+];
+const groupTitle = "Read deploys.json · Ran a command · Drew 3 charts";
+function receipt(openTools) {
+  const rows = [read, run, ...visualSteps];
+  const group = C.phaseHeader({ title: groupTitle, kind: "monocode", open: openTools });
+  const tools = openTools ? rows.map((row, index) => C.rail(C.tool(row), { tail: index === rows.length - 1 })).join("") : "";
+  return C.column(
+    C.workLine({ open: true }) +
+    C.rail(C.md.p("I'll pull the deploy history and chart what changed.", { gap: 8, tone: "work" })) +
+    C.rail(group + tools, { tail: true }) +
+    C.md.p("Deploys had a strong quarter: volume climbed steadily and finished at a record 74 in the last week.", { gap: 4 })
+  );
+}
+
+kit.mount("#board", () => `
+  <header class="kit-sheet-head"><h1 class="kit-h1">Chat · Work and tool rows</h1><span class="kit-meta">transcript.rs · activity.rs · phase_tile.rs · transcript/tools.rs</span></header>
+
+  ${C.section("Work receipt and nested tools", "", `<div class="cc-grid">
+    ${C.cell(C.column(C.workLine({ provider: "claude" }) + C.md.p("Deploys had a strong quarter.", { gap: 4 })), "Collapsed receipt", { cls: "wide", cap: "ref-chat-fold-collapsed-crop" })}
+    ${C.cell(receipt(false), "Open receipt · collapsed tool group", { cls: "wide", cap: "ref-chat-fold-expanded-crop" })}
+    ${C.cell(receipt(true), "Open receipt and tool group", { cls: "wide", cap: "ref-chat-toolgroup-expanded-crop" })}
+  </div>`)}
+
+  ${C.section("Work line states", "", `<div class="cc-grid two">
+    ${C.cell(C.workLine({ provider: "claude", model: "Opus 5.5", ms: 128000, hover: true }), "Completed · hover", fromSource)}
+    ${C.cell(C.workLine({ provider: "codex", model: "GPT-6.2-Sol", ms: 18000, live: true }), "Live work", fromSource)}
+    ${C.cell(C.workLine({ provider: "codex", expandable: false, ms: 9000 }), "Receipt with no expandable steps", fromSource)}
+    ${C.cell(C.phaseHeader({ title: "Running the checkpoint tests", kind: "terminal", active: true }), "Active group", fromSource)}
+  </div>`)}
+
+  ${C.section("Individual tool rows", "", `<div class="cc-grid two">
+    ${C.cell(C.tool({ ...read, tiled: { kind: "search" }, hoverTarget: true }), "Read · file hover", fromSource)}
+    ${C.cell(C.tool({ action: "Edit", target: "crates/monocode-gpui/src/transcript.rs", tiled: { kind: "pencil-line" } }), "Edit · file", fromSource)}
+    ${C.cell(C.tool({ action: "Write", target: "notes/checkpoints.md" }) + C.tool({ action: "List", target: "crates/monocode-gpui" }), "Write and List", fromSource)}
+    ${C.cell(C.tool({ action: "Search", patterns: ["checkpoint", "restore", "worktree"], tiled: { kind: "search" } }), "Search · overflow", fromSource)}
+    ${C.cell(C.tool({ action: "Run", target: "cargo ntest checkpoint", tiled: { kind: "terminal" }, running: true }), "Standalone running command", fromSource)}
+    ${C.cell(C.tool({ action: "Run", target: "cargo ntest checkpoint", failed: true, error: "error: could not restore checkpoint", errorOpen: true }), "Failed command · error expanded", fromSource)}
+    ${C.cell(C.tool({ action: "Run", target: "cargo ntest checkpoint", failed: true, error: "error: could not restore checkpoint" }), "Failed command · collapsed", fromSource)}
+    ${C.cell(C.tool({ action: "Run", chain: { description: "Inspect checkout", chips: [{ action: "Read", label: "Cargo.toml" }, { action: "Find", label: "checkpoint" }], open: true, steps: [["", "git status --short"], ["&&", "rg checkpoint Cargo.toml"]] } }), "Chained command · expanded", fromSource)}
+  </div>`)}
+
+  ${C.section("Compaction", "", `<div class="cc-grid two">
+    ${C.cell(C.milestone({ state: "running", label: "Compacting context…" }), "Running", fromSource)}
+    ${C.cell(C.milestone({ label: "Context compacted" }), "Complete", fromSource)}
+    ${C.cell(C.milestone({ state: "failed", label: "Context compaction failed" }), "Failed", fromSource)}
+    ${C.cell(C.milestone({ state: "cancelled", label: "Context compaction cancelled" }), "Cancelled", fromSource)}
+  </div>`)}
+  <p class="kit-caption" lang="zh-CN">三种 Worked 折叠状态与部署图表会话截图对照。单独工具行、运行态和压缩回执按当前源码标注。</p>
+`);
+
+</script>
+</body>
+</html>

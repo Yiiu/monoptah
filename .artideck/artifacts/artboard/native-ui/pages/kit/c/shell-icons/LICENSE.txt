@@ -1,0 +1,1 @@
+Material Icon Theme SVGs (react-material-icon-theme 1.2.0), extracted verbatim from crates/monocode-gpui/assets/material-icons.json (svgs table) for the shell boards. License: crates/monocode-gpui/assets/material/LICENSE (MIT).

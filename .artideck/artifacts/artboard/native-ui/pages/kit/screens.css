@@ -1,0 +1,26 @@
+.sc-viewport {
+  --font-ui: system-ui, "Segoe UI", sans-serif;
+  position: relative;
+  width: 1920px;
+  height: 1200px;
+  padding: 0 8px 8px;
+  overflow: hidden;
+  font-family: var(--font-ui);
+}
+
+.sc-viewport .sh-tab:not(.is-hover) .sh-tabclose kit-icon {
+  visibility: hidden;
+}
+
+/* Scroll panes keep offscreen rows mounted; their annotations stop at the viewport. */
+body:has(.sc-viewport) > .kit-annot {
+  width: 1920px;
+  height: 1200px;
+  overflow: clip;
+}
+
+.sc-explorer {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}

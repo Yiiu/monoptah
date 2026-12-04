@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en" data-appearance="dark">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="../kit/icons/monocode.png">
+<title>Chat · Approval and question cards</title>
+<script type="application/json" data-ryugi-tweaks>
+{"version":1,"controls":{"mode":{"type":"enum","label":"Mode","section":"Theme","default":"dark","options":["dark","light"]},"palette":{"type":"enum","label":"Palette","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"harbor","label":"Harbor"},{"value":"moss","label":"Moss"},{"value":"ember","label":"Ember"},{"value":"orchid","label":"Orchid"},{"value":"tidepool","label":"Tidepool"},{"value":"dune","label":"Dune"},{"value":"rosewood","label":"Rosewood"},{"value":"glacier","label":"Glacier"},{"value":"arcade","label":"Arcade"},{"value":"ink","label":"Ink"}]},"accent":{"type":"enum","label":"Accent","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"blue","label":"Blue"},{"value":"violet","label":"Violet"},{"value":"pink","label":"Pink"},{"value":"red","label":"Red"},{"value":"orange","label":"Orange"},{"value":"green","label":"Green"},{"value":"custom","label":"Custom"}]},"accentCustom":{"type":"color","label":"Custom accent","section":"Theme","default":"#e47fa6","options":["#4da3f5","#8b5cf6","#ec4899","#ef4444","#f59e0b","#10b981","#e47fa6"]},"hue":{"type":"range","label":"Hue","section":"Theme","default":240,"min":0,"max":360,"step":1},"saturation":{"type":"range","label":"Saturation","section":"Theme","default":0,"min":0,"max":100,"step":1},"darkLightness":{"type":"range","label":"Dark lightness","section":"Theme","default":9,"min":0,"max":30,"step":1},"glass":{"type":"boolean","label":"Glass","section":"Glass","default":true},"sidebarOpacity":{"type":"range","label":"Sidebar opacity","section":"Glass","default":85,"min":15,"max":100,"step":1},"desktop":{"type":"color","label":"Desktop behind glass","section":"Glass","default":"#080808"},"redlines":{"type":"boolean","label":"Redlines","section":"Annotations","default":false},"sources":{"type":"boolean","label":"Sources","section":"Annotations","default":false}}}
+</script>
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="../kit/kit.css">
+<link rel="stylesheet" href="../kit/c/chat.css">
+<script src="../kit/theme.js"></script>
+<script src="../kit/sprites.js"></script>
+<script src="../kit/kit.js"></script>
+<script src="../kit/c/chat.js"></script>
+<style>
+  .two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .wide { max-width: 832px; }
+
+</style>
+</head>
+<body class="kit-surface">
+<main id="board" class="kit-sheet"></main>
+<script>
+const C = kit.c.chat;
+const fromSource = { nocap: true };
+
+const options = [
+  { label: "Keep it local", description: "Run the checkpoint tests in this checkout." },
+  { label: "Create a worktree", description: "Keep the current branch available." },
+  { label: "Only review the plan" },
+];
+kit.mount("#board", () => `
+  <header class="kit-sheet-head"><h1 class="kit-h1">Chat · Approval and question cards</h1><span class="kit-meta">conversation/approvals.rs · questions.rs</span></header>
+
+  ${C.section("Tool approval", "Allow options depend on the request. When supported, a denial explanation moves Enter to Deny with note.", `<div class="cc-grid two">
+    ${C.cell(C.approval({ title: "Run command", detail: "git log -3 --oneline", note: true, ordinal: 1, total: 2 }), "Command approval · queue position", fromSource)}
+    ${C.cell(C.approval({ title: "Edit file", detail: "crates/monocode-gpui/src/transcript.rs", canRemember: false, guard: true }), "One-time approval · Enter guard", fromSource)}
+    ${C.cell(C.approval({ title: "Run command", detail: "git checkout main", note: true, noteText: "Keep the current worktree on this branch." }), "Deny with note · Enter", fromSource)}
+    ${C.cell(C.approval({ title: "Run command", detail: "git status --short", canAllowOnce: false, canRemember: false, focus: "deny" }), "Deny only · focused action", fromSource)}
+  </div>`)}
+
+  ${C.section("Agent questions", "", `<div class="cc-grid two">
+    ${C.cell(C.question({ prompt: "Where should I run the restore checks?", options, highlighted: 0 }), "Single choice · keyboard highlight", fromSource)}
+    ${C.cell(C.question({ prompt: "Where should I run the restore checks?", options, selected: [1], proceed: true, last: false, step: 0, total: 2, countdown: "42s" }), "Selected choice · multi-step navigation", fromSource)}
+    ${C.cell(C.question({ prompt: "Which checks should I include?", options: [{ label: "Windows checkpoint" }, { label: "Linux runner" }, { label: "Nested worktree" }], multiple: true, selected: [0, 2], proceed: true, step: 1, total: 2, reached: true }), "Multiple choice · checked and ready", fromSource)}
+    ${C.cell(C.question({ prompt: "What should the new branch be called?", options: [], typing: true, typed: "fix/windows-checkpoint", proceed: true }), "Free text · typing", fromSource)}
+    ${C.cell(C.question({ prompt: "Should I continue with the restore?", options: [{ label: "Continue" }, { label: "Stop here" }], custom: false, inline: true }), "Inline card · no custom answer", fromSource)}
+    ${C.cell(C.question({ prompt: "Which checkout should I use?", options, highlighted: 2, typing: true, typed: "Use the current checkout and keep the draft.", proceed: true }), "Other · custom answer", fromSource)}
+  </div>`)}
+  <p class="kit-caption" lang="zh-CN">审批和提问共用输入框接管容器。按钮是否可用、排队位置、解释框、多选、分页与输入态均依照当前源码。缺少实机截图的状态均已标注。</p>
+`);
+
+</script>
+</body>
+</html>

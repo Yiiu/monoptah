@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en" data-appearance="dark">
+<head>
+<meta charset="utf-8">
+<title>Tokens · Glass calibration</title>
+<script type="application/json" data-ryugi-tweaks>
+{"version":1,"controls":{"mode":{"type":"enum","label":"Mode","section":"Theme","default":"dark","options":["dark","light"]},"palette":{"type":"enum","label":"Palette","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"harbor","label":"Harbor"},{"value":"moss","label":"Moss"},{"value":"ember","label":"Ember"},{"value":"orchid","label":"Orchid"},{"value":"tidepool","label":"Tidepool"},{"value":"dune","label":"Dune"},{"value":"rosewood","label":"Rosewood"},{"value":"glacier","label":"Glacier"},{"value":"arcade","label":"Arcade"},{"value":"ink","label":"Ink"}]},"accent":{"type":"enum","label":"Accent","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"blue","label":"Blue"},{"value":"violet","label":"Violet"},{"value":"pink","label":"Pink"},{"value":"red","label":"Red"},{"value":"orange","label":"Orange"},{"value":"green","label":"Green"},{"value":"custom","label":"Custom"}]},"accentCustom":{"type":"color","label":"Custom accent","section":"Theme","default":"#e47fa6","options":["#4da3f5","#8b5cf6","#ec4899","#ef4444","#f59e0b","#10b981","#e47fa6"]},"hue":{"type":"range","label":"Hue","section":"Theme","default":240,"min":0,"max":360,"step":1},"saturation":{"type":"range","label":"Saturation","section":"Theme","default":0,"min":0,"max":100,"step":1},"darkLightness":{"type":"range","label":"Dark lightness","section":"Theme","default":9,"min":0,"max":30,"step":1},"glass":{"type":"boolean","label":"Glass","section":"Glass","default":true},"sidebarOpacity":{"type":"range","label":"Sidebar opacity","section":"Glass","default":85,"min":15,"max":100,"step":1},"desktop":{"type":"color","label":"Desktop behind glass","section":"Glass","default":"#080808"},"redlines":{"type":"boolean","label":"Redlines","section":"Annotations","default":false},"sources":{"type":"boolean","label":"Sources","section":"Annotations","default":false}}}
+</script>
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="../kit/kit.css">
+<script src="../kit/theme.js"></script>
+<script src="../kit/sprites.js"></script>
+<script src="../kit/kit.js"></script>
+<style>
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-bottom: 30px; }
+  .pair h3 { margin: 0 0 10px; font-size: 13px; font-weight: 600; }
+  .pair h3 span { font-weight: 400; color: rgba(var(--ink), 0.5); margin-left: 6px; }
+  /* What the compositor shows around and behind the window. */
+  .desk { padding: 16px; border-radius: 10px; }
+  .win {
+    position: relative; height: 360px; display: grid; grid-template-columns: 260px 1fr;
+    border-radius: 8px; overflow: hidden; color: rgb(var(--ink)); font-family: var(--font-ui);
+  }
+  .side { border-right: 1px solid rgba(var(--ink), 0.04); padding: 0 8px; }
+  .side .top { height: 40px; display: flex; align-items: center; gap: 4px; padding-left: 4px; color: rgba(var(--ink), 0.5); }
+  .nav { height: 33px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 6px; font-size: 14px; font-weight: 500; color: rgba(var(--ink), 0.85); }
+  .nav kit-icon { color: rgba(var(--ink), 0.5); }
+  .nav .k { margin-left: auto; font-size: 11px; font-weight: 400; color: rgba(var(--ink), 0.4); }
+  .main { position: relative; background: var(--pane); display: flex; flex-direction: column; }
+  .titlebar { height: 40px; display: flex; align-items: center; padding: 0 6px; }
+  .plate { height: 27px; border-radius: 6px; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 2px; background: var(--tab-selected); font-size: 13px; max-width: 224px; }
+  .tile { width: 24px; height: 20px; border-radius: 5px; background: #e2826a; display: grid; place-items: center; color: #fff; }
+  .bubble { align-self: flex-end; margin: 22px 18px 0 0; max-width: 220px; padding: 8px 12px; border-radius: 14px; background: var(--user-bubble); font-size: 14px; line-height: 20px; }
+  .composer { position: absolute; left: 12px; right: 12px; bottom: 14px; height: 84px; border-radius: 12px; border: 1px solid var(--composer-border); background: var(--composer-fill); padding: 10px 12px; font-size: 14px; color: rgba(var(--ink), 0.4); }
+  .pin { position: absolute; width: 18px; height: 18px; margin: -9px 0 0 -9px; border-radius: 50%; background: #ff2d8a; color: #fff; font: 700 10px/18px var(--font-ui); text-align: center; box-shadow: 0 0 0 2px rgba(0,0,0,.35); }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th { text-align: left; font-weight: 600; font-size: 12px; color: rgba(var(--ink), 0.5); padding: 0 10px 8px 0; }
+  td { padding: 7px 10px 7px 0; border-top: 1px solid rgba(var(--ink), 0.08); vertical-align: middle; }
+  .c { display: inline-flex; align-items: center; gap: 8px; font: 400 11.5px/1 var(--font-mono); }
+  .c i { width: 26px; height: 18px; border-radius: 4px; box-shadow: inset 0 0 0 1px rgba(var(--ink), 0.15); }
+  .d0 { color: var(--success); } .d1 { color: var(--warning); } .d2 { color: var(--danger); }
+  .muted { color: rgba(var(--ink), 0.5); }
+  td .kit-src { display: block; margin-top: 3px; }
+  .wall { height: 200px; border-radius: 10px; position: relative; overflow: hidden; isolation: isolate;
+    background: radial-gradient(circle at 20% 30%, #3b5bdb 0 60px, transparent 61px), radial-gradient(circle at 70% 60%, #e8590c 0 70px, transparent 71px), radial-gradient(circle at 45% 85%, #2f9e44 0 50px, transparent 51px), #101014; }
+  .wall .win { position: absolute; left: 14%; top: 30px; width: 64%; height: 140px; grid-template-columns: 1fr; }
+</style>
+</head>
+<body class="kit-surface">
+<main id="board" class="kit-sheet"></main>
+<script>
+function rgba(s) {
+  s = String(s).trim();
+  if (s.startsWith("#")) { const n = parseInt(s.slice(1), 16); return [n >> 16, (n >> 8) & 255, n & 255, 1]; }
+  const m = s.match(/rgba?\(([^)]+)\)/);
+  const p = m[1].split(",").map(Number);
+  return [p[0], p[1], p[2], p.length > 3 ? p[3] : 1];
+}
+const over = (top, under) => { const t = rgba(top); return under.map((u, i) => t[i] * t[3] + u * (1 - t[3])); };
+const hex = (c) => "#" + c.slice(0, 3).map((v) => Math.round(v).toString(16).padStart(2, "0")).join("");
+const diff = (a, b) => Math.max(...[0, 1, 2].map((i) => Math.abs(parseInt(a.slice(1 + 2 * i, 3 + 2 * i), 16) - parseInt(b.slice(1 + 2 * i, 3 + 2 * i), 16))));
+const ink = (vars, a) => `rgba(${vars["--ink"]}, ${a})`;
+
+function fragment(label, theme, pins) {
+  const pin = (n, x, y) => (pins ? `<span class="pin" style="left:${x}px;top:${y}px">${n}</span>` : "");
+  return `<div class="desk kit-desktop" data-kit-theme='${JSON.stringify(theme)}'>
+    <div class="win kit-window" data-spec="${label}">
+      <div class="side">
+        <div class="top">${kit.icon("sidebar", 14)}</div>
+        <div class="nav">${kit.icon("clock", 16)}Today</div>
+        <div class="nav">${kit.icon("square-plus", 16)}New<span class="k">Ctrl+T</span></div>
+        <div class="nav">${kit.icon("inbox", 16)}Inbox</div>
+        ${pin(1, 130, 250)}${pin(6, 260, 300)}
+      </div>
+      <div class="main">
+        <div class="titlebar"><span class="plate"><span class="tile">${kit.icon("claude.svg", 14)}</span>Native visuals · Charts</span></div>
+        <div class="bubble">Chart the deploys per week</div>
+        <div class="composer">Ask, build, or describe a change...</div>
+        ${pin(2, 250, 150)}${pin(3, 250, 20)}${pin(4, 250, 300)}${pin(5, 6, 20)}
+      </div>
+    </div></div>`;
+}
+
+kit.mount("#board", () => {
+  const on = kit.vars({ glass: true, mode: "dark" });
+  const off = kit.vars({ glass: false, mode: "dark" });
+  const D = rgba(on["--desktop"]);
+  const shell = over(on["--shell"], D);
+  const pane = over(on["--pane"], shell);
+  const chrome = over(on["--chrome"], shell);
+  const rows = [
+    // [pin, what, capture hex, capture point, kit composite rgb, how]
+    [1, "Sidebar (boxy)", "#151515", "smoke-first.png 100,600", shell, "--shell over --desktop"],
+    [2, "Main pane (boxy)", "#151515", "smoke-first.png 600,600", pane, "--pane over the shell"],
+    [3, "Title bar over the main pane", "#151515", "smoke-first.png 600,20", pane, "--pane over the shell"],
+    [4, "Composer field", "#1c1c1c", "smoke-first.png 1000,1080", over(on["--composer-fill"], pane), "--composer-fill over the pane"],
+    [5, "Selected title tab", "#2a2a2a", "smoke-first.png 350,20", over(on["--tab-selected"], pane), "--tab-selected over the pane"],
+    [6, "Sidebar divider", "#1d1d1d", "smoke-first.png 267,600", over(ink(on, 0.04), shell), "content(0.04) over the shell (right_panel.rs:43)"],
+    [null, "Outside the window", "#080808", "smoke-first.png 4,600", D, "--desktop (calibrated)"],
+  ].map(([pin, what, cap, where, kitRgb, how]) => {
+    const k = hex(kitRgb), d = diff(cap, k);
+    return `<tr><td>${pin ? `<span class="pin" style="position:static;display:inline-block;margin:0">${pin}</span>` : ""}</td><td>${what}</td>
+      <td><span class="c"><i style="background:${cap}"></i>${cap}</span> <span class="muted kit-src">${where}</span></td>
+      <td><span class="c"><i style="background:${k}"></i>${k}</span> <span class="muted kit-src">${how}</span></td>
+      <td class="${d <= 1 ? "d0" : d <= 3 ? "d1" : "d2"}">Δ ${d}</td></tr>`;
+  }).join("");
+  const user = [
+    ["Chrome (rounded layout)", "#181818", "app.png 100,300", chrome, "--chrome over the shell"],
+    ["Main card (rounded layout)", "#0d0d0d", "app.png 400,300", shell, "--inset-pane (alpha 0) shows the shell"],
+  ].map(([what, cap, where, kitRgb, how]) => {
+    const k = hex(kitRgb), d = diff(cap, k);
+    return `<tr><td></td><td>${what}</td><td><span class="c"><i style="background:${cap}"></i>${cap}</span> <span class="muted kit-src">${where}</span></td>
+      <td><span class="c"><i style="background:${k}"></i>${k}</span> <span class="muted kit-src">${how}</span></td><td class="d2">Δ ${d}</td></tr>`;
+  }).join("");
+  const offRow = `shell ${off["--shell"]} · pane ${off["--pane"]} · inset card ${off["--inset-pane"]}`;
+  return `
+  <header class="kit-sheet-head"><h1 class="kit-h1">Glass calibration</h1><span class="kit-meta">Windows Acrylic stand-in: --desktop painted behind the window, --shell alpha-blended over it, CSS backdrop-filter for the blur</span></header>
+  <div class="pair">
+    <div><h3>Glass on<span>default dark · sidebar opacity ${kit.values().sidebarOpacity} · desktop ${on["--desktop"]}</span></h3>${fragment("glass on · shell " + on["--shell"], { glass: true, mode: "dark" }, true)}</div>
+    <div><h3>Glass off<span>${offRow}</span></h3>${fragment("glass off · shell " + off["--shell"], { glass: false, mode: "dark" }, false)}</div>
+  </div>
+  <h2 class="kit-h2">Sampled from the live app vs the kit</h2>
+  <table><thead><tr><th style="width:30px"></th><th>Point</th><th>Live capture</th><th>Kit (computed from the current parameters)</th><th style="width:60px"></th></tr></thead>
+  <tbody>${rows}</tbody></table>
+  <p class="kit-src" style="margin:10px 0 18px">smoke-first.png: Native Dev, default Preferences, default boxy layout (workspace.rs:529), Windows 11, 100%, 1920×1200, 2026-12-04. Pins on the left fragment mark the same regions. Rendered in headless Edge, this board's own pixels at pins 1, 2, 3, 5 and 6 equal the capture (5 renders #2a2a2a); pin 4 renders #1a1a1a, Chromium's rounding of a 3% fill under a blurred layer (kit.css, surfaces).</p>
+  <h2 class="kit-h2">Not the default: the installed app with the user's own theme (rounded layout, 150%)</h2>
+  <table><tbody>${user}</tbody></table>
+  <p class="kit-src" style="margin:10px 0 24px">mono-shots/app.png. With default tokens the main card cannot be darker than 0.85 × #171717 ≈ #141414 over any desktop, so #0d0d0d comes from the user's settings (lower lightness or opacity), not from the default theme.</p>
+  <h2 class="kit-h2">Blur over a wallpaper</h2>
+  <div class="wall" data-kit-theme='{"glass":true,"mode":"dark"}'><div class="win kit-window" style="padding:14px 16px;font-size:13px;color:rgba(var(--ink),.7)">The window's translucent shell lets a blurred desktop through (backdrop-filter: blur(var(--window-blur))). With glass off, --shell is opaque and nothing shows through.</div></div>
+  <p class="kit-caption" lang="zh-CN"><b>玻璃效果校准。</b>Windows 上 App 请求 Acrylic 模糊背景，再把 85% 不透明的 #171717 外壳色画在上面，所以截图里看到的颜色 = 外壳色叠在桌面上。Kit 用 --desktop 代表桌面，按 Native Dev 默认设置的实机截图拟合为 #080808，左图 1–6 号点与截图逐一对比（Δ 为最大通道差）。下方两行来自已安装 App 的截图，用的是用户自己的主题和圆角布局，默认主题算不出 #0d0d0d，因此不作为校准依据。</p>`;
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en" data-appearance="dark">
+<head>
+<meta charset="utf-8">
+<title>Components · settings-pages</title>
+<script type="application/json" data-ryugi-tweaks>
+{"version":1,"controls":{"mode":{"type":"enum","label":"Mode","section":"Theme","default":"dark","options":["dark","light"]},"palette":{"type":"enum","label":"Palette","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"harbor","label":"Harbor"},{"value":"moss","label":"Moss"},{"value":"ember","label":"Ember"},{"value":"orchid","label":"Orchid"},{"value":"tidepool","label":"Tidepool"},{"value":"dune","label":"Dune"},{"value":"rosewood","label":"Rosewood"},{"value":"glacier","label":"Glacier"},{"value":"arcade","label":"Arcade"},{"value":"ink","label":"Ink"}]},"accent":{"type":"enum","label":"Accent","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"blue","label":"Blue"},{"value":"violet","label":"Violet"},{"value":"pink","label":"Pink"},{"value":"red","label":"Red"},{"value":"orange","label":"Orange"},{"value":"green","label":"Green"},{"value":"custom","label":"Custom"}]},"accentCustom":{"type":"color","label":"Custom accent","section":"Theme","default":"#e47fa6","options":["#4da3f5","#8b5cf6","#ec4899","#ef4444","#f59e0b","#10b981","#e47fa6"]},"hue":{"type":"range","label":"Hue","section":"Theme","default":240,"min":0,"max":360,"step":1},"saturation":{"type":"range","label":"Saturation","section":"Theme","default":0,"min":0,"max":100,"step":1},"darkLightness":{"type":"range","label":"Dark lightness","section":"Theme","default":9,"min":0,"max":30,"step":1},"glass":{"type":"boolean","label":"Glass","section":"Glass","default":true},"sidebarOpacity":{"type":"range","label":"Sidebar opacity","section":"Glass","default":85,"min":15,"max":100,"step":1},"desktop":{"type":"color","label":"Desktop behind glass","section":"Glass","default":"#080808"},"redlines":{"type":"boolean","label":"Redlines","section":"Annotations","default":false},"sources":{"type":"boolean","label":"Sources","section":"Annotations","default":false}}}
+</script>
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="../kit/kit.css">
+<link rel="stylesheet" href="../kit/c/overlay.css">
+<script src="../kit/theme.js"></script>
+<script src="../kit/sprites.js"></script>
+<script src="../kit/kit.js"></script>
+<script src="../kit/c/overlay.js"></script>
+</head>
+<body class="kit-surface">
+<main id="board" class="kit-sheet"></main>
+<script>
+const O = kit.c.overlay;
+const { sample, section, heading } = O.sheet;
+const S = O.st;
+const group = (title, rows, first = false, desc) => S.group({ title, rows, first, desc });
+const toggle = (title, desc, on, disabled = false) => S.row(title, desc, S.toggle(on, disabled));
+const segmented = (title, desc, values, value) => S.row(title, desc, S.segmented(values, value));
+const hex = (value) => "#" + value.toString(16).padStart(6, "0");
+function palettes(light) {
+  return KitTheme.PALETTES.map(({ id, label, dark, light: pale }) => {
+    const { surface, panel, solid, accent } = light ? pale : dark;
+    return [id, label, S.swatch(...[surface, panel, solid, accent].map(hex))];
+  });
+}
+function appearance() {
+  const p = kit.values();
+  const light = p.mode === "light";
+  const options = palettes(light);
+  const current = options.find(([id]) => id === p.palette) || options[0];
+  return [
+    group("Theme", [
+      segmented("Theme", "System follows the OS appearance.", ["System", "Dark", "Light"], light ? "Light" : "Dark"),
+      S.row("Workspace theme", "Choose a color preset.", S.select(current[1], { w: 192, icon: current[2] })),
+      S.row("Accent color", "Used for the composer send button and your message bubbles.", S.accents(Math.max(0, ["default", "blue", "violet", "pink", "red", "orange", "green", "custom"].indexOf(p.accent)))),
+      segmented("Diff colors", "Colorblind and High contrast use blue and orange for changes.", ["Default", "Colorblind", "High contrast"], "Default"),
+    ], true),
+    group("Color", [
+      S.row("Hue", "Base hue for the window and main-pane surfaces.", S.slider(p.hue / 360, p.hue + "°")),
+      S.row("Saturation", "How strongly the hue tints the interface. Zero keeps it neutral.", S.slider(p.saturation / 100, p.saturation + "%")),
+      S.row("Dark-mode lightness", light ? "This only affects dark mode. Your dark-mode value is preserved." : "Base brightness of the dark theme. Lower values are darker; zero is true black.", S.slider(p.darkLightness / 30, p.darkLightness + "%", { disabled: light })),
+    ]),
+    group("Translucency", [
+      S.row("Sidebar opacity", "Applies to the project rail and the other glass panes.", S.slider((p.sidebarOpacity - 15) / 85, p.sidebarOpacity + "%", { disabled: light })),
+      toggle("Main pane glass", "Extend the translucent treatment to the main pane behind sessions and editors.", p.glass !== false, light),
+    ], false, light ? "Translucency is available in dark mode." : "How much of the desktop shows through Monoptah."),
+    group("Chat background", [`<div style="padding:16px"><div class="st-dropzone" data-src="settings/pages/appearance.rs:551" data-spec="h 144 · r 8">${kit.icon("image-add", 20)}<span class="l">Choose an image</span></div></div>`], false, "An image behind your chat panes. It stays on this device."),
+    group("Layout", [
+      segmented("Layout", "Tree groups sessions by project and worktree and keeps the workspace tabs and right panel.", ["Classic", "Focused", "Tree"], "Focused"),
+      segmented("Workspace style", "Choose a rounded card or a full-height boxy workspace. Ctrl+Alt+L switches between them.", ["Rounded", "Boxy"], "Boxy"),
+      S.row("Interface scale", "Zoom the whole interface. You can also use Ctrl+=, Ctrl+-, and Ctrl+0 (Cmd on macOS).", S.select("100%", { w: 72 })),
+      toggle("Show excluded files", "Show files and folders Git excludes, such as build output and dependencies, in the explorer.", false),
+    ]),
+  ];
+}
+function chat() {
+  return [
+    group("Transcript", [
+      segmented("Transcript layout", "Show prompts at full width or as right-aligned chat bubbles.", ["Full width", "Chat"], "Chat"),
+      toggle("Anchor prompts to top", "Place new prompts at the top, with replies below.", true),
+      toggle("Smooth text reveal", "Reveal incoming text gradually.", true),
+      toggle("Collapse tool groups", "Keep tool groups closed, even while they run. Click a group to see its steps.", false),
+      toggle("Fold finished work", 'Fold a finished reply’s tool calls under "worked for". Turn off to keep text and tool groups inline.', true),
+    ], true),
+    group("Composer", [
+      segmented("Follow-up behavior", "Queue follow-ups until the active turn finishes, or steer the active turn immediately.", ["Queue", "Steer"], "Steer"),
+      toggle("Auto resume at usage limit reset", "When a session hits its usage limit, resume it automatically once the limit resets. You can still turn it off per session from the usage notice.", false),
+      segmented("Model controls", "Show model options beside the picker instead of inside the model menu.", ["Menu", "Beside"], "Menu"),
+      toggle("Autocorrect", "Spell check and autocorrect prompts.", false),
+    ]),
+    group("Editor", [
+      toggle("Format on save", "Format supported files with Prettier before saving.", true),
+      toggle("Inline blame", "Show who last changed the line under the cursor, and when, at the end of that line.", true),
+    ]),
+    group("Code review", [segmented("Diff view", "Review changes in the editor or in a combined diff.", ["Editor", "Unified"], "Editor")]),
+    group("Extras", [
+      toggle("Composer mascot", "Show the project mascot while an agent works.", true),
+      segmented("Empty session", "Stir dithered ink, play a game, or leave it blank.", ["Ink", "Games", "Off"], "Ink"),
+    ]),
+  ];
+}
+const frame = (id, title, desc, groups) => `<div class="ovb-settings-frame ovb-settings-stage" style="width:1286px">
+  ${S.nav(id, { hover: id === "appearance" ? "connections" : undefined })}
+  <div>${S.header(title, { restore: id === "appearance" })}${S.content(title, desc, groups)}</div></div>`;
+kit.mount("#board", () => `
+  ${heading("Settings shell, Appearance and Chat", "settings/mod.rs · settings/pages/appearance.rs · settings/pages/chat.rs")}
+  ${section("Appearance", [sample("Appearance · Focused and Boxy", frame("appearance", "Appearance", "Theme, tint, translucency, workspace layout, and conversation backgrounds.", appearance()), "ref-settings-appearance-1 / ref-settings-appearance-2 / ref-light-settings-appearance")])}
+  ${section("Settings navigation and palette picker", [
+    sample("Workspace palette picker", S.selectList(palettes(kit.values().mode === "light"), kit.values().palette, { filter: true }), "ref-settings-appearance-theme-select-crop"),
+    sample("Collapsed navigation · search in the header", `<div class="ovb-settings-stage ovb-settings-header-preview">${S.header("Appearance", { restore: true, search: true, hoverRestore: true })}</div>`),
+  ])}
+  ${section("Chat", [sample("Chat preferences", frame("chat", "Chat", "How transcripts read, what the composer does with a follow-up, how files save, and how diffs open.", chat()), "ref-settings-chat-1 / ref-settings-chat-2")])}
+  <p class="kit-caption" lang="zh-CN"><b>设置外壳、外观与对话。</b>保留 260 px 导航与 960 px 设置卡片的实机尺寸，页面按完整内容自然展开。切换 Mode 可看到浅色下仅限深色的控件禁用。窗口级标题栏与页脚由外壳组件板展示。</p>
+`);
+</script>
+</body>
+</html>

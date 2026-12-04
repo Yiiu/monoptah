@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en" data-appearance="dark">
+<head>
+<meta charset="utf-8">
+<title>Tokens · Motion</title>
+<script type="application/json" data-ryugi-tweaks>
+{"version":1,"controls":{"mode":{"type":"enum","label":"Mode","section":"Theme","default":"dark","options":["dark","light"]},"palette":{"type":"enum","label":"Palette","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"harbor","label":"Harbor"},{"value":"moss","label":"Moss"},{"value":"ember","label":"Ember"},{"value":"orchid","label":"Orchid"},{"value":"tidepool","label":"Tidepool"},{"value":"dune","label":"Dune"},{"value":"rosewood","label":"Rosewood"},{"value":"glacier","label":"Glacier"},{"value":"arcade","label":"Arcade"},{"value":"ink","label":"Ink"}]},"accent":{"type":"enum","label":"Accent","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"blue","label":"Blue"},{"value":"violet","label":"Violet"},{"value":"pink","label":"Pink"},{"value":"red","label":"Red"},{"value":"orange","label":"Orange"},{"value":"green","label":"Green"},{"value":"custom","label":"Custom"}]},"accentCustom":{"type":"color","label":"Custom accent","section":"Theme","default":"#e47fa6","options":["#4da3f5","#8b5cf6","#ec4899","#ef4444","#f59e0b","#10b981","#e47fa6"]},"hue":{"type":"range","label":"Hue","section":"Theme","default":240,"min":0,"max":360,"step":1},"saturation":{"type":"range","label":"Saturation","section":"Theme","default":0,"min":0,"max":100,"step":1},"darkLightness":{"type":"range","label":"Dark lightness","section":"Theme","default":9,"min":0,"max":30,"step":1},"glass":{"type":"boolean","label":"Glass","section":"Glass","default":true},"sidebarOpacity":{"type":"range","label":"Sidebar opacity","section":"Glass","default":85,"min":15,"max":100,"step":1},"desktop":{"type":"color","label":"Desktop behind glass","section":"Glass","default":"#080808"},"redlines":{"type":"boolean","label":"Redlines","section":"Annotations","default":false},"sources":{"type":"boolean","label":"Sources","section":"Annotations","default":false}}}
+</script>
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="../kit/kit.css">
+<script src="../kit/theme.js"></script>
+<script src="../kit/sprites.js"></script>
+<script src="../kit/kit.js"></script>
+<style>
+  .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  .card { border-radius: 12px; background: rgba(var(--ink), 0.035); border: 1px solid rgba(var(--ink), 0.08); padding: 14px 16px 14px; display: flex; flex-direction: column; gap: 10px; }
+  .card h3 { margin: 0; font-size: 13px; font-weight: 600; }
+  .stage { height: 96px; border-radius: 8px; background: rgba(var(--ink), 0.035); display: grid; place-items: center; overflow: hidden; position: relative; }
+  .val { font: 500 11.5px/16px var(--font-mono); }
+  .card .kit-src { margin-top: auto; }
+  .note { font-size: 11.5px; line-height: 16px; color: rgba(var(--ink), 0.55); }
+
+  /* Each loop: the motion, a hold, then an instant reset. */
+  .disc { width: 160px; background: rgba(var(--ink), 0.1); border-radius: 6px; animation: disc 1.6s infinite; }
+  @keyframes disc { 0% { height: 0; animation-timing-function: cubic-bezier(0.33, 1, 0.68, 1); } 12.5%, 70% { height: 56px; animation-timing-function: cubic-bezier(0.33, 1, 0.68, 1); } 82.5%, 100% { height: 0; } }
+  .modal { width: 150px; height: 56px; border-radius: 16px; background: var(--floating); border: 1px solid rgba(var(--ink), 0.1); box-shadow: 0 24px 48px rgba(0,0,0,.3); animation: rise 1.6s infinite; }
+  @keyframes rise { 0% { opacity: 0; transform: translateY(6px); animation-timing-function: cubic-bezier(0.33, 1, 0.68, 1); } 12.5%, 85% { opacity: 1; transform: none; } 85.1%, 100% { opacity: 0; } }
+  .pop { width: 140px; height: 50px; border-radius: 12px; background: var(--floating); border: 1px solid rgba(var(--ink), 0.1); animation: pop 1.6s infinite; }
+  @keyframes pop { 0% { opacity: 0; transform: translateY(-8px); animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1); } 10.6%, 85% { opacity: 1; transform: none; } 85.1%, 100% { opacity: 0; } }
+  .chev { color: rgba(var(--ink), 0.6); animation: chev 1.6s infinite; display: inline-flex; }
+  @keyframes chev { 0% { transform: rotate(0deg); animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1); } 18.75%, 55% { transform: rotate(90deg); animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1); } 73.75%, 100% { transform: rotate(0deg); } }
+  .send { width: 26px; height: 26px; border-radius: 999px; background: var(--send); color: var(--send-ink); display: grid; place-items: center; }
+  .send i { display: block; width: 10px; height: 10px; background: currentColor; border-radius: 2px; animation: morph 1.6s infinite; }
+  @keyframes morph { 0% { width: 2px; height: 11px; border-radius: 1px; animation-timing-function: cubic-bezier(0.33, 1, 0.68, 1); } 20%, 60% { width: 9px; height: 9px; border-radius: 2px; animation-timing-function: cubic-bezier(0.33, 1, 0.68, 1); } 80%, 100% { width: 2px; height: 11px; border-radius: 1px; } }
+  .tween { width: 160px; height: 40px; border-radius: 8px; animation: tween 2.4s infinite; }
+  @keyframes tween { 0%, 35% { background: #171717; } 50%, 85% { background: #1c1613; } 100% { background: #171717; } }
+  .shim { font-size: 14px; line-height: 20px; white-space: nowrap; }
+</style>
+</head>
+<body class="kit-surface">
+<main id="board" class="kit-sheet"></main>
+<script>
+const card = (title, stage, value, note, src) => `<div class="card" data-src="${src}"><h3>${title}</h3><div class="stage">${stage}</div><div class="val">${value}</div><div class="note">${note}</div><span class="kit-src">${src}</span></div>`;
+
+kit.mount("#board", () => `
+  <header class="kit-sheet-head"><h1 class="kit-h1">Motion</h1><span class="kit-meta">live; CSS loops add a hold between runs so each motion can be seen</span></header>
+  <div class="cards">
+    ${card("Disclosure", `<div class="disc"></div>`, "200 ms · ease-out cubic = cubic-bezier(.33,1,.68,1)", "Accordions measure their height and animate it; the project tree's chevron turns on the same curve.", "disclosure.rs:14, :18 · project_tree/render.rs:1274")}
+    ${card("Modal enter", `<div class="modal"></div>`, "200 ms · ease-out cubic · rise 6 px · fade", "Dismissal is immediate. Scrim black 35% (dark), 18% (light).", "modal.rs:18-27, :31")}
+    ${card("Popover / menu enter", `<div class="pop"></div>`, "170 ms · cubic-bezier(.16,1,.3,1) · 8 px from the anchor side", "Ports Popover.tsx .popover-open; closes without animation.", "popover.rs:282-297")}
+    ${card("Phase chevron", `<span class="chev">${kit.icon("chevron-right", 28)}</span>`, "300 ms · cubic-bezier(.22,1,.36,1) · quarter turn", "The phase tile glyph morphs into the chevron; the composer uses the same curve.", "phase_tile.rs:20, :99 · composer_motion.rs:63")}
+    ${card("Send ↔ stop morph", `<span class="send"><i></i></span>`, "MORPH 320 ms · ROLL 240 ms", "The send arrow becomes the stop square while a turn runs (shape here is indicative).", "send_morph.rs:24-25")}
+    ${card("Theme tween", `<div class="tween"></div>`, "360 ms between project themes", "Switching to a project with another theme blends every token over 360 ms.", "theme.rs:62")}
+    ${card("Wave spinner", `<div id="spinner" style="transform:scale(4)"></div>`, "1.2 s period · 3×3 dots, rows #6f84a3 #e8b583 #e47fa6", "A wave washes top-left to bottom-right; off-diagonal dots peak dimmer. Exact port of spinner_at.", "session_mark.rs:13-52")}
+    ${card("Shimmer", `<span id="shimmer" class="shim">Running npm run native:check</span>`, "1.6 s sweep · ink 0.4 → 1 · band 2/7 of the line", "Running phase titles. Exact port of the per-glyph sweep.", "activity.rs:81-101")}
+    ${card("Breathing dot", `<span id="breath" style="transform:scale(3);display:grid;place-items:center"></span>`, "2 s · breath = ½ − ½·cos · success colour", "Background task clock: the dot brightens (0.65→1) while its 12 px halo fades (0.25→0).", "conversation/background_tasks.rs:171-207")}
+    ${card("Running outline", `<span id="outline" style="position:relative;display:block;width:72px;height:60px"></span>`, "1.6 s orbit · comet 0.33 of the perimeter · track 24%", "Around a running agent's tile (drawn 3×). Reduced motion holds a static 48% ring.", "session_mark.rs:222-310")}
+    ${card("Subagent mascot", `<span id="mascot" style="color:rgba(var(--ink),.75)"></span>`, "460 ms loop · rest then talk, 230 ms each (1 px hop)", "Running subagent rows alternate the sprite's poses; idle rows hold the rest pose.", "transcript/mascot.rs:118-135")}
+    ${card("Turn and composer", `<span class="note" style="text-align:center">composer lift 120 ms → settle 480 ms</span>`, "120 ms · 480 ms · cubic-bezier(.22,1,.36,1)", "Composer motion when a turn starts and ends.", "conversation.rs:4801, :4823 · composer_motion.rs:63")}
+  </div>
+  <p class="kit-caption" lang="zh-CN"><b>动效。</b>时长与曲线都来自 Rust 源码：ease_out 是三次缓出 1−(1−t)³，等价于 cubic-bezier(.33,1,.68,1)；相位箭头和输入框用 (.22,1,.36,1)；弹出菜单用 (.16,1,.3,1)。转圈、扫光、呼吸点、运行描边和小怪物帧是按代码公式逐帧重算的，不是近似动画；其余卡片用 CSS 循环演示，并在两次之间停顿。</p>`);
+
+const T0 = performance.now();
+const ROWS = ["#6f84a3", "#e8b583", "#e47fa6"];
+function hexA(hex, a) { const n = parseInt(hex.slice(1), 16); return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a.toFixed(3)})`; }
+function tick(now) {
+  const t = (now - T0) / 1000;
+  const sp = document.getElementById("spinner");
+  if (sp) {
+    const phase = ((t % 1.2) / 1.2) * Math.PI * 2;
+    let html = "";
+    for (let row = 0; row < 3; row++) for (let col = 0; col < 3; col++) {
+      const wave = Math.pow(0.5 - 0.5 * Math.cos(phase - (col + row) * 0.9), 3.52);
+      const peak = 0.93 * (1 - (0.65 * Math.abs(col - row)) / 2);
+      const s = 2.5 * (0.89 + 0.11 * peak * wave);
+      html += `<span style="position:absolute;left:${col * 4 + 2 - s / 2}px;top:${row * 4 + 2 - s / 2}px;width:${s}px;height:${s}px;border-radius:50%;background:${hexA(ROWS[row], 0.07 + peak * wave)}"></span>`;
+    }
+    sp.style.cssText = "position:relative;width:12px;height:12px;transform:scale(4)";
+    sp.innerHTML = html;
+  }
+  const sh = document.getElementById("shimmer");
+  if (sh) {
+    if (!sh.dataset.split) { sh.innerHTML = [...sh.textContent].map((c) => `<span>${c === " " ? "&nbsp;" : kit.esc(c)}</span>`).join(""); sh.dataset.split = "1"; }
+    const spans = sh.children, width = sh.getBoundingClientRect().width || 1, left = sh.getBoundingClientRect().left;
+    const center = -0.25 + ((t / 1.6) % 1) * 1.5;
+    for (const s of spans) {
+      const x = (s.getBoundingClientRect().left - left + 14 * 0.25) / width;
+      const sweep = Math.max(0, 1 - Math.abs(x - center) / (2 / 7));
+      s.style.color = `rgba(var(--ink),${(0.4 + 0.6 * sweep).toFixed(3)})`;
+    }
+  }
+  const br = document.getElementById("breath");
+  if (br) {
+    const breath = 0.5 - 0.5 * Math.cos(((t % 2) / 2) * Math.PI * 2);
+    br.innerHTML = `<span style="width:12px;height:12px;border-radius:50%;display:grid;place-items:center;background:color-mix(in srgb,var(--success) ${(25 * (1 - breath)).toFixed(1)}%,transparent)"><span style="width:6px;height:6px;border-radius:50%;background:color-mix(in srgb,var(--success) ${(100 * (0.65 + 0.35 * breath)).toFixed(1)}%,transparent)"></span></span>`;
+  }
+  const ol = document.getElementById("outline");
+  if (ol) {
+    // Activity tile 22x18 r5 at 3x; ring width 0.75 (3x = 2.25), outset 1 + width.
+    const k = 3, width = 0.75 * k, outset = 1 * k + width, w = 22 * k + 2 * outset, h = 18 * k + 2 * outset, r = 5 * k + outset;
+    const pr = r - width / 2, pw = w - width, ph = h - width;
+    const phase = (t % 1.6) / 1.6, steps = 18, sweep = 0.33 / steps;
+    let segs = "";
+    for (let i = 0; i < steps; i++) {
+      const blend = (i + 1) / steps;
+      const at = phase - (1 - blend) * 0.33;
+      const start = (((at - sweep) % 1) + 1) % 1;
+      const white = (48 * Math.pow(blend, 6)).toFixed(1);
+      segs += `<rect x="${width / 2}" y="${width / 2}" width="${pw}" height="${ph}" rx="${pr}" pathLength="1" fill="none" stroke="color-mix(in srgb,#fff ${white}%,var(--running))" stroke-opacity="${(0.87 * blend * blend).toFixed(3)}" stroke-width="${width}" stroke-dasharray="${(sweep * 1.12).toFixed(4)} 1" stroke-dashoffset="${(-start).toFixed(4)}"/>`;
+    }
+    ol.style.width = w + "px"; ol.style.height = h + "px";
+    ol.innerHTML = `<span style="position:absolute;left:${outset}px;top:${outset}px;width:${22 * k}px;height:${18 * k}px;border-radius:${5 * k}px;background:rgba(var(--ink),.1)"></span><svg width="${w}" height="${h}" style="position:absolute;inset:0;overflow:visible"><rect x="${width / 2}" y="${width / 2}" width="${pw}" height="${ph}" rx="${pr}" fill="none" stroke="var(--running)" stroke-opacity="0.24" stroke-width="${width}"/>${segs}</svg>`;
+  }
+  const m = document.getElementById("mascot");
+  if (m) {
+    const talk = (t % 0.46) >= 0.23; // pulse phase >= 0.5 of a 460 ms loop
+    m.innerHTML = kit.sprite("mascot", "Explore", "currentColor", 48, talk ? "talk" : "rest");
+  }
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+</script>
+</body>
+</html>

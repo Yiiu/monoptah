@@ -1,0 +1,10 @@
+config.json
+artifacts/*
+!artifacts/document/
+artifacts/document/*/.artifact-id
+# The native UI kit artboard is committed (docs/design); every other artboard stays local.
+!artifacts/artboard/
+artifacts/artboard/*
+!artifacts/artboard/native-ui/
+artifacts/artboard/native-ui/comments.json
+artifacts/artboard/native-ui/.artifact-id

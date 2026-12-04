@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en" data-appearance="dark">
+<head>
+<meta charset="utf-8">
+<title>Shell · Focused and Tree sidebars</title>
+<script type="application/json" data-ryugi-tweaks>
+{"version":1,"controls":{"mode":{"type":"enum","label":"Mode","section":"Theme","default":"dark","options":["dark","light"]},"palette":{"type":"enum","label":"Palette","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"harbor","label":"Harbor"},{"value":"moss","label":"Moss"},{"value":"ember","label":"Ember"},{"value":"orchid","label":"Orchid"},{"value":"tidepool","label":"Tidepool"},{"value":"dune","label":"Dune"},{"value":"rosewood","label":"Rosewood"},{"value":"glacier","label":"Glacier"},{"value":"arcade","label":"Arcade"},{"value":"ink","label":"Ink"}]},"accent":{"type":"enum","label":"Accent","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"blue","label":"Blue"},{"value":"violet","label":"Violet"},{"value":"pink","label":"Pink"},{"value":"red","label":"Red"},{"value":"orange","label":"Orange"},{"value":"green","label":"Green"},{"value":"custom","label":"Custom"}]},"accentCustom":{"type":"color","label":"Custom accent","section":"Theme","default":"#e47fa6","options":["#4da3f5","#8b5cf6","#ec4899","#ef4444","#f59e0b","#10b981","#e47fa6"]},"hue":{"type":"range","label":"Hue","section":"Theme","default":240,"min":0,"max":360,"step":1},"saturation":{"type":"range","label":"Saturation","section":"Theme","default":0,"min":0,"max":100,"step":1},"darkLightness":{"type":"range","label":"Dark lightness","section":"Theme","default":9,"min":0,"max":30,"step":1},"glass":{"type":"boolean","label":"Glass","section":"Glass","default":true},"sidebarOpacity":{"type":"range","label":"Sidebar opacity","section":"Glass","default":85,"min":15,"max":100,"step":1},"desktop":{"type":"color","label":"Desktop behind glass","section":"Glass","default":"#080808"},"redlines":{"type":"boolean","label":"Redlines","section":"Annotations","default":false},"sources":{"type":"boolean","label":"Sources","section":"Annotations","default":false}}}
+</script>
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="../kit/kit.css">
+<link rel="stylesheet" href="../kit/c/shell.css">
+<script src="../kit/theme.js"></script>
+<script src="../kit/sprites.js"></script>
+<script src="../kit/kit.js"></script>
+<script src="../kit/c/shell.js"></script>
+<style>
+.sidebar-sample { width: 260px; height: 510px; display: flex; flex-direction: column; }
+.sidebar-sample .sh-nav { flex: none; }
+.sidebar-row-sample { width: 260px; padding: 4px 8px; }
+.sidebar-state-grid .sh-state { max-width: 260px; }
+</style>
+</head>
+<body class="kit-surface">
+<main id="board" class="kit-sheet"></main>
+<script>
+const S = kit.c.shell;
+const noCap = '<span class="sh-nocap">from code, no capture yet</span>';
+const a = { title: "Fix Windows checkpoint tests", provider: "codex", age: "2m" };
+const b = { title: "Review search indexing", provider: "claude", age: "24m" };
+function cell(html, label, source, cls = "sidebar-row-sample", surface = "") {
+  return `<div class="sh-cell"><div class="sh-stage ${surface} ${cls}">${html}</div><span class="sh-state"><b>${label}</b><span class="kit-src">${source}</span></span></div>`;
+}
+const focused = S.navigation({ back: true }) + S.focusedSidebar({
+  nav: [{ label: "Today" }, { label: "New", trailing: "Ctrl+T" }, { label: "Inbox" }, { label: "Notes", trailing: 0 }, { label: "Automations" }, { label: "Contributors" }],
+  sessions: [{ title: "Today", filter: true, rows: [{ ...a, st: "selected" }, b] }],
+});
+const tree = S.navigation({ back: true }) + S.treeSidebar({
+  projects: S.treeProject({ name: "monoptah", st: "selected" }) + S.treeSession(b) + S.treeSession({ ...a, st: "selected", last: true }),
+});
+const rows = [
+  cell(S.sessionRow(a), "Idle", "ref-sidebar-focused-crop"),
+  cell(S.sessionRow({ ...a, st: "selected" }), "Selected", "ref-sidebar-focused-crop"),
+  cell(S.sessionRow({ ...a, st: "hover" }), "Hover · archive action", "ref-sidebar-row-hover-crop"),
+  cell(S.sessionRow({ ...a, mark: "working", phase: 0.4 }), `Working ${noCap}`, "shell.rs:7008"),
+  cell(S.sessionRow({ ...b, mark: "attention", statusLabel: "Needs approval" }), `Needs approval ${noCap}`, "session_mark.rs:390"),
+  cell(S.sessionRow({ ...a, draft: true }), `Draft ${noCap}`, "shell.rs:7008"),
+  cell(S.sessionRow({ ...b, compact: false, model: "Sonnet", branch: "main", pinned: true }), `Full · pinned ${noCap}`, "shell.rs:7008"),
+  cell(S.sessionRow({ ...a, compact: false, nested: true, model: "GPT-6.2 Sol", folder: "monoptah", mark: "waiting", statusLabel: "Waiting" }), `Full · nested · waiting ${noCap}`, "shell.rs:7008"),
+].join("");
+const treerows = [
+  cell(S.treeSession({ ...a, last: true }), "Idle · end of branch", "ref-shell-tree-boxy-session"),
+  cell(S.treeSession({ ...a, st: "selected" }), "Selected", "ref-shell-tree-boxy-session"),
+  cell(S.treeSession({ ...b, st: "hover" }), "Hovered", "ref-shell-tree-hover-card-crop"),
+  cell(S.treeSession({ ...a, title: "Fix checkpoint tests", activity: "running", branch: "main", phase: 0.42 }), `Working ${noCap}`, "shell/project_tree/render.rs:955"),
+  cell(S.treeSession({ ...b, title: "Check git status", activity: "needs", ask: "Approval required to run git status" }), `Needs you ${noCap}`, "shell/project_tree/render.rs:955"),
+  cell(S.treeSession({ ...a, title: "Fix checkpoint tests", activity: "waiting" }), `Waiting ${noCap}`, "shell/project_tree/render.rs:955"),
+  cell(S.treeSession({ ...b, activity: "done", unread: true, summary: "Search indexing review is ready." }), `Finished · unread ${noCap}`, "shell/project_tree/render.rs:955"),
+  cell(S.treeSession({ ...a, activity: "done" }), `Finished · read ${noCap}`, "shell/project_tree/render.rs:955"),
+  cell(S.treeSession({ ...a, title: "Restore checkpoint", activity: "failed", unread: true }), `Failed · unread ${noCap}`, "shell/project_tree/render.rs:955"),
+  cell(S.treeSession({ ...b, reminder: "In 1h" }), `Reminder ${noCap}`, "shell/project_tree/render.rs:955"),
+  cell(S.treeSession({ ...a, title: "Restore checkpoint", children: 3, childrenOpen: true }), `Expanded child rows ${noCap}`, "shell/project_tree/render.rs:955"),
+  cell(S.treeSession({ ...b, title: "Index search snapshots", depth: 2, last: true }), `Second-level session ${noCap}`, "shell/rails.rs:61"),
+].join("");
+const projects = [
+  cell(S.treeProject({ name: "monoptah", st: "selected" }), "Open project", "ref-shell-tree-boxy-session"),
+  cell(S.treeProject({ name: "dino-rogue", open: false, pinned: true }), `Collapsed · pinned ${noCap}`, "shell/project_tree/render.rs:504"),
+  cell(S.treeProject({ name: "line-lab", counts: { needsYou: 1, running: 2, unread: 3 } }), `Project counts ${noCap}`, "shell/project_tree/render.rs:1320"),
+  cell(S.treeProject({ name: "monoptah", st: "hover" }), `Project actions on hover ${noCap}`, "shell/project_tree/render.rs:504"),
+  cell(S.treeNode({ title: "main", open: true, caption: "Current checkout", diff: "+12 −2" }), `Worktree node ${noCap}`, "shell/project_tree/render.rs:1279"),
+  cell(S.treeNode({ title: "Archived", icon: "archive", open: false }), `Archived section ${noCap}`, "shell/project_tree/render.rs:1279"),
+].join("");
+kit.mount("#board", () => `
+  <header class="kit-sheet-head"><h1 class="kit-h1">Focused and Tree sidebars</h1><span class="kit-meta">Project navigation, session activity and hover preview</span></header>
+  <section class="sh-section"><h2 class="kit-h2">Focused and Tree navigation</h2><div class="sh-grid">
+    ${cell(focused, "Focused", "ref-sidebar-focused-crop", "sidebar-sample")}
+    ${cell(tree, "Tree", "ref-shell-tree-boxy-session", "sidebar-sample")}
+    ${cell(S.hoverCard({ provider: "claude", label: "Finished 24m ago", title: b.title, rows: [["Branch", "main"], ["Directory", "C:\\dev\\monoptah"]] }), "Session hover preview", "ref-shell-tree-hover-card-crop", "sidebar-preview", "pane")}
+  </div></section>
+  <section class="sh-section"><h2 class="kit-h2">Focused session rows</h2><div class="sh-grid sidebar-state-grid">${rows}</div></section>
+  <section class="sh-section"><h2 class="kit-h2">Tree project and worktree rows</h2><div class="sh-grid sidebar-state-grid">${projects}</div></section>
+  <section class="sh-section"><h2 class="kit-h2">Tree session rows</h2><div class="sh-grid sidebar-state-grid">${treerows}</div></section>
+  <p class="kit-caption" lang="zh-CN">Focused 使用项目标题、32px 导航行与会话分组，Tree 使用搜索、紧凑图标导航和项目树。树的缩进显示父子关系，状态可以出现在会话图块、行尾和次行上。运行中、待确认与未读等无实机截图的样例标为源码参考。</p>`);
+</script>
+</body>
+</html>
