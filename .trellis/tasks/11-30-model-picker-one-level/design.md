@@ -33,8 +33,8 @@ Popover("composer-models", Anchor::Slot(model_anchor), Side::Top)
 
 数据全部来自 `mono_model_options()` 已有的逻辑。把它拆成一个返回结构化数据的函数（例如 `model_settings(&self) -> ModelSettings { effort: Option<EffortSetting>, fast: Option<bool>, chips: Vec<Chip> }`），旧的 `MenuAction` 版本若再无调用者就删除；beside 模式的 pill（`mono_setting_menu`）继续用它原来的数据，不要改坏。
 
-- **头部行**：`Effort`（Codex 为 `Reasoning`，沿用 `effort_setting_label`）+ 当前值（强调色；未设置时为 “Default” + 次要色的默认档位名）；右侧 Fast 开关（模型 `fast` 时）和重置按钮。Fast 关闭时底色透明，开启时使用主题强调色浅底。Service Tier 独立显示目录提供的服务等级。
-- **滑杆**：`effort_slider.rs` 由会话和 Quick Composer 共用。细轨道在竖形手柄两侧留空，圆点和档位文字共享中心位置。点击和方向键触发 160 ms 缓出过渡，拖动时立即跟到最近档位，减少动态效果时直接定位。档位来自 `model.efforts`；若模型用 `controls` 表示 effort（`trigger_effort_label` 里那组 id），用该 control 的 choices，回调发 `model-setting:`。
+- **头部行**：高 24，间隔 6。左侧显示 `Effort`（Codex 为 `Reasoning`）及当前值；未设置时用中性文字显示 “Default” 及次要色的模型默认档位。右侧用 14 的闪电和重置图标。模型支持时显示 Fast，关闭时底色透明，开启时用 18% 的主题强调色浅底。底栏顶部、横向、底部内边距分别为 10、12、12，行间距为 10。
+- **滑杆**：`effort_slider.rs` 由会话和 Quick Composer 共用。和交互稿一致，轨道为 22 高的连续圆角胶囊，手柄为 26 的实心圆，圆点为 4，首末档中心距离轨道两端各 13。轨道下方间隔 6 排列档位文字。点击和方向键触发 160 ms 缓出过渡，拖动时立即跟到最近档位，减少动态效果时直接定位。档位来自 `model.efforts`；若模型用 `controls` 表示 effort（`trigger_effort_label` 里那组 id），用该 control 的 choices，回调发 `model-setting:`。
 - **chip**：Thinking（开关）、Service Tier（选择）、其余 controls（开关或选择），顺序沿用 `mono_model_options` 的 sort key。开关类点一下发对应 id；选择类在 chip 上方弹出 `popover.rs` 的 `Menu`（`menu_popover`，锚在 chip 的 `AnchorSlot`），选项与旧子菜单相同。OpenCode 的 `agent` control 照旧跳过。
 - **重置**：effort 清回默认、fast 关、tier 清空、thinking 清空、`model_settings` 中本模型 control 的键移除，然后 `save_settings`。没有改动时禁用。
 - `model_controls == "beside"` 时不渲染底栏。

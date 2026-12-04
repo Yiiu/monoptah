@@ -1,11 +1,11 @@
 use crate::{
     popover::AnchorSlot,
     reveal::bezier,
-    theme::{accent_color, content, floating_fill},
+    theme::{accent_color, black, content, white},
 };
 use gpui::{
-    App, DispatchPhase, Div, FocusHandle, KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent,
-    Pixels, Role, SharedString, Window, canvas, div, prelude::*, px, relative,
+    App, BoxShadow, DispatchPhase, Div, FocusHandle, KeyDownEvent, MouseButton, MouseMoveEvent,
+    MouseUpEvent, Pixels, Role, SharedString, Window, canvas, div, prelude::*, px, relative,
 };
 use std::{
     cell::Cell,
@@ -14,6 +14,10 @@ use std::{
 };
 
 const EFFORT_TRANSITION: Duration = Duration::from_millis(160);
+const TRACK_HEIGHT: f32 = 22.;
+const THUMB_DIAMETER: f32 = 26.;
+const THUMB_RADIUS: f32 = THUMB_DIAMETER / 2.;
+const DOT_DIAMETER: f32 = 4.;
 
 #[derive(Clone, Copy)]
 struct EffortMotion {
@@ -77,9 +81,9 @@ impl EffortSlider {
             let track = self.track.clone();
             move |x: Pixels| {
                 let bounds = track.get()?;
-                let width = bounds.size.width.max(px(1.));
-                let ratio = ((x - bounds.origin.x) / width).clamp(0., 1.);
-                Some(((ratio * steps as f32) as usize).min(last))
+                let travel = (bounds.size.width - px(THUMB_DIAMETER)).max(px(1.));
+                let ratio = ((x - bounds.origin.x - px(THUMB_RADIUS)) / travel).clamp(0., 1.);
+                Some((ratio * last as f32).round() as usize)
             }
         };
         let select = Rc::new(on_select);
@@ -153,9 +157,16 @@ impl EffortSlider {
                     .aria_max_numeric_value(last as f64)
                     .aria_numeric_value_step(1.)
                     .track_focus(&self.focus)
-                    .focus_visible(|s| s.rounded_full().bg(content(0.08)))
+                    .rounded_full()
+                    .bg(content(0.1))
+                    .focus_visible(|s| {
+                        s.shadow(vec![
+                            BoxShadow::new(px(0.), px(0.), accent_color().opacity(0.5))
+                                .spread_radius(px(2.)),
+                        ])
+                    })
                     .relative()
-                    .h(px(24.))
+                    .h(px(TRACK_HEIGHT))
                     .cursor_pointer()
                     .child(self.track.probe())
                     .child(pointer_events)
@@ -189,23 +200,29 @@ impl EffortSlider {
                         cx.stop_propagation();
                     }),
             )
-            .child(div().flex().text_size(px(10.)).children(
-                labels.iter().cloned().enumerate().map(|(step, name)| {
-                    div()
-                        .debug_selector(move || format!("{id}-label-{step}"))
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_center()
-                        .when(step == index, |d| d.font_weight(gpui::FontWeight::MEDIUM))
-                        .text_color(if step == index {
-                            content(0.9)
-                        } else {
-                            content(0.55)
-                        })
-                        .child(name)
-                }),
-            ))
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .px(px(2.))
+                    .mt(px(6.))
+                    .text_size(px(10.5))
+                    .line_height(px(13.65))
+                    .children(labels.iter().enumerate().map(|(step, name)| {
+                        let tick = match name.as_str() {
+                            "Minimal" => "Min".into(),
+                            "Medium" => "Med".into(),
+                            "Extra High" => "XHigh".into(),
+                            _ => name.clone(),
+                        };
+                        div()
+                            .debug_selector(move || format!("{id}-label-{step}"))
+                            .min_w_0()
+                            .truncate()
+                            .text_color(content(if step == index { 0.9 } else { 0.38 }))
+                            .child(tick)
+                    })),
+            )
     }
 }
 
@@ -240,76 +257,60 @@ impl RenderOnce for EffortRail {
             motion.set(None);
             index as f32
         };
-        // The handle and dots use the same equal-width cells as labels and hit testing.
-        let center = |step: f32| (step + 0.5) / steps as f32;
-        let handle = center(position);
-        let first = center(0.);
-        let last = center((steps - 1) as f32);
+        let travel = (steps - 1).max(1) as f32;
+        let progress = position / travel;
         let selected = if is_default {
-            content(0.54)
+            content(0.28)
         } else {
             accent_color()
         };
+        // The thumb's center travels inside this inset. The fill extends to its far edge.
         div()
             .absolute()
-            .size_full()
-            .when(handle > first, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .left(relative(first))
-                        .right(relative(1. - handle))
-                        .top(px(10.))
-                        .ml(px(-3.))
-                        .mr(px(8.))
-                        .h(px(4.))
-                        .rounded_full()
-                        .bg(selected),
-                )
-            })
-            .when(handle < last, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .left(relative(handle))
-                        .right(relative(1. - last))
-                        .top(px(10.))
-                        .ml(px(8.))
-                        .mr(px(-3.))
-                        .h(px(4.))
-                        .rounded_full()
-                        .bg(content(0.15)),
-                )
-            })
+            .left(px(THUMB_RADIUS))
+            .right(px(THUMB_RADIUS))
+            .top_0()
+            .h_full()
+            .child(
+                div()
+                    .absolute()
+                    .debug_selector(move || format!("{id}-fill"))
+                    .left(px(-THUMB_RADIUS))
+                    .right(relative(1. - progress))
+                    .mr(px(-THUMB_RADIUS))
+                    .top_0()
+                    .h_full()
+                    .rounded_full()
+                    .bg(selected),
+            )
             .children((0..steps).map(|step| {
-                let step_position = step as f32;
                 div()
                     .absolute()
                     .debug_selector(move || format!("{id}-stop-{step}"))
-                    .left(relative(center(step_position)))
-                    .ml(px(-1.5))
-                    .top(px(10.5))
-                    .size(px(3.))
+                    .left(relative(step as f32 / travel))
+                    .ml(px(-DOT_DIAMETER / 2.))
+                    .top(px((TRACK_HEIGHT - DOT_DIAMETER) / 2.))
+                    .size(px(DOT_DIAMETER))
                     .rounded_full()
-                    .bg(if (step_position - position).abs() < 0.16 {
-                        content(0.)
-                    } else if step_position < position {
-                        floating_fill().opacity(0.85)
+                    .bg(if step as f32 <= position {
+                        black(0.35)
                     } else {
-                        content(0.36)
+                        content(0.35)
                     })
             }))
             .child(
                 div()
                     .absolute()
                     .debug_selector(move || format!("{id}-thumb"))
-                    .left(relative(handle))
-                    .ml(px(-4.))
-                    .top(px(2.))
-                    .w(px(8.))
-                    .h(px(20.))
+                    .left(relative(progress))
+                    .ml(px(-THUMB_RADIUS))
+                    .top(px((TRACK_HEIGHT - THUMB_DIAMETER) / 2.))
+                    .size(px(THUMB_DIAMETER))
                     .rounded_full()
-                    .bg(selected),
+                    .bg(white(1.))
+                    .shadow(vec![
+                        BoxShadow::new(px(0.), px(1.), black(0.5)).blur_radius(px(3.)),
+                    ]),
             )
     }
 }

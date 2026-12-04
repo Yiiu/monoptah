@@ -102,7 +102,12 @@ fn model_picker_footer_follows_model_and_provider_picks(cx: &mut TestAppContext)
     open_picker(window, visual, "composer-model", claude_models());
 
     assert!(visual.debug_bounds("model-picker-effort-slider").is_some());
-    assert!(visual.debug_bounds("model-picker-fast").is_some());
+    let fast = visual.debug_bounds("model-picker-fast").unwrap();
+    let reset = visual.debug_bounds("model-picker-reset").unwrap();
+    assert_eq!(fast.size.height, px(24.));
+    assert_eq!(reset.size, gpui::size(px(24.), px(24.)));
+    assert_eq!(fast.top(), reset.top());
+    assert_eq!(reset.left() - fast.right(), px(6.));
 
     visual.simulate_keystrokes("secondary-3");
     visual.run_until_parked();
@@ -198,25 +203,47 @@ fn model_picker_effort_drag_persists_and_reset_restores_the_model_default(cx: &m
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     open_picker(window, visual, "composer-model", claude_models());
     let slider = visual.debug_bounds("model-picker-effort-slider").unwrap();
-    let label_centers = [
+    assert_eq!(slider.size.height, px(22.));
+    let labels = [
         "model-picker-effort-slider-label-0",
         "model-picker-effort-slider-label-1",
         "model-picker-effort-slider-label-2",
     ]
-    .map(|selector| visual.debug_bounds(selector).unwrap().center().x);
-    let stop_centers = [
+    .map(|selector| visual.debug_bounds(selector).unwrap());
+    assert!((labels[0].left() - slider.left() - px(2.)).abs() < px(1.));
+    assert!((slider.right() - labels[2].right() - px(2.)).abs() < px(1.));
+    let left_gap = labels[1].left() - labels[0].right();
+    let right_gap = labels[2].left() - labels[1].right();
+    assert!((left_gap - right_gap).abs() < px(1.));
+    for label in labels {
+        assert!((label.top() - slider.bottom() - px(6.)).abs() < px(1.));
+    }
+    let stops = [
         "model-picker-effort-slider-stop-0",
         "model-picker-effort-slider-stop-1",
         "model-picker-effort-slider-stop-2",
     ]
-    .map(|selector| visual.debug_bounds(selector).unwrap().center().x);
-    for (label, stop) in label_centers.into_iter().zip(stop_centers) {
-        assert!((label - stop).abs() < px(1.));
+    .map(|selector| visual.debug_bounds(selector).unwrap());
+    let stop_centers = stops.map(|stop| stop.center().x);
+    assert!((stop_centers[0] - slider.left() - px(13.)).abs() < px(1.));
+    assert!((stop_centers[1] - slider.center().x).abs() < px(1.));
+    assert!((slider.right() - stop_centers[2] - px(13.)).abs() < px(1.));
+    for stop in stops {
+        assert_eq!(stop.size, gpui::size(px(4.), px(4.)));
+        assert!((stop.center().y - slider.center().y).abs() < px(1.));
     }
     let thumb = visual
         .debug_bounds("model-picker-effort-slider-thumb")
         .unwrap();
+    assert_eq!(thumb.size, gpui::size(px(26.), px(26.)));
     assert!((thumb.center().x - stop_centers[1]).abs() < px(1.));
+    assert!((thumb.center().y - slider.center().y).abs() < px(1.));
+    let fill = visual
+        .debug_bounds("model-picker-effort-slider-fill")
+        .unwrap();
+    assert!((fill.left() - slider.left()).abs() < px(1.));
+    assert!((fill.right() - thumb.right()).abs() < px(1.));
+    assert_eq!(fill.size.height, slider.size.height);
     let end = point(slider.right() - px(2.), slider.center().y);
     visual.simulate_mouse_down(slider.center(), MouseButton::Left, Default::default());
     visual.simulate_mouse_move(end, MouseButton::Left, Default::default());

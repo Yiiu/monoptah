@@ -11,7 +11,7 @@
 
 1. [x] **ModelList 单一布局**（`pickers.rs`）：删竖排 `render`，以 `render_quick` 为基础合并；tab 固定尺寸、下划线、去掉悬停切换；初始 tab 总是当前 provider，停用 `model_picker_tab` 的读写。
 2. [x] **行与搜索**：收藏行去前缀加图标、次要文字、星标显隐、强调色对勾；query 非空时跨 provider 生成条目并触发 `discover`；搜索态的 tab 行、`All providers · N`、清除按钮、“Loading …” 行。
-3. [x] **快捷键**：`key_context("ModelList")`；`PickModelRow(n)`、`NextModelTab`、`PreviousModelTab` 动作及在 `shell.rs` 的绑定；编号只数可选行；提示标签与修饰键显示；回合进行中的提示行。
+3. [x] **快捷键**：`key_context("ModelList")`；`PickModelRow(n)`、`NextModelTab`、`PreviousModelTab` 动作及在 `shell.rs` 的绑定；编号只数可选行，提供无障碍快捷键属性；回合进行中的提示行。
 4. [x] **共享滑杆**：把 `quick_composer.rs` 的 `effort()` 中的滑杆抽成共享函数，quick composer 改用它。
 5. [x] **composer 一级弹窗**（`conversation.rs`、`conversation/mono.rs`、`conversation/accounts.rs`）：删 `ComposerMenu::Model` 菜单分支和 Flyout；所有入口改走一级弹窗；popover 宽 340、高度随内容；选中后不关闭；Esc 关闭并还焦点。
 6. [x] **设置底栏**：`mono_model_options` 的逻辑拆成结构化数据；渲染头部行、滑杆、chip（选择类用 `menu_popover` 小菜单）、重置；全部经 `menu_choice` 保存；beside 模式不渲染。

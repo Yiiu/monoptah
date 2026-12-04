@@ -530,73 +530,112 @@ impl Conversation {
         let header = div()
             .flex()
             .items_center()
-            .gap(px(4.))
+            .h(px(24.))
+            .gap(px(6.))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .gap(px(4.))
+                    .gap(px(6.))
+                    .when(effort.is_none() && fast.is_none(), |d| {
+                        d.text_color(content(0.5)).child("Settings")
+                    })
                     .children(effort.as_ref().map(|effort| {
                         let value = effort.options[effort.index].label.clone();
                         div()
                             .debug_selector(|| "model-picker-effort-value".into())
                             .flex()
                             .items_center()
-                            .gap(px(4.))
+                            .gap(px(6.))
                             .child(
                                 div()
-                                    .text_color(content(0.55))
+                                    .text_color(content(0.5))
                                     .child(self.effort_setting_label()),
                             )
-                            .when(effort.is_default && value != "Default", |d| {
-                                d.child(div().text_color(accent_color()).child("Default"))
-                            })
                             .child(
                                 div()
-                                    .text_color(if effort.is_default && value != "Default" {
-                                        content(0.55)
-                                    } else {
-                                        accent_color()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .text_size(px(13.))
+                                    .when(effort.is_default, |d| {
+                                        d.font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(content(0.85))
+                                            .child("Default")
+                                            .when(value != "Default", |d| {
+                                                d.child(
+                                                    div()
+                                                        .text_size(px(12.))
+                                                        .font_weight(gpui::FontWeight::NORMAL)
+                                                        .text_color(content(0.45))
+                                                        .child(value.clone()),
+                                                )
+                                            })
                                     })
-                                    .child(value),
+                                    .when(!effort.is_default, |d| {
+                                        d.font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(accent_color())
+                                            .child(value)
+                                    }),
                             )
                     })),
             )
             .children(fast.map(|on| {
-                let tint = |opacity| {
-                    if on {
-                        accent_color().opacity(opacity)
-                    } else {
-                        content(opacity)
-                    }
-                };
                 setting_button_base("model-picker-fast".into())
-                    .text_color(if on { accent_color() } else { content(0.65) })
-                    .bg(tint(if on { 0.18 } else { 0. }))
-                    .hover(|s| s.bg(tint(if on { 0.24 } else { 0.08 })))
-                    .focus_visible(|s| s.bg(tint(if on { 0.28 } else { 0.12 })))
+                    .min_w(px(24.))
+                    .justify_center()
+                    .group("model-picker-fast")
+                    .when(on, |d| {
+                        d.text_color(accent_color())
+                            .bg(accent_color().opacity(0.18))
+                    })
+                    .when(!on, |d| {
+                        d.text_color(content(0.5))
+                            .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
+                    })
+                    .focus_visible(|s| {
+                        s.bg(if on {
+                            accent_color().opacity(0.28)
+                        } else {
+                            content(0.12)
+                        })
+                        .text_color(if on {
+                            accent_color()
+                        } else {
+                            content(1.)
+                        })
+                    })
                     .role(Role::Switch)
                     .aria_label("Fast mode")
                     .aria_toggled(toggled(on))
-                    .child(icon("zap", 12.))
+                    .child(if on {
+                        icon("zap", 14.).text_color(accent_color())
+                    } else {
+                        icon("zap", 14.)
+                            .group_hover("model-picker-fast", |s| s.text_color(content(1.)))
+                    })
                     .child("Fast")
                     .on_click(cx.listener(|this, _, _, cx| this.menu_choice("fast", cx)))
             }))
             .child(
                 div()
                     .id("model-picker-reset")
+                    .group("model-picker-reset")
                     .debug_selector(|| "model-picker-reset".into())
                     .role(Role::Button)
                     .aria_label("Reset model settings")
                     .size(px(24.))
-                    .rounded_md()
+                    .rounded(px(6.))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_color(content(if modified { 0.65 } else { 0.3 }))
-                    .child(icon("rotate-ccw", 13.))
+                    .text_color(content(0.5))
+                    .when(!modified, |d| d.opacity(0.3))
+                    .child(icon("rotate-ccw", 14.).when(modified, |icon| {
+                        icon.group_hover("model-picker-reset", |s| s.text_color(content(1.)))
+                    }))
                     .when(modified, |d| {
                         d.focusable()
                             .tab_stop(true)
@@ -637,12 +676,13 @@ impl Conversation {
                 .flex_shrink_0()
                 .border_t_1()
                 .border_color(content(0.08))
-                .px_3()
-                .py_2()
+                .px(px(12.))
+                .pt(px(10.))
+                .pb(px(12.))
                 .flex()
                 .flex_col()
-                .gap(px(6.))
-                .text_size(px(11.))
+                .gap(px(10.))
+                .text_size(px(12.))
                 .child(header)
                 .children(slider)
                 .when(!chips.is_empty(), |footer| {
@@ -676,6 +716,13 @@ impl Conversation {
                 .role(Role::Switch)
                 .aria_label(action.label.clone())
                 .aria_toggled(toggled(action.checked))
+                .when(action.id == "thinking", |d| {
+                    d.child(icon("ai-idea", 13.).text_color(if action.checked {
+                        accent_color()
+                    } else {
+                        content(0.45)
+                    }))
+                })
                 .child(action.label)
                 .on_click(cx.listener(move |this, _, _, cx| this.menu_choice(&action.id, cx)));
         }
@@ -686,7 +733,8 @@ impl Conversation {
         let anchor = open.map_or_else(AnchorSlot::default, |setting| setting.anchor.clone());
         let label = action.label;
         let value = action.value.unwrap_or_default();
-        let active = if action.id == "service-tier" {
+        let tier = action.id == "service-tier";
+        let active = if tier {
             self.selected_tier().is_some()
         } else {
             action
@@ -694,14 +742,24 @@ impl Conversation {
                 .strip_prefix("model-control:")
                 .is_some_and(|key| self.settings.model_settings.contains_key(key))
         };
-        let button = setting_button(id, open.is_some() || active)
+        let selected = open.is_some() || active;
+        let label_ink = if selected {
+            accent_color().opacity(0.7)
+        } else {
+            content(0.45)
+        };
+        let button = setting_button(id, selected)
             .role(Role::Button)
             .aria_label(format!("{label}: {value}"))
             .aria_expanded(open.is_some())
             .child(anchor.probe())
-            .child(label.clone())
+            .child(div().text_color(label_ink).child(if tier {
+                "Tier".into()
+            } else {
+                label.clone()
+            }))
             .child(div().min_w_0().truncate().child(value))
-            .child(icon("chevron-down", 10.));
+            .child(icon("chevron-down", 12.).text_color(label_ink));
         button.on_click(cx.listener(move |this, _, window, cx| {
             this.open_model_setting(
                 action.id.clone(),
@@ -717,15 +775,17 @@ impl Conversation {
 
 fn setting_button(id: SharedString, selected: bool) -> Stateful<Div> {
     setting_button_base(id)
+        .px(px(8.))
+        .gap(px(5.))
         .text_color(if selected {
             accent_color()
         } else {
-            content(0.65)
+            content(0.9)
         })
         .bg(if selected {
-            accent_color().opacity(0.12)
+            accent_color().opacity(0.18)
         } else {
-            content(0.06)
+            content(0.08)
         })
         .hover(|s| s.bg(content(0.12)))
         .focus_visible(|s| s.bg(content(0.12)).text_color(content(1.)))
@@ -744,7 +804,7 @@ fn setting_button_base(id: SharedString) -> Stateful<Div> {
         .max_w(gpui::relative(1.))
         .px(px(6.))
         .h(px(24.))
-        .rounded_md()
+        .rounded(px(6.))
 }
 
 fn toggled(on: bool) -> Toggled {

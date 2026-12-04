@@ -287,6 +287,15 @@ mod model_label_tests {
         visual.refresh().unwrap();
         let claude = visual.debug_bounds("model-tab-claude").unwrap();
         let codex = visual.debug_bounds("model-tab-codex").unwrap();
+        let providers = visual.debug_bounds("model-providers").unwrap();
+        let search = visual.debug_bounds("model-search-bar").unwrap();
+        let underline = visual.debug_bounds("model-tab-indicator").unwrap();
+        assert_eq!(providers.size.height, px(44.));
+        assert_eq!(search.size.height, px(40.));
+        assert_eq!(claude.size.width, px(32.));
+        assert_eq!(codex.left() - claude.right(), px(2.));
+        assert_eq!(underline.size.height, px(2.));
+        assert_eq!(underline.top() - claude.bottom(), px(4.));
         assert_eq!(
             claude.top(),
             codex.top(),
@@ -800,7 +809,7 @@ impl ModelList {
         } else {
             Vec::new()
         };
-        let search = search_field("Search models", "Search models", 0.4, cx);
+        let search = search_field("Search models", "Search models", 0.35, cx);
         let changed = cx.subscribe(&search, |this, _, _: &input::Changed, cx| {
             let searching = !this.query(cx).is_empty();
             if searching && !this.searching {
@@ -1358,7 +1367,7 @@ impl ModelList {
             .cursor_pointer()
             .flex_shrink_0()
             .size(px(32.))
-            .rounded(px(6.))
+            .rounded(px(8.))
             .flex()
             .items_center()
             .justify_center()
@@ -1366,19 +1375,22 @@ impl ModelList {
                 d.bg(content(0.1)).child(
                     div()
                         .absolute()
-                        .bottom_0()
+                        .debug_selector(|| "model-tab-indicator".into())
+                        .bottom(px(-6.))
                         .w(px(14.))
                         .h(px(2.))
+                        .rounded(px(2.))
                         .bg(accent_color()),
                 )
             })
             .when(!selected, |d| {
-                d.opacity(0.5).hover(|s| s.opacity(1.).bg(content(0.06)))
+                d.opacity(if searching { 0.25 } else { 0.45 }).hover(|s| {
+                    s.opacity(if searching { 0.25 } else { 1. })
+                        .bg(content(0.06))
+                })
             })
             .child(match tab {
-                ModelTab::Favorites => icon(if selected { "star-filled" } else { "star" }, 16.)
-                    .text_color(content(1.))
-                    .into_any_element(),
+                ModelTab::Favorites => icon("star", 16.).text_color(content(1.)).into_any_element(),
                 ModelTab::Harness(kind) => provider_icon(kind.id(), 16.).into_any_element(),
             })
             .on_click(cx.listener(move |this, _, window, cx| this.select_tab(tab, window, cx)))
@@ -1408,6 +1420,7 @@ impl ModelList {
             "This provider is unavailable."
         };
         let row_group: SharedString = format!("model-row-{index}").into();
+        let star_group: SharedString = format!("model-star-{index}").into();
         let kind = entry.kind;
         let model = entry.id.clone();
         div()
@@ -1416,6 +1429,7 @@ impl ModelList {
             .flex_shrink_0()
             .h(px(32.))
             .rounded(px(8.))
+            .pr(px(4.))
             .flex()
             .items_center()
             .when(highlighted, |d| d.bg(content(0.1)))
@@ -1480,14 +1494,14 @@ impl ModelList {
                             .min_w_0()
                             .flex()
                             .items_center()
-                            .gap(px(4.))
+                            .gap(px(6.))
                             .child(div().min_w_0().truncate().child(entry.name))
                             .when_some(entry.detail, |d, detail| {
                                 d.child(
                                     div()
                                         .min_w_0()
                                         .truncate()
-                                        .text_color(content(0.55))
+                                        .text_color(content(0.4))
                                         .debug_selector(move || format!("model-detail-{index}"))
                                         .child(detail),
                                 )
@@ -1506,20 +1520,24 @@ impl ModelList {
                 div()
                     .id(("model-star", index))
                     .debug_selector(move || format!("model-star-{index}"))
+                    .group(star_group.clone())
                     .role(Role::Button)
                     .aria_label(favorite_label(starred, &accessible_name))
                     .cursor_pointer()
-                    .size(px(26.))
+                    .size(px(24.))
+                    .rounded(px(6.))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
                     .justify_center()
+                    .hover(|s| s.bg(content(0.08)))
                     .when(!starred, |d| {
                         d.opacity(0.).group_hover(row_group, |s| s.opacity(1.))
                     })
                     .child(
                         icon(if starred { "star-filled" } else { "star" }, 14.)
-                            .text_color(content(if starred { 0.75 } else { 0.45 })),
+                            .text_color(content(if starred { 0.7 } else { 0.35 }))
+                            .group_hover(star_group, |s| s.text_color(content(1.))),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.toggle_favorite(entry.kind, entry.id.clone(), cx)
@@ -1629,6 +1647,7 @@ impl Render for ModelList {
                             .flex()
                             .flex_1()
                             .min_w_0()
+                            .h_full()
                             .items_center()
                             .overflow_x_scroll()
                             .gap(px(2.))
@@ -1642,8 +1661,9 @@ impl Render for ModelList {
                             div()
                                 .debug_selector(|| "model-search-scope".into())
                                 .flex_shrink_0()
+                                .pr(px(4.))
                                 .text_size(px(11.))
-                                .text_color(content(0.52))
+                                .text_color(content(0.45))
                                 .child(format!("All providers \u{b7} {count}")),
                         )
                     }),
@@ -1651,38 +1671,67 @@ impl Render for ModelList {
             .child(
                 div()
                     .h(px(SEARCH_HEIGHT))
+                    .debug_selector(|| "model-search-bar".into())
                     .flex_shrink_0()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .px_3()
+                    .px(px(14.))
                     .border_b_1()
                     .border_color(content(0.08))
                     .text_size(px(13.))
                     .text_color(content(1.))
-                    .child(icon("search", 14.).text_color(content(0.45)))
+                    .child(icon("search", 14.).text_color(content(0.4)))
                     .child(div().flex_1().min_w_0().child(self.search.clone()))
                     .when(searching, |d| {
                         d.child(
                             div()
                                 .id("model-clear-search")
+                                .group("model-clear-search")
                                 .debug_selector(|| "model-clear-search".into())
                                 .role(Role::Button)
                                 .aria_label("Clear model search")
-                                .size(px(24.))
+                                .size(px(20.))
                                 .rounded(px(5.))
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .cursor_pointer()
                                 .hover(|s| s.bg(content(0.08)))
-                                .child(icon("close", 14.).text_color(content(0.55)))
+                                .child(
+                                    icon("close", 13.)
+                                        .text_color(content(0.4))
+                                        .group_hover("model-clear-search", |s| {
+                                            s.text_color(content(1.))
+                                        }),
+                                )
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.clear_search(window, cx);
                                 })),
                         )
                     }),
             )
+            .when(!self.switch_allowed && !self.provider_only, |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| "model-provider-switch-blocked".into())
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .mx(px(6.))
+                        .mt(px(2.))
+                        .mb(px(6.))
+                        .px(px(8.))
+                        .py(px(7.))
+                        .rounded(px(8.))
+                        .bg(content(0.05))
+                        .text_size(px(12.))
+                        .text_color(content(0.6))
+                        .child(icon("clock", 13.).text_color(content(0.6)))
+                        .child(SWITCH_WAIT),
+                )
+            })
             .child(
                 div()
                     .id("model-list-region")
@@ -1691,24 +1740,6 @@ impl Render for ModelList {
                     .flex_shrink_0()
                     .flex()
                     .flex_col()
-                    .when(!self.switch_allowed && !self.provider_only, |d| {
-                        d.child(
-                            div()
-                                .debug_selector(|| "model-provider-switch-blocked".into())
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .m_1()
-                                .p_2()
-                                .rounded(px(6.))
-                                .bg(content(0.06))
-                                .text_size(px(12.))
-                                .text_color(content(0.7))
-                                .child(icon("clock", 14.))
-                                .child(SWITCH_WAIT),
-                        )
-                    })
                     .child(
                         div()
                             .id("model-list")
@@ -1719,11 +1750,15 @@ impl Render for ModelList {
                             .min_h_0()
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll)
-                            .p_1()
+                            .p(px(6.))
                             .flex()
                             .flex_col()
                             .when_some(empty, |d, text| {
-                                d.child(list_status("model-list-empty", text).py_6().text_center())
+                                d.child(
+                                    list_status("model-list-empty", text)
+                                        .py(px(22.))
+                                        .text_center(),
+                                )
                             })
                             .children(rows)
                             .children(loading.into_iter().map(|kind| {
