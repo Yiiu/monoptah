@@ -98,6 +98,150 @@ fn review_versions_invalidate_only_changed_file_sides() {
 }
 
 #[test]
+fn editor_baseline_follows_the_literal_path_in_a_linked_worktree() {
+    let dir = tmp();
+    let root = dir.path().join("main");
+    std::fs::create_dir_all(root.join(" nested")).unwrap();
+    assert!(init_git_commit(
+        &root,
+        &[
+            (" nested/ [a].txt", "base\n"),
+            (" nested/ a.txt", "other\n")
+        ]
+    ));
+    assert!(git(&root, &["worktree", "add", "-b", "split", "../split"]));
+    let linked = dir.path().join("split");
+    let nested = linked.join(" nested");
+    let file = " [a].txt";
+    let version = editor_git_version(&nested, file).unwrap().unwrap();
+    assert_eq!(
+        editor_git_version(&nested, file).unwrap(),
+        Some(version.clone())
+    );
+
+    std::fs::write(nested.join(file), "stage\n").unwrap();
+    assert!(git(&nested, &["--literal-pathspecs", "add", file]));
+    std::fs::write(nested.join(" a.txt"), "unrelated edit\n").unwrap();
+    let staged_version = editor_git_version(&nested, file).unwrap().unwrap();
+    assert_ne!(staged_version, version);
+    let (diff, staged) = editor_file_diff(&nested, file).unwrap();
+    assert!(staged);
+    assert_eq!(
+        editor_git_version(&nested, file).unwrap(),
+        Some(staged_version),
+        "the editor query must leave the checkout's Git inputs unchanged"
+    );
+    assert_eq!(
+        (diff.original.as_str(), diff.current.as_str()),
+        ("base\n", "stage\n")
+    );
+
+    assert!(git(&linked, &["commit", "-m", "staged file"]));
+    let committed_version = editor_git_version(&nested, file).unwrap();
+    assert!(git(&linked, &["reset", "--soft", "HEAD^"]));
+    assert_ne!(
+        editor_git_version(&nested, file).unwrap(),
+        committed_version
+    );
+    assert!(editor_file_diff(&nested, file).unwrap().1);
+
+    std::fs::write(nested.join(file), "work\n").unwrap();
+    let (diff, staged) = editor_file_diff(&nested, file).unwrap();
+    assert!(!staged);
+    assert_eq!(
+        (diff.original.as_str(), diff.current.as_str()),
+        ("stage\n", "work\n")
+    );
+    assert!(git(
+        &nested,
+        &["--literal-pathspecs", "restore", "--staged", file]
+    ));
+    let (diff, staged) = editor_file_diff(&nested, file).unwrap();
+    assert!(!staged);
+    assert_eq!(
+        (diff.original.as_str(), diff.current.as_str()),
+        ("base\n", "work\n")
+    );
+
+    stage_contents(&linked, " nested/ [a].txt", b"partial\n").unwrap();
+    let (diff, staged) = editor_file_diff(&nested, file).unwrap();
+    assert!(!staged);
+    assert_eq!(diff.original, "partial\n");
+    let (unrelated, _) = editor_file_diff(&nested, " a.txt").unwrap();
+    assert_eq!(unrelated.original, "other\n");
+}
+
+#[test]
+fn editor_baseline_follows_symbolic_head_through_worktree_and_shared_refs() {
+    let dir = tmp();
+    let root = dir.path().join("main");
+    let file = "sample.txt";
+    std::fs::create_dir(&root).unwrap();
+    assert!(init_git_commit(&root, &[(file, "base\n")]));
+    assert!(git(&root, &["worktree", "add", "-b", "split", "../split"]));
+    let linked = dir.path().join("split");
+    std::fs::write(linked.join(file), "next\n").unwrap();
+    assert!(git(&linked, &["commit", "-am", "next"]));
+    assert!(git(
+        &linked,
+        &[
+            "symbolic-ref",
+            "refs/worktree/editor-alias",
+            "refs/heads/split"
+        ]
+    ));
+    assert!(git(
+        &linked,
+        &["symbolic-ref", "HEAD", "refs/worktree/editor-alias"]
+    ));
+    let version = editor_git_version(&linked, file).unwrap().unwrap();
+    assert!(!editor_file_diff(&linked, file).unwrap().1);
+
+    assert!(git(&linked, &["reset", "--soft", "HEAD^"]));
+    assert_ne!(editor_git_version(&linked, file).unwrap(), Some(version));
+    let (diff, staged) = editor_file_diff(&linked, file).unwrap();
+    assert!(staged);
+    assert_eq!(
+        (diff.original.as_str(), diff.current.as_str()),
+        ("base\n", "next\n")
+    );
+}
+
+#[test]
+fn editor_baseline_prefers_the_worktree_when_a_staged_deletion_leaves_a_file() {
+    let dir = tmp();
+    let root = dir.path();
+    let file = "sample.txt";
+    assert!(init_git_commit(root, &[(file, "base\n")]));
+    assert!(git(root, &["rm", "--cached", "--", file]));
+
+    let (diff, staged) = editor_file_diff(root, file).unwrap();
+    assert!(!staged, "the file on disk can be staged again");
+    assert_eq!(diff.original, "");
+    assert_eq!(diff.current, "base\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn editor_baseline_notices_a_symlink_retarget_to_the_same_file() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tmp();
+    let root = dir.path();
+    let link = "link.txt";
+    assert!(init_git_commit(root, &[("target.txt", "base\n")]));
+    symlink("target.txt", root.join(link)).unwrap();
+    assert!(git(root, &["add", "--", link]));
+    assert!(editor_file_diff(root, link).unwrap().1);
+    let staged = editor_git_version(root, link).unwrap().unwrap();
+
+    std::fs::remove_file(root.join(link)).unwrap();
+    symlink("./target.txt", root.join(link)).unwrap();
+    assert!(!editor_file_diff(root, link).unwrap().1);
+    assert_ne!(editor_git_version(root, link).unwrap(), Some(staged));
+}
+
+#[test]
 fn review_index_revalidates_closed_views_and_subdirectories() {
     let dir = tmp();
     let root = dir.path();

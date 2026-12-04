@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     io::Write,
-    path::Path,
+    path::{Path, PathBuf},
     process::Stdio,
 };
 
@@ -117,6 +117,139 @@ struct DiskVersion {
     identity: (u64, u64, i64, i64),
 }
 
+impl DiskVersion {
+    fn from_metadata(meta: std::fs::Metadata) -> Self {
+        Self {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            created: meta.created().ok(),
+            #[cfg(unix)]
+            identity: {
+                use std::os::unix::fs::MetadataExt;
+                (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())
+            },
+        }
+    }
+
+    fn read(path: &Path) -> Result<Option<Self>, std::io::Error> {
+        match std::fs::metadata(path) {
+            Ok(meta) => Ok(Some(Self::from_metadata(meta))),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+/// The local file, index, and HEAD inputs to an editor baseline. Comparing
+/// these off-thread covers checkouts and writes missed by the shared watch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditorGitVersion {
+    git_dir: PathBuf,
+    common_dir: PathBuf,
+    head_refs: Vec<String>,
+    link_target: Option<std::ffi::OsString>,
+    inputs: [Option<DiskVersion>; 5],
+}
+
+/// Checks the worktree without starting Git. Linked worktrees have their own
+/// index and HEAD, but usually keep the active branch ref in the common dir.
+pub fn editor_git_version(
+    cwd: &Path,
+    relative: &str,
+) -> Result<Option<EditorGitVersion>, std::io::Error> {
+    let root = match expand_home(cwd).canonicalize() {
+        Ok(root) => root,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut git_dir = None;
+    for parent in root.ancestors() {
+        let marker = parent.join(".git");
+        match marker.metadata() {
+            Ok(meta) if meta.is_dir() => git_dir = Some(marker),
+            Ok(_) => {
+                let pointer = std::fs::read_to_string(&marker)?;
+                let path = pointer
+                    .strip_prefix("gitdir:")
+                    .ok_or_else(|| std::io::Error::other("Invalid Git worktree pointer"))?;
+                git_dir = Some(parent.join(path.trim()));
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        }
+        break;
+    }
+    let Some(git_dir) = git_dir else {
+        return Ok(None);
+    };
+    let common_dir = match std::fs::read_to_string(git_dir.join("commondir")) {
+        Ok(pointer) => git_dir.join(pointer.trim()),
+        Err(error) if error.kind() == ErrorKind::NotFound => git_dir.clone(),
+        Err(error) => return Err(error),
+    };
+    let mut head_refs = vec![std::fs::read_to_string(git_dir.join("HEAD"))?];
+    // Follow loose symbolic refs, including aliases to other branches. The depth
+    // bound also covers malformed cycles. Missing refs may use a packed backend.
+    for _ in 0..8 {
+        let Some(reference) = head_refs
+            .last()
+            .and_then(|contents| contents.strip_prefix("ref:"))
+            .map(str::trim)
+            .filter(|reference| reference.starts_with("refs/"))
+            .filter(|reference| {
+                !reference
+                    .split('/')
+                    .any(|part| matches!(part, "" | "." | "..") || part.contains('\\'))
+            })
+        else {
+            break;
+        };
+        let directory = if ["refs/bisect/", "refs/worktree/", "refs/rewritten/"]
+            .into_iter()
+            .any(|prefix| reference.starts_with(prefix))
+        {
+            &git_dir
+        } else {
+            &common_dir
+        };
+        match std::fs::read_to_string(directory.join(reference)) {
+            Ok(contents) => head_refs.push(contents),
+            Err(error) if error.kind() == ErrorKind::NotFound => break,
+            Err(error) => return Err(error),
+        }
+    }
+    let worktree_refs = if git_dir == common_dir {
+        None
+    } else {
+        DiskVersion::read(&git_dir.join("reftable/tables.list"))?
+    };
+    let file = root.join(relative);
+    let (file_version, link_target) = match std::fs::symlink_metadata(&file) {
+        // Git tracks the raw link text, while the editor also reads the target.
+        Ok(meta) if meta.is_symlink() => (
+            DiskVersion::read(&file)?,
+            Some(std::fs::read_link(&file)?.into_os_string()),
+        ),
+        Ok(meta) => (Some(DiskVersion::from_metadata(meta)), None),
+        Err(error) if error.kind() == ErrorKind::NotFound => (None, None),
+        Err(error) => return Err(error),
+    };
+    let inputs = [
+        file_version,
+        DiskVersion::read(&git_dir.join("index"))?,
+        DiskVersion::read(&common_dir.join("packed-refs"))?,
+        DiskVersion::read(&common_dir.join("reftable/tables.list"))?,
+        worktree_refs,
+    ];
+    Ok(Some(EditorGitVersion {
+        git_dir,
+        common_dir,
+        head_refs,
+        link_target,
+        inputs,
+    }))
+}
+
 pub fn file_diff_versions(
     cwd: &Path,
     snapshot: &DiffIndex,
@@ -177,20 +310,8 @@ pub fn file_diff_versions(
             );
         }
         if file.unstaged {
-            let disk = match std::fs::metadata(root.join(&file.relative)) {
-                Ok(meta) => Some(DiskVersion {
-                    len: meta.len(),
-                    modified: meta.modified().ok(),
-                    created: meta.created().ok(),
-                    #[cfg(unix)]
-                    identity: {
-                        use std::os::unix::fs::MetadataExt;
-                        (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())
-                    },
-                }),
-                Err(error) if error.kind() == ErrorKind::NotFound => None,
-                Err(error) => return Err(error.to_string()),
-            };
+            let disk =
+                DiskVersion::read(&root.join(&file.relative)).map_err(|error| error.to_string())?;
             versions.insert(
                 format!("unstaged:{}", file.relative),
                 FileDiffVersion {
@@ -215,20 +336,83 @@ pub fn file_diff(cwd: &Path, relative: &str, staged: bool) -> Result<FileDiff, S
     }
     let root = expand_home(cwd);
     let relative = resolve_repo_path(&root, relative)?;
+    local_file_diff(&root, relative, Some(staged)).map(|(diff, _)| diff)
+}
+
+/// Compare to HEAD when the working file only has staged changes, or the
+/// index otherwise. Resolve that side for the requested file alone.
+pub fn editor_file_diff(cwd: &Path, relative: &str) -> Result<(FileDiff, bool), String> {
+    if remote_workspace::is_remote(cwd) {
+        // Older hosts only offer the repository's changed files and a per-file diff.
+        let staged = diff_files(cwd)?
+            .files
+            .iter()
+            .find(|file| file.relative == relative)
+            .is_some_and(|file| file.staged && !file.unstaged);
+        return file_diff(cwd, relative, staged).map(|diff| (diff, staged));
+    }
+    let root = expand_home(cwd);
+    // An editor already has the literal file name, including whitespace.
+    let relative = path_to_js(Path::new(relative));
+    validate_repo_path(&root, &relative)?;
+    local_file_diff(&root, relative, None)
+}
+
+fn local_file_diff(
+    root: &Path,
+    relative: String,
+    staged: Option<bool>,
+) -> Result<(FileDiff, bool), String> {
     let abs = root.join(&relative);
-    if !git_is_work_tree(&root) {
+    if !git_is_work_tree(root) {
         return Err("Not a git repository".into());
     }
-    let prefix = git_stdout(&root, &["rev-parse", "--show-prefix"]).unwrap_or_default();
-    let index_spec = format!(":{prefix}{relative}");
+    let prefix = git_run(root, &["rev-parse", "--show-prefix"]).unwrap_or_default();
+    let prefix = prefix.strip_suffix('\n').unwrap_or(&prefix);
+    let repo_path = format!("{prefix}{relative}");
+    let staged = if let Some(staged) = staged {
+        staged
+    } else {
+        let output = git_output(
+            root,
+            &[
+                "--literal-pathspecs",
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=all",
+                "--no-renames",
+                "--",
+                &relative,
+            ],
+        )
+        .ok_or("Could not read Git status for the file")?;
+        let mut staged_only = false;
+        for entry in output.split(|byte| *byte == 0) {
+            let [index, worktree, b' ', path @ ..] = entry else {
+                continue;
+            };
+            if path != repo_path.as_bytes() {
+                continue;
+            }
+            // A staged deletion can also have an untracked entry at the same path.
+            if *worktree != b' ' {
+                staged_only = false;
+                break;
+            }
+            staged_only |= *index != b' ';
+        }
+        staged_only
+    };
+    let index_spec = format!(":{repo_path}");
     let (original, current) = if staged {
-        let head_spec = format!("HEAD:{prefix}{relative}");
-        (git_blob(&root, &head_spec), git_blob(&root, &index_spec))
+        let head_spec = format!("HEAD:{repo_path}");
+        (git_blob(root, &head_spec), git_blob(root, &index_spec))
     } else {
         let current = abs
             .is_file()
             .then(|| std::fs::read(&abs).unwrap_or_default());
-        (git_blob(&root, &index_spec), current)
+        (git_blob(root, &index_spec), current)
     };
     let status = match (original.is_some(), current.is_some()) {
         (false, true) if staged => "added",
@@ -236,12 +420,15 @@ pub fn file_diff(cwd: &Path, relative: &str, staged: bool) -> Result<FileDiff, S
         (true, false) => "deleted",
         _ => "modified",
     };
-    Ok(text_diff(
-        path_to_js(&abs),
-        relative,
-        status,
-        original.unwrap_or_default(),
-        current.unwrap_or_default(),
+    Ok((
+        text_diff(
+            path_to_js(&abs),
+            relative,
+            status,
+            original.unwrap_or_default(),
+            current.unwrap_or_default(),
+        ),
+        staged,
     ))
 }
 
@@ -349,7 +536,8 @@ pub fn stage_contents(cwd: &Path, relative: &str, contents: &[u8]) -> Result<(),
         );
     }
     let root = expand_home(cwd);
-    let relative = resolve_repo_path(&root, relative)?;
+    let relative = path_to_js(Path::new(relative));
+    validate_repo_path(&root, &relative)?;
     if contents.len() as u64 > MAX_TEXT_FILE_BYTES {
         return Err("File too large".into());
     }
@@ -411,7 +599,10 @@ fn peel_commit(root: &Path, spec: &str) -> Result<String, String> {
     .ok_or_else(|| "Unknown commit".into())
 }
 fn index_mode(root: &Path, relative: &str) -> Option<String> {
-    let out = git_run(root, &["ls-files", "--stage", "--", relative])?;
+    let out = git_run(
+        root,
+        &["--literal-pathspecs", "ls-files", "--stage", "--", relative],
+    )?;
     let mode = out.lines().next()?.split_whitespace().next()?;
     (mode.len() == 6 && mode.bytes().all(|b| b.is_ascii_digit())).then(|| mode.to_string())
 }

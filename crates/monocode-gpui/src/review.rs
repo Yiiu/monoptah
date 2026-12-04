@@ -449,19 +449,23 @@ impl ReviewPane {
                 .try_global::<crate::settings::Preferences>()
                 .is_none_or(|p| p.diff_view == "editor");
         let editor_path = match &tab {
-            ReviewTab::File { path, .. } => Some((path, false)),
+            ReviewTab::File { path, cwd } => Some((path, cwd, false)),
             ReviewTab::Changes {
-                path: Some(path), ..
-            } => Some((path, true)),
+                path: Some(path),
+                cwd,
+                ..
+            } => Some((path, cwd, true)),
             _ => None,
         };
-        let editor = if let Some((path, show_diff)) = editor_path {
+        let editor = if let Some((path, cwd, show_diff)) = editor_path {
             Some(cx.new(|cx| {
-                let mut editor = if self.deferred || !editor_mode {
-                    FileEditor::new_deferred(path.clone(), self.git.clone(), cx)
-                } else {
-                    FileEditor::new(path.clone(), self.git.clone(), cx)
-                };
+                let mut editor = FileEditor::for_workspace(
+                    path.clone(),
+                    cwd.clone(),
+                    self.git.clone(),
+                    self.deferred || !editor_mode,
+                    cx,
+                );
                 editor.show_diff = show_diff;
                 editor
             }))
@@ -547,7 +551,16 @@ impl ReviewPane {
                     ReviewTab::Changes { staged: b, .. }
                 ) if a == b
             ) && matches!(tab, ReviewTab::Changes { .. } | ReviewTab::Session { .. });
-            self.sources[ix].tab = tab;
+            let source = &mut self.sources[ix];
+            if let ReviewTab::File { cwd, .. } = &tab {
+                if let Some(editor) = &source.editor
+                    && editor.update(cx, |editor, cx| editor.rebind_checkout(cwd, cx))
+                {
+                    source.tab = tab;
+                }
+            } else {
+                source.tab = tab;
+            }
             if reload {
                 self.sources[ix].cancel();
                 self.sources[ix].files = None;
@@ -2183,6 +2196,78 @@ mod tests {
                 assert!(editor.read(cx).input.focus_handle(cx).is_focused(w));
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_file_tab_uses_its_checkout_even_when_the_shared_project_differs(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let repo = Repo::new();
+        let cwd = repo.cwd();
+        let path = repo.0.join("a.txt").to_string_lossy().into_owned();
+        let git = cx.new(|cx| ProjectGit::new("~".into(), cx));
+        let pane = cx.new(|cx| ReviewPane::new(git, Default::default(), cx));
+        pane.update(cx, |pane, cx| {
+            pane.open(
+                ReviewTab::File {
+                    cwd: cwd.clone(),
+                    path: path.clone(),
+                },
+                cx,
+            );
+            pane.set_visible(true, cx);
+        });
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+        let editor = pane.read_with(cx, |pane, _| pane.active_editor().unwrap());
+        editor.read_with(cx, |editor, cx| {
+            assert_eq!(editor.input.read(cx).editor_analysis().changes.len(), 1);
+        });
+        pane.update(cx, |pane, cx| {
+            pane.open(
+                ReviewTab::File {
+                    cwd: "~".into(),
+                    path: path.clone(),
+                },
+                cx,
+            );
+            assert_eq!(pane.active_editor(), Some(editor));
+            assert_eq!(pane.state.tabs, [ReviewTab::File { cwd, path }]);
+        });
+    }
+
+    #[gpui::test]
+    fn reopening_an_outside_file_uses_the_correct_checkout(cx: &mut gpui::TestAppContext) {
+        let repo = Repo::new();
+        let cwd = repo.cwd();
+        let path = repo.0.join("a.txt").to_string_lossy().into_owned();
+        let git = cx.new(|cx| ProjectGit::new("~".into(), cx));
+        let pane = cx.new(|cx| ReviewPane::new(git, Default::default(), cx));
+        pane.update(cx, |pane, cx| {
+            pane.open(
+                ReviewTab::File {
+                    cwd: "~".into(),
+                    path: path.clone(),
+                },
+                cx,
+            );
+            pane.set_visible(true, cx);
+        });
+        cx.run_until_parked();
+        let editor = pane.read_with(cx, |pane, _| pane.active_editor().unwrap());
+        pane.update(cx, |pane, cx| {
+            pane.open(ReviewTab::File { cwd, path }, cx);
+            assert_eq!(pane.active_editor(), Some(editor.clone()));
+        });
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+        editor.read_with(cx, |editor, cx| {
+            assert_eq!(editor.input.read(cx).editor_analysis().changes.len(), 1);
+        });
     }
 
     #[gpui::test]

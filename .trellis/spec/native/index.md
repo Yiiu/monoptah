@@ -86,5 +86,5 @@ outside the release flow.
 | --- | --- |
 | [directory-structure.md](./directory-structure.md) | Module layout, where new views, dialogs, settings pages and actions go, core vs GPUI split |
 | [component-guidelines.md](./component-guidelines.md) | Views and entities, shared modal and popover components, theme tokens, icons, actions and keybindings, focus |
-| [state-and-async.md](./state-and-async.md) | Entities and globals, the `Store` handle, preference and UI state persistence, background work and provider turns |
+| [state-and-async.md](./state-and-async.md) | Entities and globals, state persistence, background work, editor Git baselines, animation leases and provider turns |
 | [testing.md](./testing.md) | `#[gpui::test]`, `TestAppContext` / `VisualTestContext`, shared fixtures, Linux portability, macOS gating, fake secrets, filtered runs |

@@ -129,6 +129,10 @@ fn request_inner(
         .leases
         .entry(view)
         .and_modify(|lease| {
+            // The first paint after delivery starts a new set of rate requests.
+            if !lease.painted || rate.stride() < lease.rate.stride() {
+                lease.rate = rate;
+            }
             lease.painted = true;
             if TRACK_OWNERS.load(Ordering::Relaxed)
                 && !lease.owners.iter().any(|o| ptr::eq(*o, owner))
@@ -137,9 +141,6 @@ fn request_inner(
             }
             if on_tick.is_some() {
                 lease.on_tick = on_tick.take();
-            }
-            if lease.rate.stride() > rate.stride() {
-                lease.rate = rate;
             }
         })
         .or_insert_with(|| Lease {
@@ -703,6 +704,69 @@ mod tests {
         cx.executor().advance_clock(TICK * 3);
         cx.run_until_parked();
         assert_eq!(owners(cx).len(), 1, "only the live call site is listed");
+    }
+
+    #[gpui::test]
+    fn a_shared_lease_slows_when_the_fast_loop_ends(cx: &mut TestAppContext) {
+        struct TwoLoops {
+            fast: bool,
+            slow: bool,
+            renders: Rc<Cell<usize>>,
+        }
+
+        impl Render for TwoLoops {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                self.renders.set(self.renders.get() + 1);
+                div()
+                    .children(
+                        self.fast.then(|| {
+                            looping("fast", Duration::from_secs(1), Rate::Smooth, |_| div())
+                        }),
+                    )
+                    .children(
+                        self.slow.then(|| {
+                            looping("slow", Duration::from_secs(1), Rate::Half, |_| div())
+                        }),
+                    )
+            }
+        }
+
+        cx.update(|cx| cx.set_reduce_motion(false));
+        let renders = Rc::new(Cell::new(0));
+        let (view, cx) = cx.add_window_view(|_, _| TwoLoops {
+            fast: true,
+            slow: true,
+            renders: renders.clone(),
+        });
+        cx.run_until_parked();
+
+        let measure = |cx: &mut gpui::VisualTestContext| {
+            let start = renders.get();
+            cx.executor().advance_clock(TICK * 4);
+            cx.run_until_parked();
+            renders.get() - start
+        };
+        assert_eq!(measure(cx), 4);
+
+        view.update(cx, |view, cx| {
+            view.fast = false;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(TICK);
+        cx.run_until_parked();
+        assert_eq!(measure(cx), 2, "only the slower loop is still on screen");
+
+        view.update(cx, |view, cx| {
+            view.slow = false;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        measure(cx); // Let the half-rate lease expire.
+        assert!(!cx.update(|_, cx| running(cx)));
+        let parked_wakes = wakes(cx);
+        assert_eq!(measure(cx), 0);
+        assert_eq!(wakes(cx), parked_wakes, "the clock has parked");
     }
 
     #[test]

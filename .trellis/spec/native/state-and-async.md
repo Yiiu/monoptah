@@ -87,6 +87,41 @@ self.discovery_task = Some(cx.spawn(async move |this, cx| {
   `generation`, `SettingsView::management_generation`, `Conversation`'s
   `submission_generation`).
 
+## Editor Git baselines
+
+1. **Scope.** An editor uses the checkout and file captured from its review tab, even if
+   the shared `ProjectGit` entity switches to another checkout. Reopening an outside file
+   from a checkout that contains it repairs the Git context without replacing the editor.
+2. **Signatures.** `scm::editor_git_version(cwd, relative)` returns
+   `Result<Option<EditorGitVersion>, std::io::Error>`. `scm::editor_file_diff(cwd, relative)`
+   returns `Result<(FileDiff, bool), String>`, with `true` for the staged-only comparison.
+3. **Contract.** Run metadata and Git reads off the UI thread. Coalesce refresh requests while
+   a read is in flight, and apply results only to the matching editor path, checkout, and
+   generation. Retain a metadata check even with a shared watch: that watch may absorb a change
+   into its first snapshot. A linked worktree has its own HEAD and index; ordinary branch refs
+   are resolved in the common directory.
+4. **Results.** An unchanged local fingerprint skips a baseline read on a regular poll. A missing
+   checkout is not a read error. On an error or if the fingerprint changes during the read,
+   keep the last known baseline and retry. For a remote checkout, use the host's existing
+   changed-file and per-file diff endpoints.
+5. **Cases.** An unchanged checkout does no new Git work. External staging refreshes even without
+   a watch event. Staged-only edits compare against HEAD; mixed staged/unstaged edits compare
+   against the index. A staged deletion that leaves a new file on disk uses the working file.
+   For symlinks, compare raw link text as well as the target's metadata.
+6. **Tests.** `stable_editors_do_not_poll_git` checks baseline read counts and external staging;
+   `editor_baseline_follows_the_literal_path_in_a_linked_worktree` checks path quoting, linked
+   worktree scope, HEAD/index changes, and diff side selection.
+7. **Use** `FileEditor::check_git` with a metadata gate before `editor_file_diff`; **do not** call
+   `scm::diff_files` on each local editor's timer to determine whether one file is staged.
+
+## Shared animation leases
+
+`pulse::request` and `pulse::request_frame` share one lease per view. The first renewal after
+an animation frame is delivered starts a new set of requests; subsequent renewals select that
+cycle's fastest requested rate. This lets a loader return to `Half` after `Smooth` streaming
+ends on the same view. `a_shared_lease_slows_when_the_fast_loop_ends` verifies two redraws over
+four clock ticks with only the slower loop alive.
+
 ## Provider turns and processes
 
 `conversation.rs` starts a turn by spawning `runtime::run_turn(summary, prompt, settings,
