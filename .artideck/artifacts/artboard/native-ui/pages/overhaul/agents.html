@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en" data-appearance="dark">
+<head>
+<meta charset="utf-8">
+<title>Session overhaul · Subagent rows</title>
+<link rel="icon" href="../kit/icons/monocode.png">
+<script type="application/json" data-ryugi-tweaks>
+{"version":1,"controls":{"marks":{"type":"boolean","label":"Mark new parts","section":"Overhaul","default":true},"mode":{"type":"enum","label":"Mode","section":"Theme","default":"dark","options":["dark","light"]},"palette":{"type":"enum","label":"Palette","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"harbor","label":"Harbor"},{"value":"moss","label":"Moss"},{"value":"ember","label":"Ember"},{"value":"orchid","label":"Orchid"},{"value":"tidepool","label":"Tidepool"},{"value":"dune","label":"Dune"},{"value":"rosewood","label":"Rosewood"},{"value":"glacier","label":"Glacier"},{"value":"arcade","label":"Arcade"},{"value":"ink","label":"Ink"}]},"accent":{"type":"enum","label":"Accent","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"blue","label":"Blue"},{"value":"violet","label":"Violet"},{"value":"pink","label":"Pink"},{"value":"red","label":"Red"},{"value":"orange","label":"Orange"},{"value":"green","label":"Green"},{"value":"custom","label":"Custom"}]},"accentCustom":{"type":"color","label":"Custom accent","section":"Theme","default":"#e47fa6","options":["#4da3f5","#8b5cf6","#ec4899","#ef4444","#f59e0b","#10b981","#e47fa6"]},"hue":{"type":"range","label":"Hue","section":"Theme","default":240,"min":0,"max":360,"step":1},"saturation":{"type":"range","label":"Saturation","section":"Theme","default":0,"min":0,"max":100,"step":1},"darkLightness":{"type":"range","label":"Dark lightness","section":"Theme","default":9,"min":0,"max":30,"step":1},"redlines":{"type":"boolean","label":"Redlines","section":"Annotations","default":false},"sources":{"type":"boolean","label":"Sources","section":"Annotations","default":false}}}
+</script>
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="../kit/kit.css">
+<link rel="stylesheet" href="../kit/c/chat.css">
+<link rel="stylesheet" href="../kit/c/overlay.css">
+<link rel="stylesheet" href="overhaul.css">
+<script src="../kit/theme.js"></script>
+<script src="../kit/sprites.js"></script>
+<script src="../kit/kit.js"></script>
+<script src="../kit/c/chat.js"></script>
+<script src="../kit/c/overlay.js"></script>
+<script src="overhaul.js"></script>
+<style>
+  /* Subagent row (transcript/tasks.rs:419) plus a live sub-line under the name. */
+  .ov-agent { display: flex; flex-direction: column; }
+  .ov-agent-sub { display: flex; align-items: center; gap: 6px; padding: 0 0 4px 22px; min-width: 0; font-size: 12.5px; line-height: 20px; color: rgba(var(--ink), 0.5); }
+  .ov-agent-sub .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ov-agent-sub .tool { flex: none; color: rgba(var(--ink), 0.45); }
+  .ov-agent-sub .tgt { font-family: var(--font-mono); font-size: 12px; color: rgba(var(--ink), 0.6); }
+  .ov-agent-sub.is-report { align-items: flex-start; }
+  .ov-agent-sub.is-report .t { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; color: rgba(var(--ink), 0.62); }
+  .ov-agent-sub.is-failed .t { font-family: var(--font-mono); font-size: 12px; color: rgba(248, 113, 113, 0.85); }
+  .ov-agent-sub .cc-spinner { transform: scale(0.85); }
+  .ov-timer.is-run { color: var(--running); }
+  .ov-open { flex: none; display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 6px; border-radius: 6px; font-size: 12px; color: rgba(var(--ink), 0.8); background: rgba(var(--ink), 0.08); }
+  .ov-agents { display: flex; flex-direction: column; gap: 2px; margin-top: 8px; }
+</style>
+</head>
+<body class="kit-surface">
+<main id="board"></main>
+<script>
+(() => {
+  "use strict";
+  const O = kit.overhaul, C = kit.c.chat, md = C.md, esc = kit.esc;
+  const ask = "对比 Alma、Orca、t3code 和 dudu 的会话功能，并盘点我们自己的现状";
+  const A = {
+    inv: "Inventory Monoptah session features",
+    ao: "Research Alma and Orca sessions",
+    td: "Research t3code and dudu sessions",
+    gap: "Check remaining session feature gaps",
+  };
+
+  /** agentRow({ name, state: run|ok|bad, steps, failed, time, now: [tool, target], report, hover, mark }) */
+  function agentRow(a) {
+    const state = a.state === "run" ? "running" : a.state === "bad" ? "failed" : "completed";
+    const steps = `${a.steps} steps${a.failed ? `, ${a.failed} failed` : ""}`;
+    let html = C.subagent({ name: a.name, model: "Opus 5.5", status: steps, state, active: a.state === "run", hover: a.hover });
+    const timer = `<span class="ov-timer${a.state === "run" ? " is-run" : ""}">${esc(a.time)}</span>`;
+    html = html.replace(/(<span class="cc-agent-meta">(?:<span>[^<]*<\/span>)*)/, `$1${timer}`);
+    if (a.hover) html = html.replace(/<span class="cc-agent-chev"[^>]*>[\s\S]*?<\/span>(?=<\/div>)/, `<span class="ov-open" role="button" data-new="">${kit.icon("panel-right", 14)}Open</span>`);
+    let sub = "";
+    if (a.state === "run" && a.now) {
+      sub = `<div class="ov-agent-sub">${C.spinner(0.5)}<span class="t"><span class="tool">${esc(a.now[0])}</span> <span class="tgt">${esc(a.now[1])}</span></span></div>`;
+    } else if (a.report) {
+      sub = `<div class="ov-agent-sub is-report${a.state === "bad" ? " is-failed" : ""}"><span class="t">${esc(a.report)}</span></div>`;
+    }
+    if (sub && !a.plain) sub = O.isNew(sub, a.mark ? "NEW" : "");
+    return `<div class="ov-agent">${html}${sub}</div>`;
+  }
+
+  const S = {
+    running: () => O.sheet({ tag: "new", title: "并行运行中", meta: "4 · 1 / 2",
+      body: C.cell(C.column(
+        C.userBubble({ text: ask }) +
+        `<div style="margin-top:20px">${C.workLine({ provider: "claude", model: "Opus 5.5", ms: 14000 })}</div>` +
+        md.p("我派了三个代理并行调研，回来后逐项对照。", { gap: 4 }) +
+        `<div class="ov-agents">${[
+          agentRow({ name: A.inv, state: "run", steps: 23, time: "2:41", now: ["Grep", "hook_response crates/monocode-core/src"], mark: true }),
+          agentRow({ name: A.ao, state: "run", steps: 17, time: "1:58", now: ["WebFetch", "orca.dev/docs/agents/native-chat"], hover: true }),
+          agentRow({ name: A.td, state: "ok", steps: 31, time: "3m 16s", report: "两个产品都不显示 Claude Code 的 hook 事件。t3code 只在 Stop hook 让 Claude 继续时显示一条提示；dudu 完全不显示。" }),
+        ].join("")}</div>`),
+        "transcript · 计时、正在做什么、悬停 Open", { cls: "ov-sheet-col" }) +
+        `<div style="height:22px"></div>` +
+        C.cell(C.composer({ provider: "claude", model: "Opus 5.5", effort: "High", access: "supervised", send: { face: "stop" }, under: { started: true, context: 0.22 },
+          docks: [O.isNew(C.statusStrip({ phase: "Waiting on 2 subagents", elapsed: "2m 41s", step: "Inventory Monoptah session features, Research Alma and Orca sessions" }), "")] }),
+          "composer · 状态条写在等几个 subagent", { cls: "ov-sheet-col" }) }),
+
+    settled: () => O.sheet({ tag: "new", title: "这一轮结束后", meta: "4 · 2 / 2",
+      body: C.cell(C.column(
+        C.userBubble({ text: ask }) +
+        `<div style="margin-top:20px">${C.workLine({ provider: "claude", model: "Opus 5.5", ms: 542000 })}</div>` +
+        O.isNew(`<div class="ov-agents">${[
+          agentRow({ plain: true, name: A.inv, state: "ok", steps: 95, time: "6m 39s", report: "只有失败的 Claude hook 会显示；hook_started 和成功的 hook_response 都被丢弃，也从不传 --include-hook-events。" }),
+          agentRow({ plain: true, name: A.ao, state: "ok", steps: 37, time: "3m 50s", report: "Orca：可编辑的排队卡片、回退后编辑、计划面板、context 细分环。Alma：Needs input / Working / Done 分组。" }),
+          agentRow({ plain: true, name: A.td, state: "ok", steps: 31, time: "3m 16s", report: "两个产品都不显示 Claude Code 的 hook 事件。" }),
+          agentRow({ plain: true, name: A.gap, state: "bad", steps: 12, failed: 1, time: "48s", report: "Grep timed out after 45s scanning crates/**/target" }),
+        ].join("")}</div>`, "不折叠") +
+        md.p("三个调研都已完成，一个核实任务失败（扫描了构建目录），我会缩小范围重跑。", { gap: 12 })),
+        "transcript · worked for 折叠后 subagent 行留在原位", { cls: "ov-sheet-col" }) }),
+  };
+
+  kit.mount("#board", () => (S[kit.values().state] || S.running)());
+})();
+</script>
+</body>
+</html>

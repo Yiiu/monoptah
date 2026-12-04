@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="en" data-appearance="dark">
+<head>
+<meta charset="utf-8">
+<title>Session overhaul · Right panel</title>
+<link rel="icon" href="../kit/icons/monocode.png">
+<script type="application/json" data-ryugi-tweaks>
+{"version":1,"controls":{"marks":{"type":"boolean","label":"Mark new parts","section":"Overhaul","default":true},"mode":{"type":"enum","label":"Mode","section":"Theme","default":"dark","options":["dark","light"]},"palette":{"type":"enum","label":"Palette","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"harbor","label":"Harbor"},{"value":"moss","label":"Moss"},{"value":"ember","label":"Ember"},{"value":"orchid","label":"Orchid"},{"value":"tidepool","label":"Tidepool"},{"value":"dune","label":"Dune"},{"value":"rosewood","label":"Rosewood"},{"value":"glacier","label":"Glacier"},{"value":"arcade","label":"Arcade"},{"value":"ink","label":"Ink"}]},"accent":{"type":"enum","label":"Accent","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"blue","label":"Blue"},{"value":"violet","label":"Violet"},{"value":"pink","label":"Pink"},{"value":"red","label":"Red"},{"value":"orange","label":"Orange"},{"value":"green","label":"Green"},{"value":"custom","label":"Custom"}]},"accentCustom":{"type":"color","label":"Custom accent","section":"Theme","default":"#e47fa6","options":["#4da3f5","#8b5cf6","#ec4899","#ef4444","#f59e0b","#10b981","#e47fa6"]},"hue":{"type":"range","label":"Hue","section":"Theme","default":240,"min":0,"max":360,"step":1},"saturation":{"type":"range","label":"Saturation","section":"Theme","default":0,"min":0,"max":100,"step":1},"darkLightness":{"type":"range","label":"Dark lightness","section":"Theme","default":9,"min":0,"max":30,"step":1},"redlines":{"type":"boolean","label":"Redlines","section":"Annotations","default":false},"sources":{"type":"boolean","label":"Sources","section":"Annotations","default":false}}}
+</script>
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="../kit/kit.css">
+<link rel="stylesheet" href="../kit/c/shell.css">
+<link rel="stylesheet" href="../kit/c/chat.css">
+<link rel="stylesheet" href="../kit/c/overlay.css">
+<link rel="stylesheet" href="overhaul.css">
+<script src="../kit/theme.js"></script>
+<script src="../kit/sprites.js"></script>
+<script src="../kit/kit.js"></script>
+<script src="../kit/c/shell.js"></script>
+<script src="../kit/c/chat.js"></script>
+<script src="../kit/c/overlay.js"></script>
+<script src="overhaul.js"></script>
+<style>
+/* The right panel as the Rounded layout draws it: the title-bar corner on the chrome wash,
+   the panel card below (shell/layout.rs:239, shell.rs:5856). */
+.pn-row { display: flex; gap: 28px; align-items: flex-start; flex-wrap: wrap; }
+.pn-frame { flex: none; background: var(--chrome-solid); border-radius: 10px; padding-bottom: 6px; overflow: hidden; }
+.pn-frame .sh-corner { height: 40px; display: flex; align-items: center; box-sizing: border-box; }
+.pn-card { margin: 0 6px; border-radius: 10px; background: var(--pane); overflow: hidden; display: flex; flex-direction: column; }
+.pn-sep { width: 1px; height: 16px; background: rgba(var(--ink), 0.15); margin: 0 4px 0 2px; flex: none; }
+.pn-count { margin-left: 6px; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--running); }
+.pn-count.is-warn { color: var(--warning); }
+.pn-x { margin-left: 4px; display: flex; color: rgba(var(--ink), 0.5); }
+.pn-sub { font-weight: 400; color: rgba(var(--ink), 0.45); }
+.pn-grow { flex: 1; }
+.pn-hint { padding: 8px 12px 10px; font-size: 12px; line-height: 18px; color: rgba(var(--ink), 0.45); }
+.pn-foot { border-top: 1px solid rgba(var(--ink), 0.04); min-height: 34px; padding: 0 8px 0 12px; display: flex; align-items: center; gap: 6px; font-size: 12px; color: rgba(var(--ink), 0.42); }
+.pn-text-btn { height: 24px; padding: 0 8px; border-radius: 6px; display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: rgba(var(--ink), 0.7); }
+.pn-text-btn.is-primary { background: rgb(var(--ink)); color: #0d0d0d; font-weight: 500; }
+
+/* Agents list (rows are kit subagent rows; the second line is new). */
+.pn-list { padding: 0 12px 8px; }
+.pn-list .cc-agent-wrap + .cc-agent-wrap { margin-top: 2px; }
+.pn-now { display: flex; align-items: center; gap: 6px; padding: 0 0 6px 22px; font-size: 12px; line-height: 16px; color: rgba(var(--ink), 0.42); min-width: 0; }
+.pn-now span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 11.5px; }
+.pn-sel { background: rgba(var(--ink), 0.06); border-radius: 6px; margin: 0 -6px; padding: 0 6px; }
+
+/* Agent / teammate detail. */
+.pn-brief { margin: 10px 12px 2px; font-size: 12px; line-height: 18px; color: rgba(var(--ink), 0.55); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.pn-body { padding: 6px 12px 8px; display: flex; flex-direction: column; }
+.pn-body .cc-p { font-size: 13px; line-height: 21px; }
+.pn-live { display: flex; align-items: center; gap: 6px; padding: 4px 0; font-size: 14px; line-height: 20px; }
+.pn-live .cc-tool-action { color: rgba(var(--ink), 0.5); }
+
+/* Raw events. */
+.pn-filters { display: flex; align-items: center; gap: 2px; padding: 6px 8px; border-bottom: 1px solid rgba(var(--ink), 0.04); }
+.pn-chip { height: 24px; border-radius: 6px; padding: 0 8px; display: inline-flex; gap: 6px; align-items: center; font-size: 12px; color: rgba(var(--ink), 0.5); }
+.pn-chip.on { background: rgba(var(--ink), 0.1); color: rgb(var(--ink)); }
+.pn-chip .n { color: rgba(var(--ink), 0.4); font-variant-numeric: tabular-nums; }
+.pn-ev { padding: 4px 0; }
+.pn-ev .r { display: grid; grid-template-columns: 92px 1fr auto; gap: 8px; align-items: center; padding: 0 12px; font: 11.5px/22px var(--font-mono); color: rgba(var(--ink), 0.65); }
+.pn-ev .r.sel { background: rgba(var(--ink), 0.08); }
+.pn-ev .t { color: rgba(var(--ink), 0.35); }
+.pn-ev .ty { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pn-ev .ty b { font-weight: 400; color: rgb(var(--ink)); }
+.pn-ev .tag { font: 11px/16px var(--font-ui); color: var(--warning); white-space: nowrap; }
+.pn-json { margin: 2px 12px 6px; }
+.pn-json .cc-code-body { padding: 8px 10px; }
+
+/* Changes with diff comments (diff colours: tokens --diff-*). */
+.pn-file { height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 12px; font-size: 12px; border-bottom: 1px solid rgba(var(--ink), 0.04); }
+.pn-file .nm { font-family: var(--font-mono); color: rgb(var(--ink)); }
+.pn-diff { font: 12px/20px var(--font-mono); padding: 4px 0; }
+.pn-ln { display: grid; grid-template-columns: 40px 14px 1fr; color: rgba(var(--ink), 0.7); white-space: pre; }
+.pn-ln .n { text-align: right; padding-right: 8px; color: rgba(var(--ink), 0.3); }
+.pn-ln.add { background: var(--diff-add-bg); color: var(--diff-add-ink); }
+.pn-ln.add .n { background: var(--diff-add-gutter); }
+.pn-ln.del { background: var(--diff-del-bg); color: var(--diff-del-ink); }
+.pn-ln.del .n { background: var(--diff-del-gutter); }
+.pn-cmt { margin: 4px 12px 6px 54px; border-radius: 8px; border: 1px solid rgba(var(--ink), 0.1); background: rgba(var(--ink), 0.04); font: 13px/20px var(--font-ui); color: rgb(var(--ink)); white-space: normal; }
+.pn-cmt .h { display: flex; align-items: center; gap: 6px; padding: 4px 4px 0 10px; font-size: 11px; color: rgba(var(--ink), 0.42); }
+.pn-cmt .b { padding: 0 10px 8px; }
+.pn-cmt code { font: 12px var(--font-mono); }
+
+/* Teammate roster (the background-tasks section pattern). */
+.pn-roster .cc-bg-row { height: auto; min-height: 38px; padding-top: 4px; padding-bottom: 4px; }
+.pn-roster .cc-bg-desc { display: flex; gap: 8px; align-items: baseline; }
+.pn-roster .st { font-size: 11px; }
+.pn-unread { min-width: 16px; height: 16px; border-radius: 8px; background: var(--running); color: #000; font-size: 10px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; padding: 0 4px; box-sizing: border-box; }
+
+/* Sidebar crop. */
+.pn-side { width: 260px; background: var(--chrome-solid); border-radius: 10px; padding: 8px 6px; }
+.pn-side .sh-tsess .row .sh-tcap { font-variant-numeric: tabular-nums; }
+.pn-agent-row { display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 6px; border-radius: 6px; font-size: 12px; color: rgba(var(--ink), 0.62); }
+.pn-agent-row.sel { background: rgba(var(--ink), 0.1); color: rgb(var(--ink)); }
+.pn-agent-row .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pn-agent-row .m { font-size: 11px; color: rgba(var(--ink), 0.45); font-variant-numeric: tabular-nums; }
+.pn-agent-row .m.run { color: var(--running); }
+.pn-agent-row .m.warn { color: var(--warning); }
+
+/* Search: a coloured label after the title. */
+.pn-run-label { margin-left: 8px; font-size: 11px; color: var(--running); white-space: nowrap; }
+</style>
+</head>
+<body class="kit-surface">
+<main id="board"></main>
+<script>
+(() => {
+  "use strict";
+  const O = kit.overhaul, C = kit.c.chat, S = kit.c.shell, V = kit.c.overlay, md = C.md, esc = kit.esc;
+  const I = (n, s) => kit.icon(n, s);
+  const W = 400;
+
+  // ---------------------------------------------------------------- corner with session tabs
+  // Project tabs (project_tabs.rs:73) stay left; session-level tabs go after a rule (new).
+  function sessTab(o) {
+    return `<span class="sh-ctab${o.selected ? " is-selected" : ""}" role="tab"><span class="icn">${I(o.icon, 14)}</span>${o.selected ? `<span class="lbl">${esc(o.label)}</span>` : ""}${o.count ? `<span class="pn-count${o.warn ? " is-warn" : ""}">${o.count}</span>` : ""}${o.close ? `<span class="pn-x">${I("close", 10)}</span>` : ""}</span>`;
+  }
+  function corner({ tab = "explorer", session = [], stat = ["61", "27"], statSelected = false, mark = true } = {}) {
+    let html = S.corner({ width: W, boxy: false, open: true, tab, stat, statSelected, controls: false, label: true });
+    if (session.length) {
+      const extra = `<i class="pn-sep"></i>` + session.map(sessTab).join("");
+      html = html.replace('<span style="flex:1"></span>', (mark ? O.isNew(`<span style="display:flex;align-items:center;gap:2px">${extra}</span>`, "") : extra) + '<span style="flex:1"></span>');
+    }
+    return html;
+  }
+  const frame = (cornerHtml, card, w = W, h) => `<div class="pn-frame" style="width:${w}px">${cornerHtml}<div class="pn-card"${h ? ` style="height:${h}px"` : ""}>${card}</div></div>`;
+  const head = (inner) => S.paneHeader(inner);
+  const agentsTab = (o = {}) => ({ icon: "bot", label: "Agents", count: o.count || 2, selected: o.selected, warn: o.warn });
+  const eventsTab = (o = {}) => ({ icon: "list-bullet", label: "Events", close: true, selected: o.selected });
+  const cell = (html, label, o = {}) => C.cell(html, label, { pad: false, stage: "outline:none", ...o });
+  const mascotColor = { run: "rgba(var(--ink),.7)", done: "rgba(var(--ink),.45)" };
+  const mascot = (name, state = "run") => `<span class="cc-mascot">${kit.sprite("mascot", name, mascotColor[state] || mascotColor.run, 12, "rest")}</span>`;
+
+  // ---------------------------------------------------------------- 1 anatomy
+  function anatomy() {
+    const strip = (c, title, sub, line, label) => cell(frame(c, head(`<span>${title}</span>${sub ? `<span class="pn-sub">${sub}</span>` : ""}`) + `<div class="pn-hint">${line}</div>`), label);
+    return O.sheet({ tag: "new", title: "标签栏怎么扩展", meta: "6 右侧面板整合 · 1 / 7",
+      body: `<div class="cc-grid" style="grid-template-columns:repeat(2,${W}px)">${[
+        strip(corner({ tab: "explorer" }), "Explorer", "", "crates/ · docs/ · scripts/ …", "现在 · Explorer / History，Changes 由 +61 −27 打开"),
+        strip(corner({ tab: "none", session: [agentsTab({ selected: true })] }), "Agents", "2 running · 1 done", "Subagents and teammates of this session", "有 subagent 或队友 → 竖线后出现会话级 Agents"),
+        strip(corner({ tab: "none", session: [agentsTab(), eventsTab({ selected: true })] }), "Events", "Claude · stream-json · pid 41872", "Raw frames of this session", "从菜单打开事件日志 → 临时标签 Events，带 ×"),
+        strip(corner({ tab: "explorer", mark: false }), "Explorer", "", "crates/ · docs/ · scripts/ …", "切到没有 agent 的会话 → 竖线右边消失，回到 Explorer"),
+      ].join("")}</div>` });
+  }
+
+  // ---------------------------------------------------------------- 2 agents list
+  const running = [
+    { name: "explorer", title: "Inventory Monoptah session features", steps: "23 steps", time: "2:41", now: "Grep hook_response crates/monocode-core/src" },
+    { name: "researcher", title: "Research Alma and Orca sessions", steps: "17 steps", time: "1:58", now: "WebFetch orca.dev/docs/agents/native-chat" },
+  ];
+  function agentItem(a, o = {}) {
+    // The kit's subagent row (transcript/tasks.rs:419) with its title decoupled from the mascot seed.
+    const meta = [a.model || "Sonnet 5.5", a.steps, o.done ? a.time : null].filter(Boolean).map((m) => `<span>${esc(m)}</span>`).join("") +
+      (o.done ? "" : `<span style="color:var(--running)">${esc(a.time)}</span>`);
+    const row = `<div class="cc-agent-wrap"><div class="cc-agent" role="button">${mascot(a.name, o.done ? "done" : "run")}<span class="cc-agent-main"><span class="cc-agent-name">${o.done ? esc(a.title) : C.shimmer(a.title, 0.5)}</span><span class="cc-agent-meta">${meta}</span></span><span class="cc-agent-chev">${I("chevron-right", 14)}</span></div></div>`;
+    const now = a.now ? `<div class="pn-now">${o.done ? I("check", 12) : C.spinner(0.5)}<span>${esc(a.now)}</span></div>` : "";
+    return `<div class="${o.sel ? "pn-sel" : ""}">${row}${now}</div>`;
+  }
+  function agents() {
+    const card = head(`<span>Agents</span><span class="pn-sub">2 running · 1 done</span>`) +
+      S.sectionLabel("Running") + `<div class="pn-list">${agentItem(running[0])}${agentItem(running[1], { sel: true })}</div>` +
+      S.sectionLabel("Done") + `<div class="pn-list">${agentItem({ name: "scout", title: "Research t3code and dudu sessions", steps: "31 steps", time: "3m 16s", now: "Report ready" }, { done: true })}</div>`;
+    return O.sheet({ tag: "new", title: "Agents 标签：列表", meta: "2 / 7",
+      body: cell(frame(corner({ tab: "none", session: [agentsTab({ selected: true })] }), O.isNew(card, "")), "Agents · Running / Needs you / Done / Failed 分组") });
+  }
+
+  // ---------------------------------------------------------------- 3 one subagent
+  function agentDetail() {
+    const tool = (action, target) => C.tool({ action, target });
+    const card = head(`${S.chromeButton({ icon: "chevron-left", label: "Back to all agents" })}${mascot("researcher")}<span>Research Alma and Orca sessions</span><span class="pn-grow"></span><span style="font-weight:400;color:var(--running)">1:58</span>${S.chromeButton({ icon: "stop", label: "Stop subagent" })}${S.chromeButton({ icon: "close", label: "Close" })}`) +
+      `<div class="pn-brief">Web research, no code changes. Products: Alma, Orca. For each, report session-related features only, each with a source URL…</div>` +
+      `<div class="pn-body">${
+        C.tool({ action: "Search", patterns: ["alma.now desktop app"] }) + tool("Fetch", "alma.now/docs/guide/threads") +
+        md.p("Alma is a closed-source desktop app; coding agents run in terminal panes, not inside Alma.", { gap: 4, tone: "work" }) +
+        tool("Fetch", "github.com/stablyai/orca") + tool("Fetch", "orca.dev/docs/agents/session-history") +
+        md.p("Orca indexes on-disk transcripts of about 22 agents, so sessions started outside it show up in Session History.", { gap: 4, tone: "work" }) +
+        `<div class="pn-live">${C.spinner(0.5)}<span class="cc-tool-action">Fetch</span>${C.shimmer("orca.dev/docs/agents/native-chat", 0.5)}</div>`
+      }</div>` +
+      `<div class="pn-foot">${I("lock", 12)}<span>Subagents are read-only. Reply in the main chat.</span></div>`;
+    const agt = (name, title, m, cls, sel) => `<div class="pn-agent-row${sel ? " sel" : ""}">${mascot(name, cls === "" ? "done" : "run")}<span class="nm">${esc(title)}</span><span class="m ${cls}">${m}</span></div>`;
+    const side = `<div class="pn-side">${S.treeProject({ name: "monoptah", path: String.raw`\\?\C:\dev\monoptah`, open: true })}${
+      S.treeSession({ title: "Session feature comparison", provider: "claude", activity: "running", label: "2 subagents", st: "selected" })}${
+      O.isNew(`<div style="padding-left:26px;display:flex;flex-direction:column;gap:2px">${agt("explorer", "Inventory Monoptah session…", "2:41", "run")}${agt("researcher", "Research Alma and Orca", "1:58", "run", true)}${agt("scout", "Research t3code and dudu", "✓", "")}</div>`, "")}${
+      S.treeSession({ title: "Spec index refresh", provider: "claude", activity: "needs", ask: "Waiting for input" })}${
+      S.treeSession({ title: "CI triage", provider: "codex", last: true })}</div>`;
+    return O.sheet({ tag: "new", title: "Agents 标签：进入一个 subagent", meta: "3 / 7",
+      body: `<div class="pn-row">${cell(frame(corner({ tab: "none", session: [agentsTab({ selected: true })] }), O.isNew(card, ""), 420), "右侧 · 一个 subagent 的完整过程")}${cell(side, "侧栏 · 运行中的会话下列出 subagent")}</div>` });
+  }
+
+  // ---------------------------------------------------------------- 4 team
+  function team() {
+    const tm = (name, title, status, color, now, time, o = {}) => `<div class="cc-bg-row"><span class="cc-bg-icon">${mascot(name)}</span><span class="cc-bg-text"><span class="cc-bg-desc">${esc(title)}<span class="st" style="color:${color}">${status}</span>${o.unread ? `<span class="pn-unread">${o.unread}</span>` : ""}</span><span class="cc-bg-cmd">${esc(now)}</span></span>${time ? C.liveClock(time, 0.5) : `<span class="ov-meta">—</span>`}</div>`;
+    const roster = `<div class="cc-bg pn-roster" role="group" aria-label="Team">${C.dockHeader("background", "Team · 3 teammates", true, `<span class="cc-bg-summary">Tasks 2 of 5 done</span>`).replace(/<kit-icon[^>]*name="layers"[^>]*><\/kit-icon>/, I("users", 14))}${
+      tm("explorer", "frontend", "Working", "var(--running)", "Edit crates/monocode-gpui/src/transcript/tasks.rs", "6:02")}${
+      tm("tester", "tests", "Needs you", "var(--warning)", "Asked: run the macOS-only tests too?", "8:14", { unread: 2 })}${
+      tm("reviewer", "reviewer", "Idle", "rgba(var(--ink),.45)", "Waiting for frontend to finish", "")}</div>`;
+    const msg = (from, to, text) => C.interjection({ label: `${from} → ${to}`, text }).replace('<span class="cc-interject-label">', `${mascot(from === "tests" ? "tester" : "explorer")}<span class="cc-interject-label">`);
+    const transcript = C.column(
+      md.p("I created a team of three and split the work into 5 tasks.", { gap: 0 }) +
+      O.isNew(msg("tests", "lead", `3 failures in ${md.code("transcript::tests")} after frontend's change: the pinned-agent tests still expect agent rows to fold.`)) +
+      O.isNew(msg("frontend", "tests", "Expected — agent rows never fold now. Update those three assertions instead of reverting.")) +
+      md.p("Agreed. tests is updating the assertions; reviewer starts once frontend finishes.", { gap: 4 }));
+    const composer = C.composer({ provider: "claude", model: "Opus 5.5", effort: "High", access: "supervised", send: { face: "stop" }, width: 420,
+      docks: [O.isNew(roster, "")], under: { started: true, branch: "feat/subagent-cards" } });
+    const detail = head(`${S.chromeButton({ icon: "chevron-left", label: "Back to all agents" })}${mascot("tester")}<span>tests</span><span class="pn-sub">teammate · Sonnet 5.5</span><span class="pn-grow"></span><span style="font-weight:400;color:var(--warning)">Needs you</span>${S.chromeButton({ icon: "close", label: "Close" })}`) +
+      `<div class="pn-body">${
+        C.tool({ action: "Run", target: "cargo ntest -p monocode-gpui transcript::tests" }) +
+        md.p(`3 failed: ${md.code("fold_keeps_pinned_agents")}, ${md.code("settled_agents_fold")}, ${md.code("agent_row_unpins_on_new_prompt")}.`, { gap: 4, tone: "work" }) +
+        C.tool({ action: "Edit", target: "transcript.rs" }) +
+        C.tool({ action: "Run", target: "cargo ntest -p monocode-gpui transcript::tests" }) +
+        md.p(`All 41 pass on Linux. ${md.code("agent_row_hover")} is gated to macOS.`, { gap: 4, tone: "work" }) +
+        md.p("Should I also run the macOS-only tests? They take about 4 minutes.", { gap: 8 })
+      }</div>` +
+      `<div style="padding:4px 8px 8px">${C.composer({ placeholder: "Message tests…", provider: "claude", model: "Sonnet 5.5", effort: null, access: "supervised", under: false, iconsOnly: true })}</div>`;
+    return O.sheet({ tag: "new", title: "Agent Team：队友名单", meta: "4 / 7",
+      body: `<div class="cc-grid">${C.cell(transcript, "lead 的对话 · 队友之间的消息用分隔行显示", { cls: "ov-sheet-col" })}
+        <div class="pn-row">${cell(composer, "输入框 · 队友名单（沿用 N background tasks 区块）")}${cell(frame(corner({ tab: "none", session: [agentsTab({ selected: true, count: 3, warn: true })] }), O.isNew(detail, ""), W), "右侧 · 队友对话，可以直接发消息")}</div></div>` });
+  }
+
+  // ---------------------------------------------------------------- 5 raw events
+  function events() {
+    const ev = [
+      ["01.208", "system/<b>init</b>", ""], ["01.214", "system/<b>hook_started</b> SessionStart", "not shown"],
+      ["01.629", "system/<b>hook_response</b> exit 0", "not shown"], ["03.940", "stream_event/message_start", ""],
+      ["04.102", "stream_event/<b>signature_delta</b>", "not shown"], ["05.881", "assistant/tool_use Bash", ""],
+      ["19.004", "system/<b>api_retry</b> attempt 3", "not shown"], ["27.330", "user/tool_result", ""],
+      ["27.338", "system/<b>status</b> requesting", "not shown"], ["31.775", "system/task_started a62b23c0", ""],
+    ];
+    const k = (t) => `<span class="syn-property">"${t}"</span>`, s = (t) => `<span class="syn-string">"${t}"</span>`, n = (t) => `<span class="syn-number">${t}</span>`;
+    const json = `<div class="pn-json"><div class="cc-code"><div class="cc-code-body">${[
+      `{ ${k("type")}: ${s("system")},`, `  ${k("subtype")}: ${s("api_retry")},`, `  ${k("attempt")}: ${n(3)}, ${k("max_retries")}: ${n(10)},`,
+      `  ${k("retry_delay_ms")}: ${n(8000)},`, `  ${k("error_status")}: ${n(529)} }`,
+    ].map((l) => `<div class="cc-code-line"><span class="cc-code-text">${l}</span></div>`).join("")}</div></div></div>`;
+    const rows = ev.map(([t, ty, tag], i) => `<div class="r${i === 6 ? " sel" : ""}"><span class="t">16:42:${t}</span><span class="ty">${ty}</span><span class="tag">${tag}</span></div>${i === 6 ? json : ""}`).join("");
+    const card = head(`${I("list-bullet", 14)}<span>Events</span><span class="pn-sub">Claude · stream-json · pid 41872</span><span class="pn-grow"></span>${S.chromeButton({ icon: "queue-pause", label: "Pause" })}${S.chromeButton({ icon: "close", label: "Close" })}`) +
+      `<div class="pn-filters" role="group" aria-label="Filter events"><span class="pn-chip">All <span class="n">1,284</span></span><span class="pn-chip on">Not shown <span class="n">37</span></span><span class="pn-chip">Hooks <span class="n">6</span></span><span class="pn-grow"></span>${S.chromeButton({ icon: "search", label: "Search events" })}</div>` +
+      `<div class="pn-ev">${rows}</div>` +
+      `<div class="pn-foot"><span>Last 2,000 frames</span><span class="pn-grow"></span><span class="pn-text-btn">${I("copy", 13)}Copy</span><span class="pn-text-btn">${I("download", 13)}Save .jsonl</span></div>`;
+    const menu = V.menu({ style: "explorer", width: 240, items: [
+      { icon: "pencil", label: "Rename" }, { icon: "pin", label: "Pin" }, { icon: "copy", label: "Copy resume command" }, "sep",
+      { icon: "list-bullet", label: "Show raw events", shortcut: "Ctrl+Alt+E", state: "active" }, { icon: "archive", label: "Archive" },
+    ] });
+    return O.sheet({ tag: "new", title: "Events 临时标签", meta: "5 / 7",
+      body: `<div class="pn-row">${cell(O.isNew(menu, ""), "会话右键菜单 · Show raw events")}${cell(frame(corner({ tab: "none", session: [agentsTab(), eventsTab({ selected: true })] }), O.isNew(card, ""), 440), "右侧 · 最近 2,000 帧，含对话里没显示的")}</div>` });
+  }
+
+  // ---------------------------------------------------------------- 6 review
+  function review() {
+    const L = (n, k, t) => `<div class="pn-ln ${k}"><span class="n">${n}</span><span>${k === "add" ? "+" : k === "del" ? "−" : " "}</span><span>${esc(t)}</span></div>`;
+    const cm = (n, html) => O.isNew(`<div class="pn-cmt"><div class="h">Line ${n} · <span style="color:var(--warning)">not sent</span><span class="pn-grow"></span>${S.chromeButton({ icon: "pencil", label: "Edit comment", size: 20, iconSize: 12 })}${S.chromeButton({ icon: "trash", label: "Delete comment", size: 20, iconSize: 12 })}</div><div class="b">${html}</div></div>`, "");
+    const card = head(`<span>Changes</span><span class="pn-sub">3 files · +61 −27</span><span class="pn-grow"></span>${S.chromeButton({ icon: "close", label: "Close" })}`) +
+      `<div class="pn-file">${C.fileIcon("tasks.rs", 14)}<span class="nm">crates/monocode-gpui/src/transcript/tasks.rs</span><span class="pn-grow"></span><span style="color:var(--diff-add-ink)">+24</span><span style="color:var(--diff-del-ink)">−9</span></div>` +
+      `<div class="pn-diff">${
+        L(396, "", "    fn agent(&self, call: &ToolCall, cx: &mut App) -> AnyElement {") +
+        L(397, "del", "        let open = self.open.contains(&call.id) || call.failed();") +
+        L(397, "add", "        let row = AgentRow::new(call, self.status(call));") +
+        L(398, "add", "        let elapsed = row.elapsed(cx.now());") +
+        cm(398, `Use the turn clock instead of <code>cx.now()</code> so a paused view doesn't jump when it resumes.`) +
+        L(399, "", "        div()") +
+        L(400, "add", "            .child(row.header(elapsed))") +
+        L(401, "add", "            .when(row.running(), |d| d.child(row.now_line()))") +
+        cm(401, "The now-line needs a max width, or long WebFetch URLs push the timer out.") +
+        L(402, "", "            .into_any_element()") + L(403, "", "    }")
+      }</div>` +
+      O.isNew(`<div class="pn-foot" style="min-height:42px"><span><span style="color:rgb(var(--ink))">2 comments</span> not sent</span><span class="pn-grow"></span><span class="pn-text-btn">Discard</span><span class="pn-text-btn is-primary">Send to Claude</span></div>`, "");
+    return O.sheet({ tag: "new", title: "Changes（已有）：diff 评论攒一批再发", meta: "6 / 7",
+      body: cell(frame(corner({ tab: "none", statSelected: true }), card, 560), "Changes · 评论先留在 diff 里，一次发出") });
+  }
+
+  // ---------------------------------------------------------------- 7 import
+  function importSearch() {
+    let html = V.searchPanel({ query: "hook_response", scope: "conversations", loading: true, w: 680, sections: [
+      { title: "Conversations", rows: [{ kind: "conv", provider: "claude", title: "Release notes generator", meta: "monoptah · 5 days ago" }] },
+      { title: "__TERMINAL__", rows: [
+        { kind: "conv", provider: "claude", title: "Debug <b>hook_response</b> parsing", meta: "2 h ago", active: true },
+        { kind: "conv", provider: "claude", title: "Trellis hooks for Windows", meta: "chore/trellis-hooks · yesterday" },
+        { kind: "conv", provider: "codex", title: "Codex hooks spike", meta: "3 days ago" },
+      ] },
+    ] });
+    html = html
+      .replace(/<div class="ov-sp-sec">__TERMINAL__<\/div>/, O.isNew(`<div class="ov-sp-sec">Started in a terminal <span style="font-weight:400">· indexing 812 / 1,204</span></div>`, ""))
+      .replace(/(<span class="t">Debug [^]*?<\/span>)/, `$1<span class="pn-run-label">Running in a terminal</span>`)
+      .replace(/<span>Open<\/span><\/span>/, `<span>Open in Monoptah</span></span><span class="ov-sp-hint"><span class="ov-key">Ctrl+C</span><span>Copy resume command</span></span>`);
+    return O.sheet({ tag: "new", title: "外部会话：放进全局搜索", meta: "7 / 7",
+      body: cell(`<div style="padding:8px 0">${html}</div>`, "全局搜索 (Ctrl+K) · Conversations 下加 Started in a terminal") });
+  }
+
+  const STATES = { anatomy, agents, agent: agentDetail, team, events, review, import: importSearch };
+  kit.mount("#board", () => (STATES[kit.values().state] || anatomy)());
+})();
+</script>
+</body>
+</html>
