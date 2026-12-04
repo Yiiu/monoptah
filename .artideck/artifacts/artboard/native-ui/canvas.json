@@ -14,6 +14,30 @@
     {
       "id": "screens",
       "name": "Screens"
+    },
+    {
+      "id": "overhaul-hooks",
+      "name": "1 Hook 可见性"
+    },
+    {
+      "id": "overhaul-fold",
+      "name": "2 折叠与可观测性"
+    },
+    {
+      "id": "overhaul-scroll",
+      "name": "3 长内容收起"
+    },
+    {
+      "id": "overhaul-agents",
+      "name": "4 Subagent 与 Agent Team"
+    },
+    {
+      "id": "overhaul-features",
+      "name": "5 功能补齐"
+    },
+    {
+      "id": "overhaul-panel",
+      "name": "6 右侧面板整合"
     }
   ],
   "boards": {
@@ -1111,6 +1135,354 @@
       "type": "image",
       "src": "pages/captures/ref-composer-branch-menu.png",
       "title": "输入框分支选择器 · 实机截图"
+    },
+    "hooks-today": {
+      "file": "pages/overhaul/hooks.html",
+      "page": "overhaul-hooks",
+      "w": 960,
+      "h": 360,
+      "title": "现状：只有失败的 hook 看得见",
+      "props": {
+        "state": "today"
+      },
+      "x": 0,
+      "y": 473
+    },
+    "hooks-running": {
+      "file": "pages/overhaul/hooks.html",
+      "page": "overhaul-hooks",
+      "w": 960,
+      "h": 360,
+      "title": "SessionStart 运行中",
+      "props": {
+        "state": "running"
+      },
+      "x": 0,
+      "y": 1265
+    },
+    "hooks-done": {
+      "file": "pages/overhaul/hooks.html",
+      "page": "overhaul-hooks",
+      "w": 960,
+      "h": 360,
+      "title": "完成：回执行 + systemMessage",
+      "props": {
+        "state": "done"
+      },
+      "x": 0,
+      "y": 2057
+    },
+    "hooks-expanded": {
+      "file": "pages/overhaul/hooks.html",
+      "page": "overhaul-hooks",
+      "w": 960,
+      "h": 360,
+      "title": "展开：hook 加了什么",
+      "props": {
+        "state": "expanded"
+      },
+      "x": 0,
+      "y": 2849
+    },
+    "hooks-fail": {
+      "file": "pages/overhaul/hooks.html",
+      "page": "overhaul-hooks",
+      "w": 960,
+      "h": 360,
+      "title": "工具上的 hook：拦截与失败",
+      "props": {
+        "state": "fail"
+      },
+      "x": 0,
+      "y": 3641
+    },
+    "hooks-settings": {
+      "file": "pages/overhaul/hooks.html",
+      "page": "overhaul-hooks",
+      "w": 960,
+      "h": 360,
+      "title": "设置：显示 hook 输出",
+      "props": {
+        "state": "settings"
+      },
+      "x": 0,
+      "y": 4433
+    },
+    "fold-before": {
+      "file": "pages/overhaul/fold.html",
+      "page": "overhaul-fold",
+      "w": 960,
+      "h": 360,
+      "title": "现状：问题被折进 worked for",
+      "props": {
+        "state": "before"
+      },
+      "x": 0,
+      "y": 473
+    },
+    "fold-after": {
+      "file": "pages/overhaul/fold.html",
+      "page": "overhaul-fold",
+      "w": 960,
+      "h": 738,
+      "title": "后台任务唤醒后，回复不再折进上一轮",
+      "props": {
+        "state": "after"
+      },
+      "x": 0,
+      "y": 1265
+    },
+    "fold-retry": {
+      "file": "pages/overhaul/fold.html",
+      "page": "overhaul-fold",
+      "w": 960,
+      "h": 777,
+      "title": "API 重试与斜杠命令输出",
+      "props": {
+        "state": "retry"
+      },
+      "x": 0,
+      "y": 2435
+    },
+    "fold-silent": {
+      "file": "pages/overhaul/fold.html",
+      "page": "overhaul-fold",
+      "w": 960,
+      "h": 567,
+      "title": "长时间无输出",
+      "props": {
+        "state": "silent"
+      },
+      "x": 0,
+      "y": 3644
+    },
+    "fold-user": {
+      "file": "pages/overhaul/fold.html",
+      "page": "overhaul-fold",
+      "w": 960,
+      "h": 360,
+      "title": "你的消息：折叠阈值",
+      "props": {
+        "state": "user"
+      },
+      "x": 0,
+      "y": 4643
+    },
+    "scroll-sticky": {
+      "file": "pages/overhaul/scroll.html",
+      "page": "overhaul-scroll",
+      "w": 960,
+      "h": 591,
+      "title": "展开后滚到中间：标题吸顶",
+      "props": {
+        "state": "sticky"
+      },
+      "x": 0,
+      "y": 473
+    },
+    "scroll-collapsed": {
+      "file": "pages/overhaul/scroll.html",
+      "page": "overhaul-scroll",
+      "w": 960,
+      "h": 591,
+      "title": "收起后：停在块标题",
+      "props": {
+        "state": "collapsed"
+      },
+      "x": 0,
+      "y": 1496
+    },
+    "scroll-keys": {
+      "file": "pages/overhaul/scroll.html",
+      "page": "overhaul-scroll",
+      "w": 960,
+      "h": 591,
+      "title": "快捷键与全部收起",
+      "props": {
+        "state": "keys"
+      },
+      "x": 0,
+      "y": 2519
+    },
+    "agents-running": {
+      "file": "pages/overhaul/agents.html",
+      "page": "overhaul-agents",
+      "w": 960,
+      "h": 680,
+      "title": "并行运行中",
+      "props": {
+        "state": "running"
+      },
+      "x": 0,
+      "y": 473
+    },
+    "agents-settled": {
+      "file": "pages/overhaul/agents.html",
+      "page": "overhaul-agents",
+      "w": 960,
+      "h": 525,
+      "title": "这一轮结束后",
+      "props": {
+        "state": "settled"
+      },
+      "x": 0,
+      "y": 1585
+    },
+    "features-rewind-hover": {
+      "file": "pages/overhaul/features.html",
+      "page": "overhaul-features",
+      "w": 960,
+      "h": 471,
+      "title": "消息上的 Fork / Rewind",
+      "props": {
+        "state": "rewind-hover"
+      },
+      "x": 0,
+      "y": 473
+    },
+    "features-rewind-dialog": {
+      "file": "pages/overhaul/features.html",
+      "page": "overhaul-features",
+      "w": 960,
+      "h": 606,
+      "title": "回退确认",
+      "props": {
+        "state": "rewind-dialog"
+      },
+      "x": 0,
+      "y": 1376
+    },
+    "features-plan": {
+      "file": "pages/overhaul/features.html",
+      "page": "overhaul-features",
+      "w": 960,
+      "h": 678,
+      "title": "ExitPlanMode 计划卡片",
+      "props": {
+        "state": "plan"
+      },
+      "x": 0,
+      "y": 2414
+    },
+    "features-menu": {
+      "file": "pages/overhaul/features.html",
+      "page": "overhaul-features",
+      "w": 960,
+      "h": 636,
+      "title": "会话菜单：复制 resume 命令",
+      "props": {
+        "state": "menu"
+      },
+      "x": 0,
+      "y": 3524
+    },
+    "features-density": {
+      "file": "pages/overhaul/features.html",
+      "page": "overhaul-features",
+      "w": 960,
+      "h": 657,
+      "title": "设置：工具调用显示密度",
+      "props": {
+        "state": "density"
+      },
+      "x": 0,
+      "y": 4592
+    },
+    "features-context": {
+      "file": "pages/overhaul/features.html",
+      "page": "overhaul-features",
+      "w": 960,
+      "h": 653,
+      "title": "Context 细分",
+      "props": {
+        "state": "context"
+      },
+      "x": 0,
+      "y": 5681
+    },
+    "panel-anatomy": {
+      "file": "pages/overhaul/panel.html",
+      "page": "overhaul-panel",
+      "w": 960,
+      "h": 430,
+      "title": "标签栏怎么扩展",
+      "props": {
+        "state": "anatomy"
+      },
+      "x": 0,
+      "y": 473
+    },
+    "panel-agents": {
+      "file": "pages/overhaul/panel.html",
+      "page": "overhaul-panel",
+      "w": 560,
+      "h": 457,
+      "title": "Agents 标签：列表",
+      "props": {
+        "state": "agents"
+      },
+      "x": 0,
+      "y": 1335
+    },
+    "panel-agent": {
+      "file": "pages/overhaul/panel.html",
+      "page": "overhaul-panel",
+      "w": 860,
+      "h": 564,
+      "title": "Agents 标签：进入一个 subagent",
+      "props": {
+        "state": "agent"
+      },
+      "x": 0,
+      "y": 2224
+    },
+    "panel-team": {
+      "file": "pages/overhaul/panel.html",
+      "page": "overhaul-panel",
+      "w": 960,
+      "h": 1153,
+      "title": "Agent Team：队友名单",
+      "props": {
+        "state": "team"
+      },
+      "x": 0,
+      "y": 3220
+    },
+    "panel-events": {
+      "file": "pages/overhaul/panel.html",
+      "page": "overhaul-panel",
+      "w": 860,
+      "h": 657,
+      "title": "Events 临时标签",
+      "props": {
+        "state": "events"
+      },
+      "x": 0,
+      "y": 4805
+    },
+    "panel-review": {
+      "file": "pages/overhaul/panel.html",
+      "page": "overhaul-panel",
+      "w": 720,
+      "h": 643,
+      "title": "Changes（已有）：diff 评论攒一批再发",
+      "props": {
+        "state": "review"
+      },
+      "x": 0,
+      "y": 5894
+    },
+    "panel-import": {
+      "file": "pages/overhaul/panel.html",
+      "page": "overhaul-panel",
+      "w": 840,
+      "h": 697,
+      "title": "外部会话：放进全局搜索",
+      "props": {
+        "state": "import"
+      },
+      "x": 0,
+      "y": 6969
     }
   },
   "groups": {
@@ -1551,6 +1923,209 @@
       "verify": true,
       "from": "Monoptah Native 0.61.0 · Windows · 100% · 隔离实例",
       "capturedAt": "2026-12-04T03:28:19.4224980Z"
+    },
+    "g-hooks-today": {
+      "title": "现状：只有失败的 hook 看得见",
+      "boards": [
+        "hooks-today"
+      ],
+      "round": "overhaul-hooks-title"
+    },
+    "g-hooks-running": {
+      "title": "SessionStart 运行中",
+      "boards": [
+        "hooks-running"
+      ],
+      "round": "overhaul-hooks-title"
+    },
+    "g-hooks-done": {
+      "title": "完成：回执行 + systemMessage",
+      "boards": [
+        "hooks-done"
+      ],
+      "round": "overhaul-hooks-title"
+    },
+    "g-hooks-expanded": {
+      "title": "展开：hook 加了什么",
+      "boards": [
+        "hooks-expanded"
+      ],
+      "round": "overhaul-hooks-title"
+    },
+    "g-hooks-fail": {
+      "title": "工具上的 hook：拦截与失败",
+      "boards": [
+        "hooks-fail"
+      ],
+      "round": "overhaul-hooks-title"
+    },
+    "g-hooks-settings": {
+      "title": "设置：显示 hook 输出",
+      "boards": [
+        "hooks-settings"
+      ],
+      "round": "overhaul-hooks-title"
+    },
+    "g-fold-before": {
+      "title": "现状：问题被折进 worked for",
+      "boards": [
+        "fold-before"
+      ],
+      "round": "overhaul-fold-title"
+    },
+    "g-fold-after": {
+      "title": "后台任务唤醒后，回复不再折进上一轮",
+      "boards": [
+        "fold-after"
+      ],
+      "round": "overhaul-fold-title"
+    },
+    "g-fold-retry": {
+      "title": "API 重试与斜杠命令输出",
+      "boards": [
+        "fold-retry"
+      ],
+      "round": "overhaul-fold-title"
+    },
+    "g-fold-silent": {
+      "title": "长时间无输出",
+      "boards": [
+        "fold-silent"
+      ],
+      "round": "overhaul-fold-title"
+    },
+    "g-fold-user": {
+      "title": "你的消息：折叠阈值",
+      "boards": [
+        "fold-user"
+      ],
+      "round": "overhaul-fold-title"
+    },
+    "g-scroll-sticky": {
+      "title": "展开后滚到中间：标题吸顶",
+      "boards": [
+        "scroll-sticky"
+      ],
+      "round": "overhaul-scroll-title"
+    },
+    "g-scroll-collapsed": {
+      "title": "收起后：停在块标题",
+      "boards": [
+        "scroll-collapsed"
+      ],
+      "round": "overhaul-scroll-title"
+    },
+    "g-scroll-keys": {
+      "title": "快捷键与全部收起",
+      "boards": [
+        "scroll-keys"
+      ],
+      "round": "overhaul-scroll-title"
+    },
+    "g-agents-running": {
+      "title": "并行运行中",
+      "boards": [
+        "agents-running"
+      ],
+      "round": "overhaul-agents-title"
+    },
+    "g-agents-settled": {
+      "title": "这一轮结束后",
+      "boards": [
+        "agents-settled"
+      ],
+      "round": "overhaul-agents-title"
+    },
+    "g-features-rewind-hover": {
+      "title": "消息上的 Fork / Rewind",
+      "boards": [
+        "features-rewind-hover"
+      ],
+      "round": "overhaul-features-title"
+    },
+    "g-features-rewind-dialog": {
+      "title": "回退确认",
+      "boards": [
+        "features-rewind-dialog"
+      ],
+      "round": "overhaul-features-title"
+    },
+    "g-features-plan": {
+      "title": "ExitPlanMode 计划卡片",
+      "boards": [
+        "features-plan"
+      ],
+      "round": "overhaul-features-title"
+    },
+    "g-features-menu": {
+      "title": "会话菜单：复制 resume 命令",
+      "boards": [
+        "features-menu"
+      ],
+      "round": "overhaul-features-title"
+    },
+    "g-features-density": {
+      "title": "设置：工具调用显示密度",
+      "boards": [
+        "features-density"
+      ],
+      "round": "overhaul-features-title"
+    },
+    "g-features-context": {
+      "title": "Context 细分",
+      "boards": [
+        "features-context"
+      ],
+      "round": "overhaul-features-title"
+    },
+    "g-panel-anatomy": {
+      "title": "标签栏怎么扩展",
+      "boards": [
+        "panel-anatomy"
+      ],
+      "round": "overhaul-panel-title"
+    },
+    "g-panel-agents": {
+      "title": "Agents 标签：列表",
+      "boards": [
+        "panel-agents"
+      ],
+      "round": "overhaul-panel-title"
+    },
+    "g-panel-agent": {
+      "title": "Agents 标签：进入一个 subagent",
+      "boards": [
+        "panel-agent"
+      ],
+      "round": "overhaul-panel-title"
+    },
+    "g-panel-team": {
+      "title": "Agent Team：队友名单",
+      "boards": [
+        "panel-team"
+      ],
+      "round": "overhaul-panel-title"
+    },
+    "g-panel-events": {
+      "title": "Events 临时标签",
+      "boards": [
+        "panel-events"
+      ],
+      "round": "overhaul-panel-title"
+    },
+    "g-panel-review": {
+      "title": "Changes（已有）：diff 评论攒一批再发",
+      "boards": [
+        "panel-review"
+      ],
+      "round": "overhaul-panel-title"
+    },
+    "g-panel-import": {
+      "title": "外部会话：放进全局搜索",
+      "boards": [
+        "panel-import"
+      ],
+      "round": "overhaul-panel-title"
     }
   },
   "notes": {
@@ -1577,6 +2152,315 @@
       "description": "左侧是组件库绘制稿，右侧是隔离实例的同状态截图。可对照窗格、对话和浮层的位置与尺寸。截图已遮盖账号、用量和本地路径。标注「按源码绘制」的状态暂无实机截图。字体栅格与毛玻璃存在细微差异，图表与 3D 场景为静态对照。",
       "x": 0,
       "y": 0
+    },
+    "overhaul-hooks-title": {
+      "kind": "title",
+      "page": "overhaul-hooks",
+      "text": "1 Hook 可见性 · 试点",
+      "description": "用 kit 组件重画旧 session-overhaul 第 1 页。每行左边是画板，右边是说明；虚线框标出新增部分（画板参数 Mark new parts 可关）。在画板上直接批注即可。",
+      "x": 0,
+      "y": 0
+    },
+    "n-hooks-today": {
+      "kind": "sticky",
+      "page": "overhaul-hooks",
+      "text": "现在 Claude 发来的 hook_response 里，只有失败的会变成一条 “Hook” 分隔行（Concern），正文是 “<名字> hook failed (exit code N)” 加 stderr。\n\n成功的 hook 一律不显示：SessionStart 跑了多久、往 Claude 上下文里加了什么、写给你的 systemMessage 都看不到；hook 运行期间状态条只写 Working。\n\n来源：monocode-core/src/provider.rs:1277",
+      "beside": "g-hooks-today",
+      "w": 360,
+      "x": 1088,
+      "y": 473
+    },
+    "n-hooks-running": {
+      "kind": "sticky",
+      "page": "overhaul-hooks",
+      "text": "收到 hook_started 就出现这一组：中性 tile 转圈，标题用 Working 行同款闪光；每条命令挂在 rail 上一行，右侧灰字实时计时，结束换成 exit 0 · 0.41s。\n\n输入框沿用现有状态条，写正在跑哪个 hook、跑了多久，Esc 照常能停；超过 10 秒计时变黄。\n\n预热进程启动时跑的 SessionStart 先缓存，挂到第一个取用它的会话；resume / compact 触发的写 resume / compact。\n\nhook tile 用 App 自带的 zap 图标（App 没有 webhook 图标）。",
+      "beside": "g-hooks-running",
+      "w": 360,
+      "x": 1088,
+      "y": 1265
+    },
+    "n-hooks-done": {
+      "kind": "sticky",
+      "page": "overhaul-hooks",
+      "text": "成功的 hook 收成一行，和 “Opus 5.5 worked for 48s” 同一种折叠行：左 tile，右侧灰色元信息（退出码、耗时、加了多少上下文）。\n\nsystemMessage 是写给你的：用现有 “Hook” 分隔行直接显示、不折叠，标签后写来源 hook；不带 Concern，因为不是失败。\n\nUserPromptSubmit 也是一行，在你的消息下、Working 行上。关掉设置里的子开关后回执行隐藏，systemMessage、失败、拦截照常显示。",
+      "beside": "g-hooks-done",
+      "w": 360,
+      "x": 1088,
+      "y": 2057
+    },
+    "n-hooks-expanded": {
+      "kind": "sticky",
+      "page": "overhaul-hooks",
+      "text": "点回执行展开，每条命令一行；再展开一条，看它往 Claude 上下文里加了什么（additionalContext 或 stdout），用代码块边框，可复制。\n\n长输出先显示 6 行，“Show all” 展开；底部写 stderr 和来自哪个 settings 文件。完整命令行和 matcher 放在悬停提示里。",
+      "beside": "g-hooks-expanded",
+      "w": 360,
+      "x": 1088,
+      "y": 2849
+    },
+    "n-hooks-fail": {
+      "kind": "sticky",
+      "page": "overhaul-hooks",
+      "text": "PreToolUse / PostToolUse 不单独占行，写在工具行右侧：全部成功只写 “2 hooks ✓”。\n\n拦截（黄）和失败（红）自动展开，给出 hook 名、退出码和原因，能看出 Claude 为什么换了命令。只用文字色和细边框，不加徽章。\n\nStop hook 让 Claude 继续时，用 “Hook” 分隔行说明是哪条 hook、为什么。",
+      "beside": "g-hooks-fail",
+      "w": 360,
+      "x": 1088,
+      "y": 3641
+    },
+    "n-hooks-settings": {
+      "kind": "sticky",
+      "page": "overhaul-hooks",
+      "text": "在 Providers › Advanced 现有的 “Claude Code hooks” 下面加缩进子开关 “Show hook output in chat”，默认开。\n\n子开关只管显示：关掉后隐藏成功回执，systemMessage、失败、拦截仍显示。父开关关掉时子开关变灰。\n\n原始事件日志放在 Diagnostics，默认关（第 2 页）。",
+      "beside": "g-hooks-settings",
+      "w": 360,
+      "x": 1088,
+      "y": 4433
+    },
+    "overhaul-fold-title": {
+      "kind": "title",
+      "page": "overhaul-fold",
+      "text": "2 折叠与可观测性",
+      "description": "后台唤醒、API 重试、长时间无输出、你的消息折叠。第一行是现状，其余是改后；虚线框标出新增部分。",
+      "x": 0,
+      "y": 0
+    },
+    "n-fold-before": {
+      "kind": "sticky",
+      "page": "overhaul-fold",
+      "text": "后台代理完成后会唤醒 Claude，这次回复没有用户行（回放的 user 帧在 provider.rs 的 \"user\" 分支被丢掉，provider.rs:1160），于是挂在你上一条消息那一轮里。\n\n“Fold finished work” 把一轮里除最新正文以外的内容都收起，中间的正文也收。最后一次唤醒只说了一句“还在等你回答”，真正的问题反而被折叠。\n\n来源：settings/pages/chat.rs:68 Fold finished work；provider.rs:1160",
+      "beside": "g-fold-before",
+      "w": 360,
+      "x": 1088,
+      "y": 473
+    },
+    "n-fold-after": {
+      "kind": "sticky",
+      "page": "overhaul-fold",
+      "text": "后台任务完成后，Claude Code 会发来一条 task-notification，Claude 自己接着回复。现在 Monoptah 把它丢了（provider.rs:1160），回复挂在你上一条消息那一轮里，被 “Fold finished work” 折掉。\n\n改后：每次唤醒插一条分隔行，算新一轮的开始，所以每次唤醒有自己的 worked for，各自的最后一段正文都可见。分隔行文字直接用通知摘要原文：Agent \"…\" finished、Background command \"…\" completed (exit code 0)；前面是 subagent 小人或终端图标，后面是时间。点名字跳到那个 subagent 行。\n\n侧栏和通知把唤醒当作新的一轮：唤醒后的回复会让会话重新变成未读。\n\n同类做法：t3code 每次唤醒是单独的 run，开头一条 agent 创建的消息写摘要（fixture claude_background_task_wake）；Orca 插一行系统消息标记一轮开始（transcript-line-decoders-claude.ts:180）。\n\n复用：interjection（transcript.rs:5404）、mascot（transcript/mascot.rs:97）、workLine",
+      "beside": "g-fold-after",
+      "w": 360,
+      "x": 1088,
+      "y": 1265
+    },
+    "n-fold-retry": {
+      "kind": "sticky",
+      "page": "overhaul-fold",
+      "text": "api_retry 现在被丢弃，界面看起来像卡住。改后对话流末尾一行黄色状态：原因、第几次、多久后重试；输入框状态条同步写 Retrying。重试成功后这行消失。\n\n/context、/cost 这类命令的 local_command_output 显示成代码块边框的输出，可复制。\n\n同一类还有：status 状态、Codex 的实时 diff、标题同步、限额更新、工具结果里的图片、web search 行（Q9 的清单）。\n\n来源：provider.rs 目前不处理 api_retry / local_command_output",
+      "beside": "g-fold-retry",
+      "w": 360,
+      "x": 1088,
+      "y": 2435
+    },
+    "n-fold-silent": {
+      "kind": "sticky",
+      "page": "overhaul-fold",
+      "text": "接手在途任务 11-28-silent-turn-hint：连续几分钟没有任何帧时，在对话流末尾说清楚多久没动静、最后一步在做什么。\n\n最后一步是还在跑的命令时直说命令还在跑，避免误判为卡死；Esc 照常停止。状态条的 phase 变黄写 Quiet for。\n\n和 native-turn-lifecycle 画板里 “No reply from Claude yet” 用同一套计时，不重复做。\n\n复用：statusStrip（conversation/composer_dock.rs:509）、工具行右侧 meta",
+      "beside": "g-fold-silent",
+      "w": 360,
+      "x": 1088,
+      "y": 3644
+    },
+    "n-fold-user": {
+      "kind": "sticky",
+      "page": "overhaul-fold",
+      "text": "现在你的消息默认只显示 4 行（transcript.rs:4251 line-clamp-4），再点 Show more。改后 12 行或 2 KB 以内完整显示，上面 10 行的消息不再被截断。\n\n超过时显示前 8 行，按钮写出总行数：“Show all 40 lines”。\n\n粘贴的日志、堆栈用等宽字体显示（保留缩进），方便对行号。",
+      "beside": "g-fold-user",
+      "w": 360,
+      "x": 1088,
+      "y": 4643
+    },
+    "overhaul-scroll-title": {
+      "kind": "title",
+      "page": "overhaul-scroll",
+      "text": "3 长内容收起",
+      "description": "展开的长块（工具组、hook、subagent、长输出）滚出视口后怎么收回来。每行左边画板、右边说明；虚线框是新增部分。",
+      "x": 0,
+      "y": 0
+    },
+    "n-scroll-sticky": {
+      "kind": "sticky",
+      "page": "overhaul-scroll",
+      "text": "展开的块（工具组、hook、subagent、长输出）标题滚出视口后，顶部吸住同一行：块标题、看到第几项（· 6 of 14）、Collapse 按钮和 Esc 提示。\n\n按 Esc 收起的就是吸住的这个块，不用滚回去找标题。\n\n实现：列表上方的浮层，按视口第一行反查它属于哪个展开块。subagent 面板现在是一整个列表项，要拆开才能吸顶。\n\n复用：phaseHeader 行、keycap。",
+      "beside": "g-scroll-sticky",
+      "w": 360,
+      "x": 1088,
+      "y": 473
+    },
+    "n-scroll-collapsed": {
+      "kind": "sticky",
+      "page": "overhaul-scroll",
+      "text": "现在从块中间收起，视口会落到块下方，标题在屏幕外：收起时没有重新锚定到块标题。\n\n改后收起时视口锚定到这个块的标题，标题出现在视口顶部，淡蓝高亮一下告诉你回到了哪里。\n\n同时补测试：从块内部收起、块比视口高、开着动画三种情况。\n\n现状来源：crates/monocode-gpui/src/transcript.rs:2006 closing_shrink。",
+      "beside": "g-scroll-collapsed",
+      "w": 360,
+      "x": 1088,
+      "y": 1496
+    },
+    "n-scroll-keys": {
+      "kind": "sticky",
+      "page": "overhaul-scroll",
+      "text": "Esc 收起当前块；Shift+Esc 收起这个会话里所有展开的块。会话右键菜单里也加 Collapse all。\n\n右侧已有的消息导轨不变（transcript/outline.rs:188），加 Alt+↑ / Alt+↓ 在你的消息之间跳。\n\n底部的快捷键提示只在第一次展开长块时出现一次。",
+      "beside": "g-scroll-keys",
+      "w": 360,
+      "x": 1088,
+      "y": 2519
+    },
+    "overhaul-agents-title": {
+      "kind": "title",
+      "page": "overhaul-agents",
+      "text": "4 Subagent 与 Agent Team",
+      "description": "subagent 行在运行中和一轮结束后的样子。每行左边画板、右边说明；虚线框是新增部分。",
+      "x": 0,
+      "y": 0
+    },
+    "n-agents-running": {
+      "kind": "sticky",
+      "page": "overhaul-agents",
+      "text": "保留现有的 subagent 行：像素小人、名字、右侧 “模型 · 步数”、箭头（transcript/tasks.rs:419）。\n\n新增三样：右侧实时计时（运行中为蓝色 --running）；名字下面一行写正在做什么（最近一步的工具和目标）；完成后这一行换成报告前两行。\n\n悬停一行时箭头换成 Open，在右侧面板打开它的完整过程（第 6 页）。点行本身仍是展开步骤。\n\n输入框状态条写 “Waiting on 2 subagents”，和侧栏 “Waiting on N subtasks”（shell/rails.rs:1240）对应。",
+      "beside": "g-agents-running",
+      "w": 360,
+      "x": 1088,
+      "y": 473
+    },
+    "n-agents-settled": {
+      "kind": "sticky",
+      "page": "overhaul-agents",
+      "text": "现在一轮结束后 subagent 会和工具调用一起折进 “worked for”。改后 subagent 行不折叠，留在原位，报告摘要一直可见。\n\n失败的行名字变红（现有样式），摘要直接写失败原因。\n\n侧栏 Tree 里这个会话下面列出它的 subagent（第 6 页）。\n\n现状来源：transcript/tasks.rs:358 agent、:656 agent_trail。",
+      "beside": "g-agents-settled",
+      "w": 360,
+      "x": 1088,
+      "y": 1585
+    },
+    "overhaul-features-title": {
+      "kind": "title",
+      "page": "overhaul-features",
+      "text": "5 功能补齐",
+      "description": "用 kit 组件重画旧 session-overhaul 第 5 页：Fork / Rewind、计划卡片、会话菜单、显示密度、Context 细分。每行左边是画板，右边是说明；虚线框标出新增或改动。",
+      "x": 0,
+      "y": 0
+    },
+    "n-features-rewind-hover": {
+      "kind": "sticky",
+      "page": "overhaul-features",
+      "text": "悬停你的消息：Copy、Edit（现有，只限上一轮）、Rewind to here（回到这条消息之前，消息放回输入框可改）、Fork from here。\n\n悬停 Claude 的回复：在现有 Copy / Save as note / Handoff / Second opinion 后面加 Fork from this reply，在新会话里从这里接着聊，原会话不动。\n\n现在只有“编辑上一轮”，而且 Claude 不支持；改后任意消息都可以，Claude 和 Codex 都支持。Claude 侧用 fork session 截到指定消息，CLI 参数在实现阶段验证。\n\n现状：transcript.rs:1598 prompt_actions（Copy、Edit last message）；transcript.rs:2505 response actions。",
+      "beside": "g-features-rewind-hover",
+      "w": 360,
+      "x": 1088,
+      "y": 473
+    },
+    "n-features-rewind-dialog": {
+      "kind": "sticky",
+      "page": "overhaul-features",
+      "text": "两种回退：只回退对话，或对话加文件。有 Git 检查点时默认“对话和文件”，列出会恢复哪些文件和行数。\n\n你自己在这之后改过的文件不动；被回退掉的那段对话留在 History 里，不是删掉。\n\n没有检查点的轮次只能选“只回退对话”，并写明原因。\n\n复用：modal.rs:135 卡片（w 360→440）、modal.rs:244 单选项、right_panel.rs:204 增删行数。",
+      "beside": "g-features-rewind-dialog",
+      "w": 360,
+      "x": 1088,
+      "y": 1376
+    },
+    "n-features-plan": {
+      "kind": "sticky",
+      "page": "overhaul-features",
+      "text": "现在 plan 模式下所有审批被自动拒绝，Claude 交出的计划只是一行工具调用，没法一键批准。改后渲染成计划块：代码块边框，里面是完整 markdown，可全屏、可复制。\n\n批准按钮放进审批接管输入框（composer-redesign 已合并，questions.rs:677 / approvals.rs）：Approve 退出 plan 模式并按所选权限执行（下拉可选 Ask / Accept edits / Full access）；Keep planning 留在 plan 模式；在输入框里写修改意见就是带反馈地拒绝。\n\n与旧稿的区别：旧稿按钮在计划块底部，并注明要等 composer-redesign；现在它已上线，直接用接管卡片。",
+      "beside": "g-features-plan",
+      "w": 360,
+      "x": 1088,
+      "y": 2414
+    },
+    "n-features-menu": {
+      "kind": "sticky",
+      "page": "overhaul-features",
+      "text": "会话右键菜单在 Copy session ID 下面加 Copy resume command：带上 cd 到会话目录，粘到任何终端都能接着聊；Codex 会话复制 codex resume <id>。复制后提示完整命令。\n\nContinue in terminal view：把这个 Chat 会话切成 TUI 继续（先只支持 Claude）；TUI 会话里对应的是 Continue in chat view。\n\n其余菜单项按现状不变。\n\n现状：shell/session_groups.rs:542 会话菜单（Pin、Rename、Copy session ID、Link GitHub issue or PR…、Continue in cloud…、Remind me、New folder、Archive、Delete）。",
+      "beside": "g-features-menu",
+      "w": 360,
+      "x": 1088,
+      "y": 3524
+    },
+    "n-features-density": {
+      "kind": "sticky",
+      "page": "overhaul-features",
+      "text": "Settings › Chat › Transcript 新增 Tool calls in chat 三档：Show all（现状）/ Hide successful（只留失败的工具调用）/ Answers only（只看你的消息和最终回答）。\n\n无论哪一档，审批、提问、错误、给你的 hook 消息、subagent 卡片都保留。\n\n顺手修正 Fold finished work 的说明：它确实会折叠中间正文，现在的文案只写了工具调用（标 COPY 的那行）。\n\n现状：settings Chat 页 Transcript 组（kit screen-settings-chat）。",
+      "beside": "g-features-density",
+      "w": 360,
+      "x": 1088,
+      "y": 4592
+    },
+    "n-features-context": {
+      "kind": "sticky",
+      "page": "overhaul-features",
+      "text": "现有 context 环（context_meter.rs:5）只有一个百分比。点开后按类细分：消息、工具结果、系统提示与工具、memory 文件、MCP 工具，以及 hook 注入的上下文（和第 1 页对应，看得出 hook 占了多少）。\n\n底部写自动压缩阈值，可以直接 Compact now。\n\n数据来自 /context 的结构化输出；拿不到细分的 provider 只显示总量。优先级 P3。",
+      "beside": "g-features-context",
+      "w": 360,
+      "x": 1088,
+      "y": 5681
+    },
+    "overhaul-panel-title": {
+      "kind": "title",
+      "page": "overhaul-panel",
+      "text": "6 右侧面板整合",
+      "description": "右侧面板只加两个会话级标签（Agents、Events），其余进已有的 Changes 和全局搜索。每行左边画板、右边说明；虚线框标出新增部分。",
+      "x": 0,
+      "y": 0
+    },
+    "n-panel-anatomy": {
+      "kind": "sticky",
+      "page": "overhaul-panel",
+      "text": "原则：右侧面板现在是项目工具（Explorer、History，标签在标题栏里、面板正上方；Changes 没有标签，由 +61 −27 打开）。新加的只有两个真正属于这里，且都是会话级的：Agents（subagent 和队友）、Events（原始事件），放在竖线后面，和项目标签分开。\n\n其余不加新面板：diff 评论放进已有的 Changes；App 外启动的会话放进全局搜索（Ctrl+K）；计划卡片、hook 详情留在对话流里。\n\n切换会话时竖线左边不变，右边跟着会话走；停在 Agents 上切到没有 agent 的会话，面板回到 Explorer。标签宽度沿用现有规则：只有选中的标签展开文字。\n\n来源（现状）：project_tabs.rs:73 tab_button，shell.rs:5856 Rounded corner，right_panel.rs:204 diff stat",
+      "beside": "g-panel-anatomy",
+      "w": 360,
+      "x": 1088,
+      "y": 473
+    },
+    "n-panel-agents": {
+      "kind": "sticky",
+      "page": "overhaul-panel",
+      "text": "这个会话的所有 subagent（和 Agent Team 的队友）分组列出：Running / Needs you / Done / Failed。每行沿用对话里的 subagent 行（像素小人、名字、右侧模型和步数），下面加一行正在做什么；运行中的计时用 --running 色。\n\n点一行进入它的完整过程（下一张）；对话里 subagent 行悬停时的 Open 也落到这里。\n\n标签上的数字是运行中的数量；有 agent 需要你时数字变黄。\n\n来源（现状）：transcript/tasks.rs:419 subagent 行",
+      "beside": "g-panel-agents",
+      "w": 360,
+      "x": 688,
+      "y": 1335
+    },
+    "n-panel-agent": {
+      "kind": "sticky",
+      "page": "overhaul-panel",
+      "text": "悬停 subagent 行点 Open（或点侧栏子行），打开右侧 Agents 标签并进入这个 subagent（左上角 ‹ 回到列表）：Claude 给它的 brief、每一步工具调用、它的中间正文，实时滚动；标题栏可以单独停止它。\n\n数据来自 Claude 写在磁盘上的 subagents/agent-*.jsonl，加上流里带 parent_tool_use_id 的帧；孙级 subagent 显示为嵌套的 subagent 行。\n\n侧栏里正在跑的会话下面列出它的 subagent（像素小人、名字、计时，完成打勾），不再只写 “Waiting on N subtasks”。\n\n来源（现状）：shell/project_tree/render.rs:955 会话行",
+      "beside": "g-panel-agent",
+      "w": 360,
+      "x": 988,
+      "y": 2224
+    },
+    "n-panel-team": {
+      "kind": "sticky",
+      "page": "overhaul-panel",
+      "text": "现在队友被当成普通后台任务（in_process_teammate 落到 TaskKind::Other）。改后在输入框里、和后台任务同一个位置放队友名单：名字、状态（Working / Needs you / Idle，彩色文字）、正在做什么、计时、未读数。样式沿用现有的 “N background tasks” 区块。\n\n队友之间、队友和 lead 之间的消息用分隔行显示在 lead 的对话里，能看出谁在跟谁协调。\n\n点队友进入右侧 Agents 标签里它的对话（和 subagent 共用这个标签，列表里分 Teammates / Subagents 两组）；队友可以直接发消息，所以面板底部有输入框（subagent 没有）。\n\n来源（现状）：conversation/background_tasks.rs:117 后台任务行",
+      "beside": "g-panel-team",
+      "w": 360,
+      "x": 1088,
+      "y": 3220
+    },
+    "n-panel-events": {
+      "kind": "sticky",
+      "page": "overhaul-panel",
+      "text": "会话右键菜单 → Show raw events，在右侧面板打开临时标签 Events（竖线后面，带 ×，不进保存的标签顺序，做法同 Codespace）。\n\n每个会话保留最近 2,000 条原始帧，包括对话里没显示的（标 “not shown”，黄色文字）。可以只看 Not shown 或 Hooks，点一行看完整 JSON，能复制或另存 .jsonl 附到 bug 报告里。\n\n这是给“不知道它在干什么”这类问题留的排查入口；默认在设置的 Diagnostics 里关闭（第 1 页设置画板）。\n\n来源（现状）：popover.rs 菜单样式；Codespace 临时标签 project_tabs.rs",
+      "beside": "g-panel-events",
+      "w": 360,
+      "x": 988,
+      "y": 4805
+    },
+    "n-panel-review": {
+      "kind": "sticky",
+      "page": "overhaul-panel",
+      "text": "不加新面板，就在已有的 Changes（点标题栏 +61 −27 打开）里做。现在 diff 上只能逐条评论，每条直接塞进输入框。改后评论先留在 diff 里（标 “not sent”），可以改、删。\n\n面板底部一条发送栏：“2 comments not sent · Send to Claude”，一次作为一条消息发出，每条带文件和行号。\n\n发出后评论标 “sent”，Claude 改完后对应行上仍能看到原评论，方便逐条核对。\n\n注：kit 还没有 review 面板 / diff 视图（kit 第 2 阶段），这里的 diff 行按 tokens 的 --diff-* 颜色画，未对照截图。",
+      "beside": "g-panel-review",
+      "w": 360,
+      "x": 848,
+      "y": 5894
+    },
+    "n-panel-import": {
+      "kind": "sticky",
+      "page": "overhaul-panel",
+      "text": "不加右侧面板（右侧的 History 是 Git 提交历史）。会话本来就在侧栏和全局搜索（Ctrl+K）里找，所以在 Conversations 里加一组 Started in a terminal：终端里启动的 Claude Code 会话（~/.claude/projects/*.jsonl）和 Codex 会话（thread/list）。\n\n标题和分支立即可搜，正文在后台建索引并显示进度；结果高亮命中片段。正在终端里运行的会话标 “Running in a terminal”，不能同时打开，避免两边写同一个会话。\n\nEnter 把它导入为普通会话并打开，Ctrl+C 复制 resume 命令；已导入的会话只出现在上面的 Conversations 组。\n\n来源（现状）：shell/search.rs:20 搜索面板",
+      "beside": "g-panel-import",
+      "w": 360,
+      "x": 968,
+      "y": 6969
     }
   },
   "focus": {

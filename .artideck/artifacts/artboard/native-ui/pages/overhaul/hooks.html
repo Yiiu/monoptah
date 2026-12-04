@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en" data-appearance="dark">
+<head>
+<meta charset="utf-8">
+<title>Session overhaul · Hook visibility</title>
+<link rel="icon" href="../kit/icons/monocode.png">
+<script type="application/json" data-ryugi-tweaks>
+{"version":1,"controls":{"marks":{"type":"boolean","label":"Mark new parts","section":"Overhaul","default":true},"mode":{"type":"enum","label":"Mode","section":"Theme","default":"dark","options":["dark","light"]},"palette":{"type":"enum","label":"Palette","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"harbor","label":"Harbor"},{"value":"moss","label":"Moss"},{"value":"ember","label":"Ember"},{"value":"orchid","label":"Orchid"},{"value":"tidepool","label":"Tidepool"},{"value":"dune","label":"Dune"},{"value":"rosewood","label":"Rosewood"},{"value":"glacier","label":"Glacier"},{"value":"arcade","label":"Arcade"},{"value":"ink","label":"Ink"}]},"accent":{"type":"enum","label":"Accent","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"blue","label":"Blue"},{"value":"violet","label":"Violet"},{"value":"pink","label":"Pink"},{"value":"red","label":"Red"},{"value":"orange","label":"Orange"},{"value":"green","label":"Green"},{"value":"custom","label":"Custom"}]},"accentCustom":{"type":"color","label":"Custom accent","section":"Theme","default":"#e47fa6","options":["#4da3f5","#8b5cf6","#ec4899","#ef4444","#f59e0b","#10b981","#e47fa6"]},"hue":{"type":"range","label":"Hue","section":"Theme","default":240,"min":0,"max":360,"step":1},"saturation":{"type":"range","label":"Saturation","section":"Theme","default":0,"min":0,"max":100,"step":1},"darkLightness":{"type":"range","label":"Dark lightness","section":"Theme","default":9,"min":0,"max":30,"step":1},"redlines":{"type":"boolean","label":"Redlines","section":"Annotations","default":false},"sources":{"type":"boolean","label":"Sources","section":"Annotations","default":false}}}
+</script>
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="../kit/kit.css">
+<link rel="stylesheet" href="../kit/c/chat.css">
+<link rel="stylesheet" href="../kit/c/overlay.css">
+<link rel="stylesheet" href="overhaul.css">
+<script src="../kit/theme.js"></script>
+<script src="../kit/sprites.js"></script>
+<script src="../kit/kit.js"></script>
+<script src="../kit/c/chat.js"></script>
+<script src="../kit/c/overlay.js"></script>
+<script src="overhaul.js"></script>
+</head>
+<body class="kit-surface">
+<main id="board"></main>
+<script>
+(() => {
+  "use strict";
+  const O = kit.overhaul, C = kit.c.chat, md = C.md;
+  const claude = { provider: "claude", model: "Opus 5.5", effort: "High", access: "supervised" };
+  const ask = "Refresh the frontend spec index and flag stale entries";
+  const answer = md.p("The index lists 14 frontend specs. Two entries are stale:", { gap: 12 }) + md.list([
+    `${md.code("frontend/composer.md")} still describes the pre-redesign status card.`,
+    `${md.code("frontend/tree-sidebar.md")} points at ${md.code("shell/project_tree.rs")}, which moved to ${md.code("shell/project_tree/render.rs")}.`,
+  ]);
+  const systemMessage = () => O.hookMessage({ source: "SessionStart · session-start.py", text: "Trellis SessionStart ✓ — 7 spec indexes loaded · no active task" });
+  const transcript = (rows, label) => C.cell(C.column(rows), label, { cls: "ov-sheet-col" });
+  const composer = (opts, label) => C.cell(C.composer({ ...claude, ...opts }), label, { cls: "ov-sheet-col" });
+
+  const S = {
+    today: () => O.sheet({ tag: "now", title: "只有失败的 hook 看得见", meta: "provider.rs:1277",
+      body: transcript(
+        C.userBubble({ text: ask }) +
+        `<div class="cs-work" style="margin-top:20px">${C.workLine({ provider: "claude", model: "Opus 5.5", ms: 48000 })}</div>` +
+        C.interjection({ label: "Hook", severity: "concern", text: "SessionStart:startup hook failed (exit code 3)<br>warm-cache.sh: cache dir C:\\dev\\monoptah\\.cache not found" }) +
+        answer,
+        "transcript · 失败的 SessionStart（成功的不显示）") }),
+
+    running: () => O.sheet({ tag: "new", title: "SessionStart 运行中", meta: "1 / 5",
+      body: transcript(
+        C.userBubble({ text: ask }) +
+        `<div style="margin-top:20px">${O.isNew(
+          O.hookHead({ title: "Running SessionStart hooks", running: true, meta: ["startup", "1 of 2 done"] }) +
+          C.rail(O.hookLine({ state: "ok", name: "session-start.py", meta: ["exit 0", "0.41s"], chevron: false })) +
+          C.rail(O.hookLine({ state: "run", name: "warm-cache.sh", meta: [["warn", "12.4s"]], chevron: false }), { tail: true }))}</div>`,
+        "transcript · hook 组，每条命令实时计时") +
+        `<div style="height:22px"></div>` +
+        composer({ send: { face: "stop" }, under: { started: true, context: 0.04 },
+          docks: [O.isNew(C.statusStrip({ phase: "Running SessionStart hook", elapsed: "12.4s", step: "warm-cache.sh · Claude starts when it finishes" }), "")] },
+          "composer · 状态条写正在跑的 hook") }),
+
+    done: () => O.sheet({ tag: "new", title: "完成：回执行 + systemMessage", meta: "2 / 5",
+      body: transcript(
+        C.userBubble({ text: ask }) +
+        `<div style="margin-top:20px">${O.isNew(O.hookHead({ title: "Ran 2 SessionStart hooks", meta: ["exit 0", "1.9s", "+2.1 KB context"] }))}</div>` +
+        O.isNew(systemMessage()) +
+        O.isNew(O.hookHead({ title: "Ran UserPromptSubmit hook", meta: ["exit 0", "0.2s", "+640 B context"] })) +
+        C.workLine({ provider: "claude", model: "Opus 5.5", ms: 48000 }) +
+        answer,
+        "transcript · 成功收成一行，给你的消息单独显示") }),
+
+    expanded: () => O.sheet({ tag: "new", title: "展开：hook 加了什么", meta: "3 / 5",
+      body: transcript(
+        `<div>${O.isNew(
+          O.hookHead({ title: "Ran 2 SessionStart hooks", open: true, meta: ["exit 0", "1.9s", "+2.1 KB context"] }) +
+          C.rail(O.hookLine({ state: "ok", name: "session-start.py", meta: ["exit 0", "0.41s"], open: true, hover: true })) +
+          C.rail(O.hookOutput({
+            title: "Added to Claude's context", meta: "2.1 KB · 64 lines", copy: true,
+            body: "<session-context>\nTrellis compact SessionStart context. Use it to orient the session…\n<current-state>\nDeveloper: Yiiu\nGit: branch main; dirty 6 paths.\nCurrent task: none.",
+            foot: `<span class="ov-link" role="button">Show all 64 lines</span><span class="grow"></span><span>stderr empty · from .claude/settings.json</span>`,
+          }), { branch: false }) +
+          C.rail(O.hookLine({ state: "ok", name: "warm-cache.sh", meta: ["exit 0", "1.48s"] }), { tail: true }))}</div>` +
+        O.isNew(systemMessage()),
+        "transcript · 展开组 → 展开一条命令") }),
+
+    fail: () => O.sheet({ tag: "new", title: "工具上的 hook：拦截与失败", meta: "4 / 5",
+      body: transcript(
+        C.userBubble({ text: "Clean the build and rerun the GPUI tests" }) +
+        `<div style="margin-top:20px">${C.workLine({ provider: "claude", model: "Opus 5.5", live: true, ms: 124000, open: true })}${
+          C.rail(O.toolWithHooks({ action: "Run", target: "cargo clean && rm -rf target" }, [["warn", "Blocked by PreToolUse"]])) +
+          C.rail(O.isNew(O.hookOutput({ tone: "warn", title: "guard-destructive.sh", meta: "exit 2 · 0.08s",
+            body: "Deleting target/ removes the shared 85 GB build cache. Use cargo clean -p monocode-gpui instead." })), { branch: false }) +
+          C.rail(O.toolWithHooks({ action: "Run", target: "cargo clean -p monocode-gpui" }, ["PreToolUse ✓", ["fail", "PostToolUse failed"]])) +
+          C.rail(O.isNew(O.hookOutput({ tone: "fail", title: "report-disk.sh", meta: "exit 1 · 0.31s",
+            body: "df: /mnt/c/dev: No such file or directory" })), { branch: false }) +
+          C.rail(O.toolWithHooks({ action: "Edit", target: "crates/monocode-core/src/provider.rs" }, ["2 hooks ✓"]), { tail: true })}</div>` +
+        O.isNew(O.hookMessage({ source: "Stop · verify-before-stop.sh", text: "The GPUI tests have not run yet. Claude was asked to continue." })) +
+        md.p(`Running ${md.code("cargo ntest -p monocode-gpui transcript::")} now.`, { gap: 12 }),
+        "transcript · 工具行右侧写 hook 结果，拦截/失败自动展开") }),
+
+    settings: () => {
+      const St = kit.c.overlay.st;
+      const hooksRow = (on) => St.row("Claude Code hooks", "Run your configured Claude Code hooks. Changes apply on the next turn.", St.toggle(on));
+      const sub = (disabled) => St.row("Show hook output in chat",
+        "Show a receipt for every hook: what ran, its exit code, how long it took and what it added to Claude's context. Messages a hook addresses to you, failures and blocks always show.",
+        St.toggle(true, disabled)).replace('class="st-row', `class="st-row ov-sub${disabled ? " is-off" : ""}`);
+      const group = (rows) => `<div class="st">${St.group({ title: "Advanced", first: true, rows })}</div>`;
+      return O.sheet({ tag: "new", title: "设置：显示 hook 输出", meta: "5 / 5 · providers.rs:135",
+        body: `<div class="cc-grid">${
+          C.cell(group([
+            St.row("Keep idle agents ready", "Keep up to this many idle agents running for faster follow-ups. Uses additional memory.", St.segmented(["None", "1", "2", "3", "5"], "3")),
+            hooksRow(true), O.isNew(sub(false)),
+            St.row("Identify as Monoptah to Claude (experimental)", "Report Monoptah as the client instead of the default sdk-cli. Applies to new sessions.", St.toggle(false)),
+          ]), "Providers › Advanced · hooks 开", { cls: "ov-sheet-col" }) +
+          C.cell(group([hooksRow(false), O.isNew(sub(true), "")]), "hooks 关 → 子开关变灰", { cls: "ov-sheet-col" })
+        }</div>` });
+    },
+  };
+
+  kit.mount("#board", () => (S[kit.values().state] || S.today)());
+})();
+</script>
+</body>
+</html>

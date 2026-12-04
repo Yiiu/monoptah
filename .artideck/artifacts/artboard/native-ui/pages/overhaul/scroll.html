@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en" data-appearance="dark">
+<head>
+<meta charset="utf-8">
+<title>Session overhaul · Collapsing long blocks</title>
+<link rel="icon" href="../kit/icons/monocode.png">
+<script type="application/json" data-ryugi-tweaks>
+{"version":1,"controls":{"marks":{"type":"boolean","label":"Mark new parts","section":"Overhaul","default":true},"mode":{"type":"enum","label":"Mode","section":"Theme","default":"dark","options":["dark","light"]},"palette":{"type":"enum","label":"Palette","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"harbor","label":"Harbor"},{"value":"moss","label":"Moss"},{"value":"ember","label":"Ember"},{"value":"orchid","label":"Orchid"},{"value":"tidepool","label":"Tidepool"},{"value":"dune","label":"Dune"},{"value":"rosewood","label":"Rosewood"},{"value":"glacier","label":"Glacier"},{"value":"arcade","label":"Arcade"},{"value":"ink","label":"Ink"}]},"accent":{"type":"enum","label":"Accent","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"blue","label":"Blue"},{"value":"violet","label":"Violet"},{"value":"pink","label":"Pink"},{"value":"red","label":"Red"},{"value":"orange","label":"Orange"},{"value":"green","label":"Green"},{"value":"custom","label":"Custom"}]},"accentCustom":{"type":"color","label":"Custom accent","section":"Theme","default":"#e47fa6","options":["#4da3f5","#8b5cf6","#ec4899","#ef4444","#f59e0b","#10b981","#e47fa6"]},"hue":{"type":"range","label":"Hue","section":"Theme","default":240,"min":0,"max":360,"step":1},"saturation":{"type":"range","label":"Saturation","section":"Theme","default":0,"min":0,"max":100,"step":1},"darkLightness":{"type":"range","label":"Dark lightness","section":"Theme","default":9,"min":0,"max":30,"step":1},"redlines":{"type":"boolean","label":"Redlines","section":"Annotations","default":false},"sources":{"type":"boolean","label":"Sources","section":"Annotations","default":false}}}
+</script>
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="../kit/kit.css">
+<link rel="stylesheet" href="../kit/c/chat.css">
+<link rel="stylesheet" href="../kit/c/overlay.css">
+<link rel="stylesheet" href="overhaul.css">
+<script src="../kit/theme.js"></script>
+<script src="../kit/sprites.js"></script>
+<script src="../kit/kit.js"></script>
+<script src="../kit/c/chat.js"></script>
+<script src="../kit/c/overlay.js"></script>
+<script src="overhaul.js"></script>
+<style>
+  /* A transcript viewport cut out of the chat pane: fixed height, the column scrolled. */
+  .ov-vp { position: relative; height: 440px; overflow: hidden; }
+  .ov-vp > .cc-column { position: relative; }
+  .ov-sticky { position: absolute; left: 0; right: 0; top: 0; z-index: 3; background: linear-gradient(var(--shell), var(--shell)), var(--desktop); box-shadow: 0 1px 0 rgba(var(--ink), 0.08); }
+  .ov-sticky .cc-column { padding-top: 4px; padding-bottom: 4px; }
+  .ov-count { color: rgba(var(--ink), 0.35); margin-left: 6px; }
+  .ov-btn { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 6px 0 8px; border-radius: 6px; font-size: 12px; color: rgba(var(--ink), 0.7); background: rgba(var(--ink), 0.06); }
+  .ov-flash { margin: 0 -6px; padding: 0 6px; border-radius: 6px; background: color-mix(in srgb, var(--running) 14%, transparent); }
+  .ov-rail-out { margin: 2px 0 6px; }
+  .ov-outline { position: absolute; right: 14px; top: 60px; z-index: 2; }
+  .ov-hint { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 3; display: flex; gap: 16px; align-items: center; padding: 6px 12px; border-radius: 8px; background: color-mix(in srgb, var(--shell) 92%, rgb(var(--ink))); box-shadow: 0 0 0 1px rgba(var(--ink), 0.1), 0 8px 24px rgba(0, 0, 0, 0.35); font-size: 12px; line-height: 18px; color: rgba(var(--ink), 0.6); white-space: nowrap; }
+  .ov-hint > span { display: inline-flex; gap: 6px; align-items: center; }
+</style>
+</head>
+<body class="kit-surface">
+<main id="board"></main>
+<script>
+(() => {
+  "use strict";
+  const O = kit.overhaul, C = kit.c.chat, md = C.md;
+  const title = "Ran 14 commands · Explored the project";
+  const testOut = [
+    "running 41 tests",
+    "test transcript::tests::fold_hides_commentary ... ok",
+    "test transcript::tests::fold_keeps_pinned_agents ... ok",
+    "test transcript::tests::collapse_keeps_header_in_view ... ok",
+    "test transcript::tests::collapse_from_inside_keeps_header ... FAILED",
+    "test transcript::tests::reveal_paces_words ... ok",
+    "test transcript::tests::user_chunks_split_at_12_lines ... ok",
+    "test transcript::tests::work_line_counts_agents ... ok",
+  ];
+  const head = (open, extra) => C.phaseHeader({ title, kind: "terminal", open }) ;
+  const children = () =>
+    C.rail(C.tool({ action: "Run", target: "cargo ntest -p monocode-gpui transcript::" })) +
+    C.rail(`<div class="ov-rail-out">${C.codeBlock({ lines: testOut, gap: 0 })}</div>`, { branch: false }) +
+    C.rail(C.tool({ action: "Run", target: "rg -n pause_following_tail crates/monocode-gpui/src" })) +
+    C.rail(C.tool({ action: "Read", target: "crates/monocode-gpui/src/transcript.rs" })) +
+    C.rail(C.tool({ action: "Run", target: "sed -n 1990,2030p crates/monocode-gpui/src/transcript.rs" })) +
+    C.rail(C.tool({ action: "Run", target: "cargo ntest -p monocode-gpui transcript::tests::collapse" }), { tail: true });
+  const after = md.p("The collapse test fails because the view re-anchors to the row after the removed block, so its header ends up 412px above the screen. I’ll anchor to the block’s header instead.", { gap: 12 });
+  const edited = C.phaseHeader({ title: "Edited transcript.rs", kind: "pencil-line" });
+  const fixed = md.p(`Now ${md.code("closing_shrink")} keeps the collapsed block’s header as the anchor, and a new test covers collapsing from inside a block taller than the viewport.`, { gap: 12 });
+  const vp = (inner, label) => C.cell(`<div class="ov-vp">${inner}</div>`, label, { cls: "ov-sheet-col", pad: false });
+
+  const S = {
+    sticky: () => {
+      const stickyRow = `<div class="cc-fold" style="color:rgba(var(--ink),.7)">${C.tile({ kind: "terminal", chevron: true, open: true })}<span class="cc-fold-title">${kit.esc(title)}<span class="ov-count">· 6 of 14</span></span><span class="ov-btn" role="button">${kit.icon("fold-vertical", 14)}Collapse${C.keycap("Esc")}</span></div>`;
+      return O.sheet({ tag: "new", title: "展开后滚到中间：标题吸顶", meta: "3 · 1 / 3",
+        body: vp(
+          `<div class="ov-sticky">${C.column(O.isNew(stickyRow))}</div>` +
+          `<div style="margin-top:-150px">${C.column(C.userBubble({ text: "Fix the collapse test and keep the header in view" }) + `<div style="margin-top:20px">${head(true)}${children()}</div>` + after)}</div>`,
+          "transcript viewport · 视口第一行属于展开的工具组 → 标题吸在顶部") });
+    },
+    collapsed: () => O.sheet({ tag: "new", title: "收起后：停在块标题", meta: "3 · 2 / 3",
+      body: vp(C.column(
+        C.userBubble({ text: "Fix the collapse test and keep the header in view" }) +
+        `<div style="margin-top:20px">${O.isNew(`<div class="ov-flash">${head(false)}</div>`, "")}</div>` +
+        after + `<div style="margin-top:12px">${edited}</div>` + fixed),
+        "transcript viewport · 收起后锚定到块标题，淡蓝高亮一下") }),
+    keys: () => O.sheet({ tag: "new", title: "快捷键与全部收起", meta: "3 · 3 / 3",
+      body: vp(
+        C.column(
+          C.userBubble({ text: "Fix the collapse test and keep the header in view" }) +
+          `<div style="margin-top:20px">${head(false)}</div>` + after +
+          `<div style="margin-top:12px">${edited}</div>` +
+          `<div style="margin-top:20px">${C.userBubble({ text: "Also add Alt+Up and Alt+Down to jump between my messages" })}</div>` +
+          md.p(`Added ${md.code("PrevPrompt")} and ${md.code("NextPrompt")}, bound to Alt+Up / Alt+Down.`, { gap: 12 })) +
+        `<div class="ov-outline">${C.outlineRail({ count: 4, active: 2 })}</div>` +
+        `<div class="ov-hint">${O.isNew(`<span style="display:flex;gap:16px"><span>${C.keycap("Esc")}Collapse this</span><span>${C.keycap("Shift+Esc")}Collapse all</span><span>${C.keycap("Alt+↑")}${C.keycap("Alt+↓")}Previous / next message</span></span>`)}</div>`,
+        "transcript viewport · 第一次展开长块时出现一次快捷键提示") }),
+  };
+
+  kit.mount("#board", () => (S[kit.values().state] || S.sticky)());
+})();
+</script>
+</body>
+</html>

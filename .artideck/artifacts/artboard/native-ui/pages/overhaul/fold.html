@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en" data-appearance="dark">
+<head>
+<meta charset="utf-8">
+<title>Session overhaul · Folding and observability</title>
+<link rel="icon" href="../kit/icons/monocode.png">
+<script type="application/json" data-ryugi-tweaks>
+{"version":1,"controls":{"marks":{"type":"boolean","label":"Mark new parts","section":"Overhaul","default":true},"mode":{"type":"enum","label":"Mode","section":"Theme","default":"dark","options":["dark","light"]},"palette":{"type":"enum","label":"Palette","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"harbor","label":"Harbor"},{"value":"moss","label":"Moss"},{"value":"ember","label":"Ember"},{"value":"orchid","label":"Orchid"},{"value":"tidepool","label":"Tidepool"},{"value":"dune","label":"Dune"},{"value":"rosewood","label":"Rosewood"},{"value":"glacier","label":"Glacier"},{"value":"arcade","label":"Arcade"},{"value":"ink","label":"Ink"}]},"accent":{"type":"enum","label":"Accent","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"blue","label":"Blue"},{"value":"violet","label":"Violet"},{"value":"pink","label":"Pink"},{"value":"red","label":"Red"},{"value":"orange","label":"Orange"},{"value":"green","label":"Green"},{"value":"custom","label":"Custom"}]},"accentCustom":{"type":"color","label":"Custom accent","section":"Theme","default":"#e47fa6","options":["#4da3f5","#8b5cf6","#ec4899","#ef4444","#f59e0b","#10b981","#e47fa6"]},"hue":{"type":"range","label":"Hue","section":"Theme","default":240,"min":0,"max":360,"step":1},"saturation":{"type":"range","label":"Saturation","section":"Theme","default":0,"min":0,"max":100,"step":1},"darkLightness":{"type":"range","label":"Dark lightness","section":"Theme","default":9,"min":0,"max":30,"step":1},"redlines":{"type":"boolean","label":"Redlines","section":"Annotations","default":false},"sources":{"type":"boolean","label":"Sources","section":"Annotations","default":false}}}
+</script>
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="../kit/kit.css">
+<link rel="stylesheet" href="../kit/c/chat.css">
+<link rel="stylesheet" href="../kit/c/overlay.css">
+<link rel="stylesheet" href="overhaul.css">
+<script src="../kit/theme.js"></script>
+<script src="../kit/sprites.js"></script>
+<script src="../kit/kit.js"></script>
+<script src="../kit/c/chat.js"></script>
+<script src="../kit/c/overlay.js"></script>
+<script src="overhaul.js"></script>
+</head>
+<body class="kit-surface">
+<main id="board"></main>
+<style>
+  /* Page 2 only. */
+  .fd-ann { display: flex; align-items: center; gap: 6px; padding: 2px 0 6px 30px; font: 12px/18px var(--font-note); color: var(--ov-new); }
+  .fd-wake .cc-interject-head { gap: 8px; }
+  .fd-wake .cc-mascot { display: inline-flex; width: 14px; justify-content: center; }
+  .fd-status { display: flex; align-items: center; gap: 8px; padding: 6px 0; font-size: 14px; line-height: 20px; color: var(--warning); }
+  .fd-status .fd-sub { color: rgba(var(--ink), 0.6); }
+  .fd-status .fd-mono { font-family: var(--font-mono); font-size: 12px; }
+  .fd-warn-strip .cc-status-phase > span:first-child { color: var(--warning); }
+  .fd-bars { display: grid; grid-template-columns: 150px 1fr 64px; gap: 6px 12px; align-items: center; padding: 10px 12px; font-size: 12px; border-top: 1px solid rgba(var(--ink), 0.08); }
+  .fd-bars .k { color: rgba(var(--ink), 0.65); }
+  .fd-bars .v { text-align: right; color: rgba(var(--ink), 0.8); font-variant-numeric: tabular-nums; }
+  .fd-bars .b { height: 6px; border-radius: 3px; background: rgba(var(--ink), 0.08); overflow: hidden; }
+  .fd-bars .b i { display: block; height: 100%; border-radius: 3px; }
+  .fd-log .cc-bubble-text { font-family: var(--font-mono); font-size: 12px; line-height: 19px; white-space: pre-wrap; }
+  .fd-log .cc-bubble-text.is-clamped { -webkit-line-clamp: 8; }
+  .fd-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+</style>
+<script>
+(() => {
+  "use strict";
+  const O = kit.overhaul, C = kit.c.chat, md = C.md, esc = kit.esc;
+  const claude = { provider: "claude", model: "Opus 5.5", effort: "High", access: "supervised" };
+  const col = (rows, label, o) => C.cell(C.column(rows), label, { cls: "ov-sheet-col", ...(o || {}) });
+  const composer = (opts, label) => C.cell(C.composer({ ...claude, ...opts }), label, { cls: "ov-sheet-col" });
+  const gap = (px) => `<div style="height:${px}px"></div>`;
+  const work = (ms, o) => `<div style="margin-top:20px">${C.workLine({ provider: "claude", model: "Opus 5.5", ms, ...(o || {}) })}</div>`;
+
+  // Wake separator: the existing interjection rule (transcript.rs:5404). The label is the
+  // task-notification summary verbatim (as t3code shows it); a subagent mascot
+  // (transcript/mascot.rs:97) or a terminal glyph leads it, the wake time follows.
+  function wake(summary, at, kind) {
+    const lead = kind === "shell"
+      ? `<span class="cc-mascot" style="color:rgba(var(--ink),.55)">${kit.icon("terminal", 12)}</span>`
+      : `<span class="cc-mascot">${kit.sprite("mascot", "explorer", "rgba(var(--ink),.55)", 12, "rest")}</span>`;
+    const html = C.interjection({ label: summary });
+    const label = `<span class="cc-interject-label">${esc(summary)}</span>`;
+    return `<div class="fd-wake">${html.replace(label, `${lead}${label}<span class="cc-interject-label ov-src-label">${esc(at)}</span>`)}</div>`;
+  }
+
+  const ask = "q1：只优化 Native，q4：a 应该全部处理完了，我想完善 bcd，q5：a，其他按你推荐";
+  const r1 = md.p("已记录第一轮的决定：只做 Native；hook 在对话流里显示成紧凑的一行；可以放开改，和上游冲突的地方合并时再处理。三个调研代理已经派出去了，回来后我再问第二轮。", { gap: 12 });
+  const r2 = md.p("第二轮问题。三个调研代理都已回来，本地盘点也完成了。", { gap: 12 }) +
+    md.p(`<strong>❓ Q7 — Q4 里的“可靠性已完成”和 Trellis 记录对不上</strong>`, { gap: 16 }) +
+    md.p("下面这些任务还开着：", { gap: 8 }) +
+    md.list([
+      `${md.code("stop-always-recovers")}：Stop 之后会话能否恢复，还差 Windows 上的验证`,
+      `${md.code("native-turn-lifecycle")}：代理进程退出时结束这一轮，已合并，任务还没归档`,
+      `${md.code("windows-wire-drop")}：管道断开时卡住，修复在 PR 里等 review`,
+    ]) +
+    md.p("它们算“已完成”，还是放进这次一起收尾？", { gap: 8 });
+  const r3 = md.p(`<strong>❓ Q13 — 核实后的剩余差异</strong>`, { gap: 12 }) +
+    md.p("和 t3code、Orca 对比后，Native 还缺这三项：", { gap: 8 }) +
+    md.list([
+      "ExitPlanMode 计划卡片：现在计划只是一段普通回复，没有批准按钮",
+      "复制 resume 命令：会话菜单里拿不到 <code>claude --resume</code> 命令",
+      "导入 App 外的会话：终端里跑的会话在全局搜索里找不到",
+    ]) +
+    md.p("这三项都做，还是先做前两项？", { gap: 8 });
+  const r4 = md.p("还在等你回答 Q7–Q13。", { gap: 12 });
+
+  const bar = (k, n, pct, c) => `<span class="k">${k}</span><span class="b"><i style="width:${pct}%;background:${c}"></i></span><span class="v">${n}</span>`;
+  const contextOutput = `<div class="ov-out"><div class="ov-out-head"><span class="ov-out-title" style="font-family:var(--font-mono)">/context</span><span>Opus 5.5 · 200k</span><span class="grow"></span>${C.chromeButton("copy", "Copy output")}</div>
+    <div class="fd-bars">${bar("Messages", "41.2k", 21, "#4da3f5")}${bar("System tools", "18.4k", 9, "#A98BF5")}${bar("Memory files", "6.1k", 3, "#F6B44B")}${bar("MCP tools", "3.2k", 2, "#3fbfa8")}${bar("Free space", "131.1k", 65, "rgba(var(--ink),.25)")}</div></div>`;
+
+  const tenLines = ["把 hook 那块做成开关，默认开。", "关掉以后：", "- 成功的 hook 隐藏", "- systemMessage 照常显示", "- 失败和拦截照常显示",
+    "另外设置说明里写清楚它只管显示，", "不管 hook 跑不跑。", "父开关关掉时，子开关变灰。", "这个改动先不碰 composer。", "其他按你推荐。"];
+  const log = ["thread 'transcript::tests::collapse_from_inside_keeps_header' panicked at", "crates/monocode-gpui/src/transcript.rs:7431:9:",
+    "assertion failed: header_top >= viewport_top", "  left: -412.0", " right: 0.0", "stack backtrace:", "   0: std::panicking::begin_panic_handler", "   1: core::panicking::panic_fmt"];
+  const bubble = (lines, o) => C.userBubble({ text: lines.join(" "), html: lines.map(esc).join("<br>"), multiline: true, ...(o || {}) });
+  const showAll = (html, n) => html.replace(/Show (more|less)/, `Show all ${n} lines`);
+
+  const S = {
+    before: () => O.sheet({ tag: "now", title: "问题被折进 worked for", meta: "Fold finished work · provider.rs:1160",
+      body: col(
+        C.userBubble({ text: ask }) + work(552000) +
+        `<div class="fd-ann">${kit.icon("arrow-up", 13)}第二轮问题清单和 Q13 表格都收在这一行里</div>` + r4,
+        "transcript · 三次唤醒的回复都挂在上一轮里") }),
+
+    after: () => O.sheet({ tag: "new", title: "后台任务唤醒后，回复不再折进上一轮", meta: "1 / 4",
+      body: col(
+        C.userBubble({ text: ask }) + work(18000) + r1 +
+        O.isNew(wake('Agent "Inventory Monoptah session features" finished', "16:42")) + C.workLine({ provider: "claude", model: "Opus 5.5", ms: 41000 }) + r2 +
+        O.isNew(wake('Agent "Check remaining session feature gaps" finished', "16:49"), "") + C.workLine({ provider: "claude", model: "Opus 5.5", ms: 63000 }) + r3 +
+        O.isNew(wake('Background command "cargo ntest -p monocode-gpui transcript::" completed (exit code 0)', "16:51", "shell"), "") + C.workLine({ provider: "claude", model: "Opus 5.5", ms: 12000 }) + r4,
+        "transcript · 唤醒分隔行是一轮的边界") }),
+
+    retry: () => O.sheet({ tag: "new", title: "API 重试与斜杠命令输出", meta: "2 / 4",
+      body: col(
+        C.userBubble({ text: "Summarize yesterday's failing CI runs on main" }) +
+        `<div style="margin-top:20px">${C.phaseHeader({ title: "Ran 3 commands · Read native.yml", kind: "terminal" })}</div>` +
+        O.isNew(`<div class="fd-status" role="status">${C.spinner(0.5)}<span>Anthropic API overloaded (529). Retrying 3 of 10 in 8s</span></div>`) +
+        gap(12) + C.userBubble({ text: "/context" }) + gap(12) + O.isNew(contextOutput, ""),
+        "transcript · 重试状态行；/context 输出") +
+        gap(22) +
+        composer({ send: { face: "stop" }, under: { started: true, context: 0.35 },
+          docks: [O.isNew(`<div class="fd-warn-strip">${C.statusStrip({ phase: "Retrying", elapsed: "1m 12s", step: "API overloaded (529) · 3 of 10 in 8s" })}</div>`, "")] },
+          "composer · 状态条同步写重试") }),
+
+    silent: () => O.sheet({ tag: "new", title: "长时间无输出", meta: "3 / 4 · 任务 11-28-silent-turn-hint",
+      body: col(
+        C.userBubble({ text: "Run the full GPUI transcript tests and fix whatever fails" }) +
+        `<div style="margin-top:20px">${C.workLine({ provider: "claude", model: "Opus 5.5", live: true, ms: 212000, open: true })}${
+          C.rail(C.phaseHeader({ title: "Running 1 command", kind: "terminal", active: true })) +
+          C.rail(O.toolWithHooks({ action: "Run", target: "cargo ntest -p monocode-gpui transcript::" }, ["3m 10s"]), { tail: true })}</div>` +
+        O.isNew(`<div class="fd-status" role="status">${kit.icon("clock", 14)}<span>No output from Claude for 3m 10s. <span class="fd-sub">Its last step, <span class="fd-mono">cargo ntest</span>, is still running.</span></span></div>`),
+        "transcript · 末尾说明多久没动静、最后一步在做什么") +
+        gap(22) +
+        composer({ send: { face: "stop" }, under: { started: true, context: 0.22 },
+          docks: [O.isNew(`<div class="fd-warn-strip">${C.statusStrip({ phase: "Quiet for", elapsed: "3m 10s", step: "cargo ntest is still running" })}</div>`, "")] },
+          "composer · 状态条变黄写安静了多久") }),
+
+    user: () => O.sheet({ tag: "new", title: "你的消息：折叠阈值", meta: "4 / 4 · transcript.rs:4251",
+      body: `<div class="cc-grid fd-pair">${
+        C.cell(C.column(bubble(tenLines, { clamp: true })), "现状 · 4 行后 Show more（line-clamp-4）") +
+        C.cell(C.column(O.isNew(bubble(tenLines))), "改后 · 12 行或 2 KB 以内完整显示")
+      }</div>` + gap(22) +
+        col(
+          md.p("好，按这 10 行来做。", { gap: 4 }) + gap(16) +
+          O.isNew(`<div class="fd-log">${showAll(bubble(log, { clamp: true }), 40)}</div>`) +
+          md.p("断言说明收起后块标题跑到了视口上方 412px：收起时没有把滚动位置拉回到块标题。", { gap: 12 }),
+          "超过时显示前 8 行 + “Show all 40 lines”；日志用等宽字体") }),
+  };
+
+  kit.mount("#board", () => (S[kit.values().state] || S.after)());
+})();
+</script>
+</body>
+</html>

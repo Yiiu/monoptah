@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en" data-appearance="dark">
+<head>
+<meta charset="utf-8">
+<title>Session overhaul · Feature gaps</title>
+<link rel="icon" href="../kit/icons/monocode.png">
+<script type="application/json" data-ryugi-tweaks>
+{"version":1,"controls":{"marks":{"type":"boolean","label":"Mark new parts","section":"Overhaul","default":true},"mode":{"type":"enum","label":"Mode","section":"Theme","default":"dark","options":["dark","light"]},"palette":{"type":"enum","label":"Palette","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"harbor","label":"Harbor"},{"value":"moss","label":"Moss"},{"value":"ember","label":"Ember"},{"value":"orchid","label":"Orchid"},{"value":"tidepool","label":"Tidepool"},{"value":"dune","label":"Dune"},{"value":"rosewood","label":"Rosewood"},{"value":"glacier","label":"Glacier"},{"value":"arcade","label":"Arcade"},{"value":"ink","label":"Ink"}]},"accent":{"type":"enum","label":"Accent","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"blue","label":"Blue"},{"value":"violet","label":"Violet"},{"value":"pink","label":"Pink"},{"value":"red","label":"Red"},{"value":"orange","label":"Orange"},{"value":"green","label":"Green"},{"value":"custom","label":"Custom"}]},"accentCustom":{"type":"color","label":"Custom accent","section":"Theme","default":"#e47fa6","options":["#4da3f5","#8b5cf6","#ec4899","#ef4444","#f59e0b","#10b981","#e47fa6"]},"hue":{"type":"range","label":"Hue","section":"Theme","default":240,"min":0,"max":360,"step":1},"saturation":{"type":"range","label":"Saturation","section":"Theme","default":0,"min":0,"max":100,"step":1},"darkLightness":{"type":"range","label":"Dark lightness","section":"Theme","default":9,"min":0,"max":30,"step":1},"redlines":{"type":"boolean","label":"Redlines","section":"Annotations","default":false},"sources":{"type":"boolean","label":"Sources","section":"Annotations","default":false}}}
+</script>
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="../kit/kit.css">
+<link rel="stylesheet" href="../kit/c/shell.css">
+<link rel="stylesheet" href="../kit/c/chat.css">
+<link rel="stylesheet" href="../kit/c/overlay.css">
+<link rel="stylesheet" href="overhaul.css">
+<script src="../kit/theme.js"></script>
+<script src="../kit/sprites.js"></script>
+<script src="../kit/kit.js"></script>
+<script src="../kit/c/shell.js"></script>
+<script src="../kit/c/chat.js"></script>
+<script src="../kit/c/overlay.js"></script>
+<script src="overhaul.js"></script>
+</head>
+<body class="kit-surface">
+<main id="board"></main>
+<style>
+  /* Page 5 only. Room under a hovered prompt for its absolutely placed action strip. */
+  .ov5-hovered { margin-bottom: 30px; }
+  .ov5-tipwrap { position: relative; }
+  .ov5-tip { position: absolute; z-index: 3; }
+  /* The dialog stage is a pane under a scrim, like the kit's dialog samples. */
+  .ov5-stage { min-height: 420px; }
+  .ov5-files { margin: 6px 0 0 22px; display: flex; flex-direction: column; gap: 2px; }
+  .ov5-file { display: flex; align-items: center; gap: 6px; font-family: var(--font-mono); font-size: 12px; line-height: 20px; color: rgba(var(--ink), 0.7); }
+  .ov5-help { margin-top: 12px; font-size: 12px; line-height: 17px; color: rgba(var(--ink), 0.45); }
+  /* Plan block in the code-block frame (transcript.rs:5101). */
+  .ov5-plan { width: 100%; }
+  .ov5-plan .cc-code-head { gap: 8px; }
+  .ov5-plan .cc-code-label { flex: none; }
+  .ov5-plan-count { flex: 1; font-size: 12px; color: rgba(var(--ink), 0.45); }
+  .ov5-plan-body { position: relative; max-height: 236px; overflow: hidden; padding: 0 16px 8px; }
+  .ov5-plan-body::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 40px; background: linear-gradient(transparent, var(--pane)); }
+  .ov5-plan-body .cc-md-row:first-child { padding-top: 10px !important; }
+  /* Menu board: a sidebar strip with the menu beside the row it opens from. */
+  .ov5-side { width: 260px; flex: none; padding: 8px 6px; border-radius: 8px; background: linear-gradient(var(--shell), var(--shell)); }
+  .ov5-menu-row { display: flex; align-items: flex-start; gap: 8px; }
+  .ov5-menu-col { display: flex; flex-direction: column; gap: 16px; align-items: flex-start; margin-top: 36px; }
+  .ov5-toast-cmd { font-family: var(--font-mono); font-size: 11.5px; color: rgba(var(--ink), 0.75); word-break: break-all; }
+  /* Context board. */
+  .ov5-ctx { position: relative; padding-top: 360px; }
+  .ov5-ctx-pop { position: absolute; right: 4px; bottom: 124px; }
+  .ov5-ctx-top { display: flex; align-items: baseline; gap: 8px; }
+  .ov5-ctx-big { font-size: 20px; line-height: 26px; font-weight: 600; color: rgb(var(--ink)); font-variant-numeric: tabular-nums; }
+  .ov5-ctx-of { font-size: 12px; color: rgba(var(--ink), 0.45); }
+  .ov5-stack { display: flex; gap: 1px; height: 6px; margin: 10px 0 12px; border-radius: 3px; overflow: hidden; background: rgba(var(--ink), 0.08); }
+  .ov5-stack i { display: block; height: 100%; }
+  .ov5-legend { display: grid; grid-template-columns: 10px 1fr auto; gap: 6px 8px; align-items: center; font-size: 12px; line-height: 16px; }
+  .ov5-legend .sw { width: 8px; height: 8px; border-radius: 2px; }
+  .ov5-legend .k { color: rgba(var(--ink), 0.65); }
+  .ov5-legend .v { color: rgb(var(--ink)); text-align: right; font-variant-numeric: tabular-nums; }
+  .ov5-ctx-foot { display: flex; align-items: center; gap: 8px; margin-top: 12px; padding-top: 10px; border-top: 1px solid rgba(var(--ink), 0.08); font-size: 12px; color: rgba(var(--ink), 0.45); }
+  .ov5-ctx-foot .grow { flex: 1; }
+</style>
+<script>
+(() => {
+  "use strict";
+  const K = kit.overhaul, C = kit.c.chat, O = kit.c.overlay, St = O.st, Sh = kit.c.shell, md = C.md;
+  const claude = { provider: "claude", model: "Opus 5.5", effort: "High", access: "supervised" };
+  const col = (rows, label, o) => C.cell(C.column(rows), label, { cls: "ov-sheet-col", ...(o || {}) });
+  const backdrop = (content) => `<div class="ovb-scrim-stage ov5-stage"><div class="ov-scrim"></div>${content}</div>`;
+  // Local helper (could move to overhaul.js): put data-new on the menu row whose title is `label`.
+  function markRow(html, label, tag = "NEW") {
+    const at = html.indexOf(`<div class="ov-title">${kit.esc(label)}</div>`);
+    if (at < 0) return html;
+    const start = html.lastIndexOf('<div class="ov-row', at);
+    return html.slice(0, start) + `<div data-new="${tag}"` + html.slice(start + 4);
+  }
+  // Local helper: add buttons to a hover strip after the button labelled `after`.
+  function addButtons(html, after, buttons) {
+    const re = new RegExp(`(aria-label="${after}"[^>]*>[\\s\\S]*?</kit-icon></span>)`);
+    return html.replace(re, `$1${buttons}`);
+  }
+
+  const u1 = "Make subagent rows show a live timer";
+  const u2 = "Actually keep the old row for Codex wait items";
+
+  const S = {
+    "rewind-hover": () => {
+      const forkReply = K.isNew(C.responseButton("git-branch", "Fork from this reply", { hover: true }), "");
+      const reply = md.p(`Done. Subagent rows now show a live timer and their latest step. Codex ${md.code("wait")} items still fold into their spawn.`, { gap: 12 });
+      const respStrip = addButtons(C.responseActions({ time: "14:02" }), "Second opinion", forkReply);
+      const prompt = addButtons(C.userBubble({ text: u2, hover: true, canEdit: true, time: "14:05" }), "Edit last message",
+        K.isNew(C.responseButton("undo", "Rewind to here", { hover: true }) + C.responseButton("git-branch", "Fork from here"), ""));
+      const rows =
+        C.userBubble({ text: u1 }) +
+        `<div style="margin-top:20px">${C.workLine({ provider: "claude", model: "Opus 5.5", ms: 130000 })}</div>` +
+        reply +
+        `<div class="ov5-tipwrap">${respStrip}<div class="ov5-tip" style="left:96px;top:30px">${O.tooltip("Fork from this reply", "New session from here; this one stays")}</div></div>` +
+        `<div class="ov5-hovered ov5-tipwrap" style="margin-top:12px">${prompt}<div class="ov5-tip" style="right:-6px;top:70px">${O.tooltip("Rewind to here", "Back to before this message")}</div></div>` +
+        `<div style="margin-top:20px">${C.workLine({ provider: "claude", model: "Opus 5.5", ms: 48000 })}</div>` +
+        md.p(`Reverted the Codex part: ${md.code("wait")} items render as before. 2 files changed.`, { gap: 4 });
+      return K.sheet({ tag: "new", title: "消息上的 Fork / Rewind", meta: "1 / 6",
+        body: col(rows, "transcript · 悬停回复 → Fork；悬停你的消息 → Rewind / Fork") });
+    },
+
+    "rewind-dialog": () => {
+      const files = `<div class="ov5-files">${[["transcript/tasks.rs", 24, 9], ["provider/tasks.rs", 3, 11]].map(([f, a, d]) =>
+        `<div class="ov5-file">${C.fileIcon(f, 14)}<span>${kit.esc(f)}</span>${Sh.diffStat(a, d)}</div>`).join("")}</div>`;
+      const options =
+        `<div style="margin-top:14px;display:flex;flex-direction:column;gap:10px">` +
+        O.opt("radio", false, false, "Conversation only", ["Files stay as they are now."]) +
+        `<div>${O.opt("radio", true, false, "Conversation and files", ["Restore the 2 files Claude changed after this message from the turn’s checkpoint."])}${files}</div>` +
+        `</div><div class="ov5-help">Changes you made yourself since then are kept. The rewound part stays in History.</div>`;
+      const dialog = O.card({ w: 440, title: "Rewind to this message?",
+        body: `Claude forgets everything after “${u2}”. Your message goes back into the composer so you can change it.`,
+        extra: options, actions: [O.btn("ghost", "Cancel"), O.btn("primary", "Rewind")] });
+      return K.sheet({ tag: "new", title: "回退确认", meta: "2 / 6 · modal.rs",
+        body: C.cell(backdrop(K.isNew(dialog)), "modal card · 两种回退，默认带文件", { cls: "ov-sheet-col" }) });
+    },
+
+    plan: () => {
+      const plan =
+        md.h(3, "Show Claude hooks in the transcript", { gap: 0 }) +
+        md.list([
+          `Pass ${md.code("--include-hook-events")} whenever hooks are on.`,
+          `Parse ${md.code("hook_started")}, ${md.code("hook_progress")} and every ${md.code("hook_response")} into a provider-neutral ${md.code("HookEvent")} in monocode-core.`,
+          "Buffer hook events from parked processes and attach them to the first turn that takes the process.",
+          `Render a receipt row per hook event and show ${md.code("systemMessage")} as a Hook divider.`,
+          "Add “Show hook output in chat” under Providers › Advanced.",
+        ], { ordered: true });
+      const block = `<div class="cc-code has-label ov5-plan"><div class="cc-code-head">${kit.icon("list-bullet", 16)}<span class="cc-code-label">Plan</span><span class="ov5-plan-count">5 steps</span>${C.chromeButton("maximize-2", "Open full plan")}${C.chromeButton("copy", "Copy plan")}</div><div class="ov5-plan-body">${plan}</div></div>`;
+      const rows = C.userBubble({ text: "/plan Show hook output in the transcript" }) +
+        `<div style="margin-top:20px">${C.workLine({ provider: "claude", model: "Opus 5.5", ms: 65000 })}</div>` +
+        `<div style="padding-top:12px">${K.isNew(block)}</div>`;
+      const takeover = `<div class="cc-takeover"><div class="cc-appr-top"><div class="cc-appr-title"><span style="color:var(--accent)">${kit.icon("list-bullet", 14)}</span><span class="cc-appr-name">Approve this plan?</span><span class="cc-appr-pos">then run with Accept edits</span></div></div><div class="cc-appr-actions"><span class="cc-appr-btn">Keep planning${C.keycap("Esc")}</span><span class="cc-appr-btn">Accept edits ${kit.icon("chevron-down", 12)}</span><span class="cc-appr-btn is-primary">Approve${C.keycap("Enter", "is-on-primary")}</span></div></div>`;
+      return K.sheet({ tag: "new", title: "ExitPlanMode 计划卡片", meta: "3 / 6",
+        body: col(rows, "transcript · 计划块（代码块边框，可全屏、可复制）") + `<div style="height:22px"></div>` +
+          C.cell(K.isNew(takeover), "composer · 审批接管输入框：批准 / 选权限 / 继续规划", { cls: "ov-sheet-col" }) });
+    },
+
+    menu: () => {
+      const side = `<div class="ov5-side">${Sh.treeProject({ name: "monoptah", open: true }) +
+        [{ title: "会话功能竞品对比", provider: "claude", st: "selected" },
+         { title: "Spec index refresh", provider: "claude", activity: "needs", ask: "Approve the plan?" },
+         { title: "CI triage", provider: "codex" },
+         { title: "Windows tree queue UI", provider: "codex", last: true }].map((r) => Sh.treeSession(r)).join("")}</div>`;
+      let menu = O.menu({ style: "explorer", width: 248, items: [
+        { label: "Pin" },
+        { label: "Rename", shortcut: "F2" },
+        { label: "Copy session ID", sub: true },
+        { label: "Copy resume command", state: "active" },
+        { label: "Link GitHub issue or PR…" },
+        { label: "Continue in cloud…" },
+        { label: "Continue in terminal view" },
+        { label: "Remind me", sub: true },
+        "sep",
+        { label: "New folder" },
+        "sep",
+        { label: "Archive" },
+        { label: "Delete", danger: true, shortcut: "⌫" },
+      ] });
+      menu = markRow(markRow(menu, "Copy resume command"), "Continue in terminal view");
+      const toast = K.isNew(O.settingsToast({ icon: "check-circle", text: "Copied resume command" }).replace("</div></div></div>",
+        `<div class="ov5-toast-cmd">cd C:\\dev\\monoptah &amp;&amp; claude --resume 69f96039-4c6b-4e6f-bc0f-71127eeac0c0</div></div></div></div>`), "");
+      return K.sheet({ tag: "new", title: "会话菜单：复制 resume 命令", meta: "4 / 6 · session_groups.rs:542",
+        body: C.cell(`<div class="ov5-menu-row">${side}<div class="ov5-menu-col">${menu}${toast}</div></div>`, "sidebar 右键菜单 · 复制后的提示", { cls: "ov-sheet-col" }) });
+    },
+
+    density: () => {
+      const toolCalls = St.row("Tool calls in chat", "Approvals, questions, errors, hooks addressed to you and subagent cards always show.",
+        St.segmented(["Show all", "Hide successful", "Answers only"], "Show all"));
+      const fold = St.row("Fold finished work", "Fold a finished reply’s tool calls and the commentary between them under \"worked for\". Each reply’s last message stays visible.", St.toggle(true));
+      const group = St.group({ title: "Transcript", first: true, rows: [
+        St.row("Transcript layout", "Show prompts at full width or as right-aligned chat bubbles.", St.segmented(["Full width", "Chat"], "Chat")),
+        St.row("Anchor prompts to top", "Place new prompts at the top, with replies below.", St.toggle(true)),
+        St.row("Smooth text reveal", "Reveal incoming text gradually.", St.toggle(true)),
+        K.isNew(toolCalls),
+        St.row("Collapse tool groups", "Keep tool groups closed, even while they run. Click a group to see its steps.", St.toggle(false)),
+        K.isNew(fold, "COPY"),
+      ] });
+      return K.sheet({ tag: "new", title: "设置：工具调用显示密度", meta: "5 / 6 · settings › Chat",
+        body: C.cell(`<div class="st">${group}</div>`, "Settings › Chat › Transcript", { cls: "ov-sheet-col" }) });
+    },
+
+    context: () => {
+      const parts = [["Messages", 41.2, "var(--accent)"], ["Tool results", 18.9, "#6AAEFF"], ["System prompt and tools", 18.4, "#A98BF5"],
+        ["Memory files", 6.1, "#F6B44B"], ["MCP tools", 3.2, "#3fbfa8"], ["Hook context", 2.7, "#E3876A"]];
+      const total = 200, used = parts.reduce((a, p) => a + p[1], 0);
+      const stack = parts.map(([, n, c]) => `<i style="width:${(n / total * 100).toFixed(1)}%;background:${c}"></i>`).join("");
+      const legend = parts.map(([k, n, c]) => `<span class="sw" style="background:${c}"></span><span class="k">${k}</span><span class="v">${n.toFixed(1)}k</span>`).join("") +
+        `<span class="sw" style="background:rgba(var(--ink),.15)"></span><span class="k">Free</span><span class="v">${(total - used).toFixed(1)}k</span>`;
+      const pop = O.pop(`<div class="ov5-ctx-top"><span class="ov5-ctx-big">45%</span><span class="ov5-ctx-of">of 200k tokens · Opus 5.5</span></div><div class="ov5-stack" aria-hidden="true">${stack}</div><div class="ov5-legend">${legend}</div><div class="ov5-ctx-foot">Auto-compacts at 92%<span class="grow"></span>${St.btn("Compact now")}</div>`,
+        { w: 300, pad: 14, src: "context_meter.rs:5", spec: "popover · w 300 · p 14" });
+      const composer = C.composer({ ...claude, under: { started: true, context: 0.45 } });
+      return K.sheet({ tag: "new", title: "Context 细分", meta: "6 / 6 · context_meter.rs",
+        body: C.cell(`<div class="ov5-ctx">${composer}<div class="ov5-ctx-pop">${K.isNew(pop)}</div></div>`, "composer · 点开 context 环", { cls: "ov-sheet-col" }) });
+    },
+  };
+
+  kit.mount("#board", () => (S[kit.values().state] || S["rewind-hover"])());
+})();
+</script>
+</body>
+</html>
