@@ -23,7 +23,9 @@
     "11-28-turn-ends-on-agent-exit",
     "11-28-silent-turn-hint",
     "11-28-windows-turn-log",
-    "11-29-claude-session-stalls"
+    "11-29-claude-session-stalls",
+    "11-30-native-turn-lifecycle",
+    "12-04-turn-lifecycle-followups"
   ],
   "parent": null,
   "relatedFiles": [],

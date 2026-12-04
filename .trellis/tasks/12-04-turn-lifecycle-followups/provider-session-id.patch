@@ -1,0 +1,51 @@
+diff --git a/crates/monocode-core/src/provider.rs b/crates/monocode-core/src/provider.rs
+index 92266a52..87191856 100644
+--- a/crates/monocode-core/src/provider.rs
++++ b/crates/monocode-core/src/provider.rs
+@@ -1914,8 +1914,9 @@ fn run_operation(
+     protocol.launch = launch;
+     let mut pending = Vec::new();
+     if let Some(id) = claude_new_session {
+-        protocol.request.provider_id = Some(id.clone());
+-        pending.push(Event::SessionId(id));
++        // The Goal reader needs the requested ID before sending the prompt.
++        // Publish the ID only after Claude reports it in the stream.
++        protocol.request.provider_id = Some(id);
+     }
+     let mut stop_confirmed = false;
+     let result = (|| {
+@@ -2215,6 +2216,34 @@ fn run_operation(
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++
++    #[test]
++    fn a_claude_launcher_that_exits_before_reporting_a_session_leaves_no_binding() {
++        let dir = tempfile::tempdir().unwrap();
++        let request = Request {
++            kind: Kind::Claude,
++            // Git exits on Claude's launch flags without emitting a protocol message.
++            binary: crate::scm::resolve_gui_binary("git").unwrap(),
++            cwd: dir.path().into(),
++            prompt: "hello".into(),
++            provider_id: None,
++            model: None,
++            settings: Settings::default(),
++        };
++        let mut events = Vec::new();
++        let result = run(request, Arc::new(AtomicBool::new(false)), |batch| {
++            events.extend(batch);
++            Ok(())
++        });
++        assert!(result.is_err(), "the launcher should exit");
++        assert!(
++            !events
++                .iter()
++                .any(|event| matches!(event, Event::SessionId(_))),
++            "startup failure exposed a resumable session: {events:?}"
++        );
++    }
++
+     fn env_of(command: &Command, key: &str) -> Option<Option<String>> {
+         command
+             .get_envs()
