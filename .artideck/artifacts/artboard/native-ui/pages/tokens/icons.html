@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en" data-appearance="dark">
+<head>
+<meta charset="utf-8">
+<title>Tokens · Icons</title>
+<script type="application/json" data-ryugi-tweaks>
+{"version":1,"controls":{"mode":{"type":"enum","label":"Mode","section":"Theme","default":"dark","options":["dark","light"]},"palette":{"type":"enum","label":"Palette","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"harbor","label":"Harbor"},{"value":"moss","label":"Moss"},{"value":"ember","label":"Ember"},{"value":"orchid","label":"Orchid"},{"value":"tidepool","label":"Tidepool"},{"value":"dune","label":"Dune"},{"value":"rosewood","label":"Rosewood"},{"value":"glacier","label":"Glacier"},{"value":"arcade","label":"Arcade"},{"value":"ink","label":"Ink"}]},"accent":{"type":"enum","label":"Accent","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"blue","label":"Blue"},{"value":"violet","label":"Violet"},{"value":"pink","label":"Pink"},{"value":"red","label":"Red"},{"value":"orange","label":"Orange"},{"value":"green","label":"Green"},{"value":"custom","label":"Custom"}]},"accentCustom":{"type":"color","label":"Custom accent","section":"Theme","default":"#e47fa6","options":["#4da3f5","#8b5cf6","#ec4899","#ef4444","#f59e0b","#10b981","#e47fa6"]},"hue":{"type":"range","label":"Hue","section":"Theme","default":240,"min":0,"max":360,"step":1},"saturation":{"type":"range","label":"Saturation","section":"Theme","default":0,"min":0,"max":100,"step":1},"darkLightness":{"type":"range","label":"Dark lightness","section":"Theme","default":9,"min":0,"max":30,"step":1},"glass":{"type":"boolean","label":"Glass","section":"Glass","default":true},"sidebarOpacity":{"type":"range","label":"Sidebar opacity","section":"Glass","default":85,"min":15,"max":100,"step":1},"desktop":{"type":"color","label":"Desktop behind glass","section":"Glass","default":"#080808"},"redlines":{"type":"boolean","label":"Redlines","section":"Annotations","default":false},"sources":{"type":"boolean","label":"Sources","section":"Annotations","default":false}}}
+</script>
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="../kit/kit.css">
+<script src="../kit/theme.js"></script>
+<script src="../kit/sprites.js"></script>
+<script src="../kit/kit.js"></script>
+<style>
+  section { margin-bottom: 28px; }
+  .grid { display: grid; grid-template-columns: repeat(10, 1fr); gap: 6px; }
+  .cell { height: 74px; border-radius: 8px; background: rgba(var(--ink), 0.035); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 9px; padding: 0 4px; color: rgba(var(--ink), 0.75); }
+  .cell span { font: 400 10.5px/13px var(--font-mono); color: rgba(var(--ink), 0.55); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cell.missing { background: transparent; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 60%, transparent); }
+  .cell.missing span { color: var(--danger); }
+  .sizes { display: flex; gap: 28px; align-items: flex-end; color: rgba(var(--ink), 0.75); }
+  .sizes div { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+  .sizes span { font: 400 10.5px/13px var(--font-mono); color: rgba(var(--ink), 0.55); }
+  .tints { display: flex; gap: 18px; align-items: center; }
+  .tint { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+  .lists { font-size: 12px; line-height: 18px; color: rgba(var(--ink), 0.6); }
+  .lists code { font-size: 11px; color: rgba(var(--ink), 0.8); }
+</style>
+</head>
+<body class="kit-surface">
+<main id="board" class="kit-sheet"></main>
+<script>
+// Names the earlier mockups used that the app does not have (Lucide only).
+const MISSING = ["file-text", "bell"];
+// Drawn with img() or multicolour by design (tools/sync-icons.mjs KEEP_COLOURS).
+const COLOUR = new Set(["claude.svg", "codex.svg", "antigravity.svg", "omp.svg", "inbox-clickup.svg", "inbox-gitlab-color.svg", "monocode.png"]);
+
+kit.mount("#board", async () => {
+  const index = await kit.icons();
+  const names = Object.keys(index.icons || {});
+  const ink = names.filter((n) => !COLOUR.has(index.icons[n]) && !/\.(svg|png)$/.test(n));
+  const logos = names.filter((n) => /\.(svg|png)$/.test(n) || COLOUR.has(index.icons[n]));
+  const cell = (n) => `<div class="cell" title="${kit.esc(n)}">${kit.icon(n, 20)}<span>${kit.esc(n)}</span></div>`;
+  const miss = (n) => `<div class="cell missing" title="not in the app">${kit.icon(n, 20)}<span>${n} · missing</span></div>`;
+  return `
+  <header class="kit-sheet-head"><h1 class="kit-h1">Icons</h1><span class="kit-meta">${names.length} names from assets.rs, copied by tools/sync-icons.mjs · drawn with kit.icon(name, size), tinted by currentColor like the app's svg() mask</span></header>
+  <section><h2 class="kit-h2">Sizes and tints</h2>
+    <div style="display:flex;gap:48px;align-items:flex-end">
+      <div class="sizes">${[12, 13, 14, 16, 20].map((s) => `<div>${kit.icon("sidebar-right", s)}<span>${s}</span></div>`).join("")}</div>
+      <div class="tints">
+        <span class="tint" style="color:rgba(var(--ink),.5)">${kit.icon("search", 14)}content(0.5) · theme::icon()</span>
+        <span class="tint" style="color:rgba(var(--ink),1)">${kit.icon("search", 14)}hover · content(1)</span>
+        <span class="tint" style="color:rgba(var(--ink),.25)">${kit.icon("search", 14)}disabled · content(0.25)</span>
+      </div>
+    </div>
+    <p class="kit-src" style="margin:10px 0 0">theme.rs:492 icon(name, side) · shell/layout.rs:131 panel button (0.5 / 0.25, hover 1)</p>
+  </section>
+  <section><h2 class="kit-h2">Ink icons · ${ink.length}</h2><div class="grid">${ink.map(cell).join("")}</div></section>
+  <section><h2 class="kit-h2">Provider and brand marks · ${logos.length}</h2><div class="grid">${logos.map(cell).join("")}</div></section>
+  <section><h2 class="kit-h2">Not in the app</h2><div class="grid">${MISSING.map(miss).join("")}</div>
+    <div class="lists" style="margin-top:12px">Used by the earlier session mockups (Lucide) but absent from assets.rs: <code>${MISSING.join("</code>, <code>")}</code>. A feature that needs them must add the SVG to the app first.<br>
+    Inline bodies shadowed by a file arm (the file wins in the app): <code>${(index.shadowedInlineBodies || []).join("</code>, <code>")}</code>.</div>
+  </section>
+  <p class="kit-caption" lang="zh-CN"><b>图标。</b>这是 App 自己的图标集：assets.rs 里注册的 Hugeicons 文件、顶层 SVG、内联 24 栅格描边图标（写成了文件）和服务商标志，名字与 Rust 里 icon("…") 用的一致。单色图标按 currentColor 着色，默认透明度 0.5；Claude、Codex 等用 img() 画的标志保留原色。红框两项是旧稿用过但 App 里没有的图标。</p>`;
+});
+</script>
+</body>
+</html>

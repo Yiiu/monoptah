@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en" data-appearance="dark">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="../kit/icons/monocode.png">
+<title>Chat · Composer status and queue</title>
+<script type="application/json" data-ryugi-tweaks>
+{"version":1,"controls":{"mode":{"type":"enum","label":"Mode","section":"Theme","default":"dark","options":["dark","light"]},"palette":{"type":"enum","label":"Palette","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"harbor","label":"Harbor"},{"value":"moss","label":"Moss"},{"value":"ember","label":"Ember"},{"value":"orchid","label":"Orchid"},{"value":"tidepool","label":"Tidepool"},{"value":"dune","label":"Dune"},{"value":"rosewood","label":"Rosewood"},{"value":"glacier","label":"Glacier"},{"value":"arcade","label":"Arcade"},{"value":"ink","label":"Ink"}]},"accent":{"type":"enum","label":"Accent","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"blue","label":"Blue"},{"value":"violet","label":"Violet"},{"value":"pink","label":"Pink"},{"value":"red","label":"Red"},{"value":"orange","label":"Orange"},{"value":"green","label":"Green"},{"value":"custom","label":"Custom"}]},"accentCustom":{"type":"color","label":"Custom accent","section":"Theme","default":"#e47fa6","options":["#4da3f5","#8b5cf6","#ec4899","#ef4444","#f59e0b","#10b981","#e47fa6"]},"hue":{"type":"range","label":"Hue","section":"Theme","default":240,"min":0,"max":360,"step":1},"saturation":{"type":"range","label":"Saturation","section":"Theme","default":0,"min":0,"max":100,"step":1},"darkLightness":{"type":"range","label":"Dark lightness","section":"Theme","default":9,"min":0,"max":30,"step":1},"glass":{"type":"boolean","label":"Glass","section":"Glass","default":true},"sidebarOpacity":{"type":"range","label":"Sidebar opacity","section":"Glass","default":85,"min":15,"max":100,"step":1},"desktop":{"type":"color","label":"Desktop behind glass","section":"Glass","default":"#080808"},"redlines":{"type":"boolean","label":"Redlines","section":"Annotations","default":false},"sources":{"type":"boolean","label":"Sources","section":"Annotations","default":false}}}
+</script>
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="../kit/kit.css">
+<link rel="stylesheet" href="../kit/c/chat.css">
+<script src="../kit/theme.js"></script>
+<script src="../kit/sprites.js"></script>
+<script src="../kit/kit.js"></script>
+<script src="../kit/c/chat.js"></script>
+<style>
+  .two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .wide { max-width: 832px; }
+
+</style>
+</head>
+<body class="kit-surface">
+<main id="board" class="kit-sheet"></main>
+<script>
+const C = kit.c.chat;
+const fromSource = { nocap: true };
+
+const model = { provider: "codex", providerLabel: "Codex", model: "GPT-6.2-Sol", effort: "Low" };
+const queueMessages = [
+  { text: "Check the nested workspace too.", steer: true },
+  { text: "Record the restore trace in the task notes.", steer: true },
+  { text: "Run the test with a space in its path.", steer: true },
+];
+const tasks = [
+  { description: "Windows checkpoint tests", command: "cargo ntest checkpoint", elapsed: "5s" },
+  { description: "Review restore paths", agent: true, elapsed: "28s" },
+];
+const files = [
+  { path: "crates/monocode-gpui/src/transcript.rs", additions: 32, deletions: 8 },
+  { path: "docs/native/checkpoints.md", additions: 12, deletions: 2, hover: true },
+];
+const goal = "Restore the checkpoint from a nested worktree.\nKeep the Windows and Linux tests green.";
+const composer = (docks, options = {}) => C.composer({
+  ...model, docks, under: false, send: { face: "stop" }, ...options,
+});
+
+kit.mount("#board", () => `
+  <header class="kit-sheet-head"><h1 class="kit-h1">Chat · Composer status and queue</h1><span class="kit-meta">composer_dock.rs · follow_up.rs · background_tasks.rs · changes_shelf.rs</span></header>
+
+  ${C.section("Turn status, alerts and goals", "", `<div class="cc-grid two">
+    ${C.cell(composer([C.statusStrip({ phase: "Working", elapsed: "18s", step: "Reading checkpoint tests", diagnostics: true })]), "Running · status and Stop", fromSource)}
+    ${C.cell(composer([C.statusStrip({ phase: "Stopping", elapsed: "21s", stopping: true })]), "Stopping", fromSource)}
+    ${C.cell(composer([C.statusStrip({ busy: false, phase: "Interrupted" }), C.alertRow({ text: "The agent exited before finishing this turn." })], { send: { enabled: false } }), "Interrupted turn alert", fromSource)}
+    ${C.cell(composer([C.goalShelf({ condition: goal, busy: true }), C.statusStrip({ elapsed: "24s", step: "Running tests" })]), "Active goal with a running turn", fromSource)}
+    ${C.cell(composer([C.goalShelf({ condition: goal, paused: true, open: true })], { send: { enabled: false } }), "Paused goal · expanded condition", { ...fromSource, stage: "padding-top:76px" })}
+  </div>`)}
+
+  ${C.section("Queued messages", "The queue can show all rows, the next row with an overflow count, or just the header.", `<div class="cc-grid two">
+    ${C.cell(composer([C.queue({ messages: queueMessages, movable: true, clear: true })]), "Expanded · reorder, steer, edit and remove", fromSource)}
+    ${C.cell(composer([C.queue({ messages: queueMessages, fold: "next" })]), "Auto fold · next and overflow count", fromSource)}
+    ${C.cell(composer([C.queue({ messages: queueMessages, fold: "header" })]), "Manual fold · header only", fromSource)}
+    ${C.cell(composer([C.queue({ messages: [{ ...queueMessages[0], editing: true }] })]), "Editing a queued message", fromSource)}
+    ${C.cell(composer([C.queue({ messages: [{ ...queueMessages[0], sending: true }, { ...queueMessages[1], waiting: true }] })]), "Sending · waiting for confirmation", fromSource)}
+    ${C.cell(composer([C.queue({ messages: [{ ...queueMessages[0], retry: true, error: "Failed to send queued message", steer: false }, { ...queueMessages[1], error: "Delivery unconfirmed", unconfirmed: true, steer: false }] })]), "Failed delivery and unconfirmed delivery", fromSource)}
+  </div>`)}
+
+  ${C.section("Background work and changes", "", `<div class="cc-grid two">
+    ${C.cell(composer([C.background({ tasks })]), "Background tasks · collapsed", fromSource)}
+    ${C.cell(composer([C.background({ tasks, expanded: true })]), "Background tasks · expanded", fromSource)}
+    ${C.cell(C.changesPill({ additions: 44, deletions: 10 }), "Diff summary pill", fromSource)}
+    ${C.cell(C.changesPill({ additions: 44, deletions: 10, open: true }) + C.changesShelf({ files }), "Changes shelf · expanded", fromSource)}
+  </div>`)}
+  <p class="kit-caption" lang="zh-CN">状态条、排队消息、后台任务、目标搁板和会话变更搁板按源码绘制。这里的队列与运行态尚无实机截图。</p>
+`);
+
+</script>
+</body>
+</html>

@@ -1,0 +1,46 @@
+/* Full-window overlay positions. The composer trigger placements follow 1× Native captures. */
+.os-new-pane {
+  display: grid;
+  place-items: center;
+  flex: 1;
+  min-height: 0;
+}
+.os-layer {
+  position: absolute;
+  inset: 0 8px 8px;
+  z-index: 10;
+  isolation: isolate;
+}
+.os-layer > .ov-scrim { z-index: -1; }
+.os-anchor {
+  position: absolute;
+  bottom: calc(50% - 12px);
+  left: calc(260px + (100% - 260px - 326px) / 2 - 406px);
+}
+.os-anchor.add { margin-inline-start: 9px; }
+.os-anchor.access { margin-inline-start: 180px; }
+.os-anchor.model { margin-inline-start: 39px; }
+.os-anchor.model > .ov-pop { width: 189px; }
+.os-anchor.access > .ov-pop { width: 288px; }
+/* The 1× Windows capture wraps the Auto-accept edits description after “other”. */
+.os-anchor.access .ov-row:nth-child(4) .ov-hint { max-width: 215px; }
+.os-anchor.workspace,
+.os-anchor.branch { bottom: calc(50% - 55px); }
+.os-anchor.workspace { margin-inline-start: 9px; }
+.os-anchor.branch { margin-inline-start: 145px; }
+.os-anchor.workspace > .ov-pop { width: 240px; }
+.os-anchor.branch > .ov-pop { height: 320px; }
+.os-anchor.branch .ov-git-list { min-height: 0; flex: 1; overflow: auto; scrollbar-width: none; }
+.os-anchor.branch .ov-git-foot { flex: none; }
+.os-model-flyout { position: absolute; inset: 77px auto auto calc(100% + 4px); }
+.os-search { position: absolute; inset: 14% auto auto 50%; transform: translateX(-50%); }
+.os-centered { display: grid; place-items: center; }
+.os-notices {
+  position: absolute;
+  inset: 12px 12px auto auto;
+  width: 360px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}

@@ -1,0 +1,1585 @@
+{
+  "version": 1,
+  "title": "Monoptah Native UI",
+  "activePage": "screens",
+  "pages": [
+    {
+      "id": "tokens",
+      "name": "Tokens"
+    },
+    {
+      "id": "components",
+      "name": "Components"
+    },
+    {
+      "id": "screens",
+      "name": "Screens"
+    }
+  ],
+  "boards": {
+    "tok-colors": {
+      "file": "pages/tokens/colors.html",
+      "page": "tokens",
+      "w": 1400,
+      "h": 2490,
+      "title": "Colours · dark | light",
+      "x": 0,
+      "y": 530
+    },
+    "tok-glass": {
+      "file": "pages/tokens/glass.html",
+      "page": "tokens",
+      "w": 1300,
+      "h": 1623,
+      "title": "Glass calibration",
+      "x": 1480,
+      "y": 530
+    },
+    "tok-type": {
+      "file": "pages/tokens/type.html",
+      "page": "tokens",
+      "w": 1200,
+      "h": 1406,
+      "title": "Type scale",
+      "x": 0,
+      "y": 3452
+    },
+    "tok-space": {
+      "file": "pages/tokens/space.html",
+      "page": "tokens",
+      "w": 1200,
+      "h": 1474,
+      "title": "Sizes, spacing, radii",
+      "x": 1280,
+      "y": 3452
+    },
+    "tok-motion": {
+      "file": "pages/tokens/motion.html",
+      "page": "tokens",
+      "w": 1100,
+      "h": 1326,
+      "title": "Motion",
+      "x": 2560,
+      "y": 3452
+    },
+    "tok-icons": {
+      "file": "pages/tokens/icons.html",
+      "page": "tokens",
+      "w": 1400,
+      "h": 2379,
+      "title": "Icons",
+      "x": 0,
+      "y": 5284
+    },
+    "tok-sprites": {
+      "file": "pages/tokens/sprites.html",
+      "page": "tokens",
+      "w": 1100,
+      "h": 808,
+      "title": "Sprites",
+      "x": 1480,
+      "y": 5284
+    },
+    "shell-primitives": {
+      "file": "pages/components/shell-primitives.html",
+      "page": "components",
+      "w": 1160,
+      "h": 2104,
+      "title": "Shell primitives",
+      "x": 0,
+      "y": 473
+    },
+    "chat-bubbles": {
+      "file": "pages/components/chat-bubbles.html",
+      "page": "components",
+      "w": 1080,
+      "h": 2667,
+      "title": "User bubbles",
+      "x": 0,
+      "y": 8030
+    },
+    "overlay-menus": {
+      "file": "pages/components/overlay-menus.html",
+      "page": "components",
+      "w": 1300,
+      "h": 2680,
+      "title": "Popover and menu engine",
+      "x": 0,
+      "y": 19229
+    },
+    "shell-window": {
+      "file": "pages/components/shell-window.html",
+      "page": "components",
+      "w": 1288,
+      "h": 3257,
+      "title": "Window frame and title tabs",
+      "x": 1360,
+      "y": 473
+    },
+    "shell-sidebar": {
+      "file": "pages/components/shell-sidebar.html",
+      "page": "components",
+      "w": 1100,
+      "h": 1887,
+      "title": "Focused and Tree sidebars",
+      "x": 0,
+      "y": 3774
+    },
+    "chat-markdown": {
+      "file": "pages/components/chat-markdown.html",
+      "page": "components",
+      "w": 1080,
+      "h": 2530,
+      "title": "Markdown and response actions",
+      "x": 1180,
+      "y": 8030
+    },
+    "chat-activity": {
+      "file": "pages/components/chat-activity.html",
+      "page": "components",
+      "w": 1080,
+      "h": 1964,
+      "title": "Work and tool rows",
+      "x": 0,
+      "y": 10918
+    },
+    "chat-transcript": {
+      "file": "pages/components/chat-transcript.html",
+      "page": "components",
+      "w": 1080,
+      "h": 1830,
+      "title": "Special transcript rows and message rail",
+      "x": 1160,
+      "y": 10918
+    },
+    "overlay-pickers": {
+      "file": "pages/components/overlay-pickers.html",
+      "page": "components",
+      "w": 1520,
+      "h": 4032,
+      "title": "Composer menus and model picker",
+      "x": 1580,
+      "y": 19229
+    },
+    "overlay-dialogs": {
+      "file": "pages/components/overlay-dialogs.html",
+      "page": "components",
+      "w": 1510,
+      "h": 2464,
+      "title": "Dialogs and prompts",
+      "x": 0,
+      "y": 23421
+    },
+    "overlay-notices": {
+      "file": "pages/components/overlay-notices.html",
+      "page": "components",
+      "w": 1400,
+      "h": 1450,
+      "title": "Notifications and reminders",
+      "x": 1590,
+      "y": 23421
+    },
+    "shell-footer": {
+      "file": "pages/components/shell-footer.html",
+      "page": "components",
+      "w": 1100,
+      "h": 1027,
+      "title": "Usage, Actions and terminal footer",
+      "x": 1180,
+      "y": 3774
+    },
+    "shell-right-panel": {
+      "file": "pages/components/shell-right-panel.html",
+      "page": "components",
+      "w": 1160,
+      "h": 1777,
+      "title": "Right panel and project tools",
+      "x": 0,
+      "y": 5821
+    },
+    "chat-composer": {
+      "file": "pages/components/chat-composer.html",
+      "page": "components",
+      "w": 1080,
+      "h": 3902,
+      "title": "Composer controls",
+      "x": 0,
+      "y": 13042
+    },
+    "chat-docks": {
+      "file": "pages/components/chat-docks.html",
+      "page": "components",
+      "w": 1080,
+      "h": 2215,
+      "title": "Composer status and queue",
+      "x": 1160,
+      "y": 13042
+    },
+    "chat-takeover": {
+      "file": "pages/components/chat-takeover.html",
+      "page": "components",
+      "w": 1080,
+      "h": 1693,
+      "title": "Approval and question cards",
+      "x": 0,
+      "y": 17104
+    },
+    "overlay-settings-widgets": {
+      "file": "pages/components/overlay-settings-widgets.html",
+      "page": "components",
+      "w": 1350,
+      "h": 2240,
+      "title": "Settings controls",
+      "x": 0,
+      "y": 26045
+    },
+    "overlay-settings-pages": {
+      "file": "pages/components/overlay-settings-pages.html",
+      "page": "components",
+      "w": 1430,
+      "h": 3923,
+      "title": "Settings shell, Appearance and Chat",
+      "x": 1430,
+      "y": 26045
+    },
+    "overlay-settings-providers": {
+      "file": "pages/components/overlay-settings-providers.html",
+      "page": "components",
+      "w": 1400,
+      "h": 3221,
+      "title": "Providers and agent CLIs",
+      "x": 0,
+      "y": 30127
+    },
+    "screen-focused-explorer-design": {
+      "x": 0,
+      "y": 620,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "file": "pages/screens/shell.html",
+      "props": {
+        "state": "explorer"
+      },
+      "title": "Focused 布局与 Explorer · 绘制稿",
+      "fit": false
+    },
+    "screen-focused-explorer-actual": {
+      "x": 2000,
+      "y": 620,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "type": "image",
+      "src": "pages/captures/ref-right-explorer-expanded-hover.png",
+      "title": "Focused 布局与 Explorer · 实机截图"
+    },
+    "screen-tree-boxy-design": {
+      "x": 0,
+      "y": 2252,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "file": "pages/screens/shell.html",
+      "props": {
+        "state": "tree"
+      },
+      "title": "Tree 布局与 Boxy 工作区 · 绘制稿",
+      "fit": false
+    },
+    "screen-tree-boxy-actual": {
+      "x": 2000,
+      "y": 2252,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "type": "image",
+      "src": "pages/captures/ref-shell-tree-boxy.png",
+      "title": "Tree 布局与 Boxy 工作区 · 实机截图"
+    },
+    "screen-tree-rounded-design": {
+      "x": 0,
+      "y": 3884,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "file": "pages/screens/shell.html",
+      "props": {
+        "state": "rounded"
+      },
+      "title": "Tree 布局与 Rounded 工作区 · 绘制稿",
+      "fit": false
+    },
+    "screen-tree-rounded-actual": {
+      "x": 2000,
+      "y": 3884,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "type": "image",
+      "src": "pages/captures/ref-shell-tree-rounded.png",
+      "title": "Tree 布局与 Rounded 工作区 · 实机截图"
+    },
+    "screen-history-design": {
+      "x": 0,
+      "y": 5516,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "file": "pages/screens/shell.html",
+      "props": {
+        "state": "history"
+      },
+      "title": "History 提交列表 · 绘制稿",
+      "fit": false
+    },
+    "screen-history-actual": {
+      "x": 2000,
+      "y": 5516,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "type": "image",
+      "src": "pages/captures/ref-right-history-2.png",
+      "title": "History 提交列表 · 实机截图"
+    },
+    "screen-changes-design": {
+      "x": 0,
+      "y": 7148,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "file": "pages/screens/shell.html",
+      "props": {
+        "state": "changes"
+      },
+      "title": "Changes 变更列表 · 绘制稿",
+      "fit": false
+    },
+    "screen-changes-actual": {
+      "x": 2000,
+      "y": 7148,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "type": "image",
+      "src": "pages/captures/ref-changes.png",
+      "title": "Changes 变更列表 · 实机截图"
+    },
+    "screen-terminal-design": {
+      "x": 0,
+      "y": 8780,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "file": "pages/screens/shell.html",
+      "props": {
+        "state": "terminal"
+      },
+      "title": "底部终端 · 绘制稿",
+      "fit": false
+    },
+    "screen-terminal-actual": {
+      "x": 2000,
+      "y": 8780,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "type": "image",
+      "src": "pages/captures/ref-terminal.png",
+      "title": "底部终端 · 实机截图"
+    },
+    "screen-terminal-side-design": {
+      "x": 0,
+      "y": 10412,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "file": "pages/screens/shell.html",
+      "props": {
+        "state": "terminal-side"
+      },
+      "title": "右侧终端 · 按源码绘制",
+      "fit": false
+    },
+    "screen-empty-design": {
+      "x": 4340,
+      "y": 620,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "file": "pages/screens/chat.html",
+      "props": {
+        "scene": "empty"
+      },
+      "title": "空会话 · 深色 · 绘制稿",
+      "fit": false
+    },
+    "screen-empty-actual": {
+      "x": 6340,
+      "y": 620,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "type": "image",
+      "src": "pages/captures/ref-composer-focused.png",
+      "title": "空会话 · 深色 · 实机截图"
+    },
+    "screen-empty-light-design": {
+      "x": 4340,
+      "y": 2252,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "file": "pages/screens/chat.html",
+      "props": {
+        "scene": "empty",
+        "mode": "light"
+      },
+      "title": "空会话 · 浅色 · 绘制稿",
+      "fit": false
+    },
+    "screen-empty-light-actual": {
+      "x": 6340,
+      "y": 2252,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "type": "image",
+      "src": "pages/captures/ref-light-new-session.png",
+      "title": "空会话 · 浅色 · 实机截图"
+    },
+    "screen-draft-design": {
+      "x": 4340,
+      "y": 3884,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "file": "pages/screens/chat.html",
+      "props": {
+        "scene": "draft"
+      },
+      "title": "输入框草稿 · 绘制稿",
+      "fit": false
+    },
+    "screen-draft-actual": {
+      "x": 6340,
+      "y": 3884,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "type": "image",
+      "src": "pages/captures/ref-composer-draft.png",
+      "title": "输入框草稿 · 实机截图"
+    },
+    "screen-slash-design": {
+      "x": 4340,
+      "y": 5516,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "file": "pages/screens/chat.html",
+      "props": {
+        "scene": "slash"
+      },
+      "title": "斜杠命令补全 · 绘制稿",
+      "fit": false
+    },
+    "screen-slash-actual": {
+      "x": 6340,
+      "y": 5516,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "type": "image",
+      "src": "pages/captures/ref-composer-slash.png",
+      "title": "斜杠命令补全 · 实机截图"
+    },
+    "screen-mention-design": {
+      "x": 4340,
+      "y": 7148,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "file": "pages/screens/chat.html",
+      "props": {
+        "scene": "mention"
+      },
+      "title": "文件与笔记补全 · 绘制稿",
+      "fit": false
+    },
+    "screen-mention-actual": {
+      "x": 6340,
+      "y": 7148,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "type": "image",
+      "src": "pages/captures/ref-composer-at.png",
+      "title": "文件与笔记补全 · 实机截图"
+    },
+    "screen-transcript-top-design": {
+      "x": 4340,
+      "y": 8780,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "file": "pages/screens/chat.html",
+      "props": {
+        "scene": "top"
+      },
+      "title": "对话开头与折叠行 · 绘制稿",
+      "fit": false
+    },
+    "screen-transcript-top-actual": {
+      "x": 6340,
+      "y": 8780,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "type": "image",
+      "src": "pages/captures/ref-chat-charts-top.png",
+      "title": "对话开头与折叠行 · 实机截图"
+    },
+    "screen-transcript-expanded-design": {
+      "x": 4340,
+      "y": 10412,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "file": "pages/screens/chat.html",
+      "props": {
+        "scene": "expanded"
+      },
+      "title": "展开工具组 · 绘制稿",
+      "fit": false
+    },
+    "screen-transcript-expanded-actual": {
+      "x": 6340,
+      "y": 10412,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "type": "image",
+      "src": "pages/captures/ref-chat-charts-toolgroup-expanded.png",
+      "title": "展开工具组 · 实机截图"
+    },
+    "screen-transcript-bottom-design": {
+      "x": 4340,
+      "y": 12044,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "file": "pages/screens/chat.html",
+      "props": {
+        "scene": "bottom",
+        "mode": "light"
+      },
+      "title": "对话末尾 · 浅色 · 绘制稿",
+      "fit": false
+    },
+    "screen-transcript-bottom-actual": {
+      "x": 6340,
+      "y": 12044,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "type": "image",
+      "src": "pages/captures/ref-light-chat-charts.png",
+      "title": "对话末尾 · 浅色 · 实机截图"
+    },
+    "screen-running-design": {
+      "x": 4340,
+      "y": 13676,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "file": "pages/screens/chat.html",
+      "props": {
+        "scene": "running"
+      },
+      "title": "运行中、停止按钮与排队消息 · 按源码绘制",
+      "fit": false
+    },
+    "screen-extended-design": {
+      "x": 6340,
+      "y": 13676,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "file": "pages/screens/chat.html",
+      "props": {
+        "scene": "extended"
+      },
+      "title": "多轮对话、代码与消息导轨 · 按源码绘制",
+      "fit": false
+    },
+    "screen-approval-design": {
+      "x": 4340,
+      "y": 15036,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "file": "pages/screens/chat.html",
+      "props": {
+        "scene": "approval"
+      },
+      "title": "审批接管 · 按源码绘制",
+      "fit": false
+    },
+    "screen-question-design": {
+      "x": 6340,
+      "y": 15036,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "file": "pages/screens/chat.html",
+      "props": {
+        "scene": "question"
+      },
+      "title": "提问接管 · 按源码绘制",
+      "fit": false
+    },
+    "screen-search-design": {
+      "x": 8680,
+      "y": 620,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "file": "pages/screens/overlays-window.html",
+      "props": {
+        "state": "search"
+      },
+      "title": "搜索面板 · 会话结果 · 绘制稿",
+      "fit": false
+    },
+    "screen-search-actual": {
+      "x": 10680,
+      "y": 620,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "type": "image",
+      "src": "pages/captures/ref-search-floating-panel.png",
+      "title": "搜索面板 · 会话结果 · 实机截图"
+    },
+    "screen-search-empty-design": {
+      "x": 8680,
+      "y": 2252,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "file": "pages/screens/overlays-window.html",
+      "props": {
+        "state": "search-empty"
+      },
+      "title": "搜索面板 · 最近会话 · 绘制稿",
+      "fit": false
+    },
+    "screen-search-empty-actual": {
+      "x": 10680,
+      "y": 2252,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "type": "image",
+      "src": "pages/captures/ref-search-floating-panel-empty.png",
+      "title": "搜索面板 · 最近会话 · 实机截图"
+    },
+    "screen-model-design": {
+      "x": 8680,
+      "y": 3884,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "file": "pages/screens/overlays-window.html",
+      "props": {
+        "state": "model"
+      },
+      "title": "模型菜单 · 绘制稿",
+      "fit": false
+    },
+    "screen-model-actual": {
+      "x": 10680,
+      "y": 3884,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "type": "image",
+      "src": "pages/captures/ref-model-picker.png",
+      "title": "模型菜单 · 实机截图"
+    },
+    "screen-model-list-design": {
+      "x": 8680,
+      "y": 5516,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "file": "pages/screens/overlays-window.html",
+      "props": {
+        "state": "model-list"
+      },
+      "title": "模型列表 · 深色 · 绘制稿",
+      "fit": false
+    },
+    "screen-model-list-actual": {
+      "x": 10680,
+      "y": 5516,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "type": "image",
+      "src": "pages/captures/ref-model-picker-model-codex.png",
+      "title": "模型列表 · 深色 · 实机截图"
+    },
+    "screen-model-list-light-design": {
+      "x": 8680,
+      "y": 7148,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "file": "pages/screens/overlays-window.html",
+      "props": {
+        "state": "model-list",
+        "mode": "light",
+        "catalog": "loading"
+      },
+      "title": "模型列表 · 浅色 · 绘制稿",
+      "fit": false
+    },
+    "screen-model-list-light-actual": {
+      "x": 10680,
+      "y": 7148,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "type": "image",
+      "src": "pages/captures/ref-light-model-picker.png",
+      "title": "模型列表 · 浅色 · 实机截图"
+    },
+    "screen-add-design": {
+      "x": 8680,
+      "y": 8780,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "file": "pages/screens/overlays-window.html",
+      "props": {
+        "state": "add"
+      },
+      "title": "输入框添加菜单 · 绘制稿",
+      "fit": false
+    },
+    "screen-add-actual": {
+      "x": 10680,
+      "y": 8780,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "type": "image",
+      "src": "pages/captures/ref-composer-add-menu.png",
+      "title": "输入框添加菜单 · 实机截图"
+    },
+    "screen-access-design": {
+      "x": 8680,
+      "y": 10412,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "file": "pages/screens/overlays-window.html",
+      "props": {
+        "state": "access"
+      },
+      "title": "输入框权限菜单 · 绘制稿",
+      "fit": false
+    },
+    "screen-access-actual": {
+      "x": 10680,
+      "y": 10412,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "type": "image",
+      "src": "pages/captures/ref-composer-access-menu.png",
+      "title": "输入框权限菜单 · 实机截图"
+    },
+    "screen-delete-design": {
+      "x": 8680,
+      "y": 15308,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "file": "pages/screens/overlays-window.html",
+      "props": {
+        "state": "delete"
+      },
+      "title": "删除会话确认框 · 绘制稿",
+      "fit": false
+    },
+    "screen-delete-actual": {
+      "x": 10680,
+      "y": 15308,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "type": "image",
+      "src": "pages/captures/ref-modal-delete-session.png",
+      "title": "删除会话确认框 · 实机截图"
+    },
+    "screen-prompt-design": {
+      "x": 8680,
+      "y": 16940,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "file": "pages/screens/overlays-window.html",
+      "props": {
+        "state": "prompt"
+      },
+      "title": "窗口提示框 · 按源码绘制",
+      "fit": false
+    },
+    "screen-notifications-design": {
+      "x": 10680,
+      "y": 16940,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "file": "pages/screens/overlays-window.html",
+      "props": {
+        "state": "notifications"
+      },
+      "title": "通知卡片 · 按源码绘制",
+      "fit": false
+    },
+    "screen-settings-general-design": {
+      "x": 13020,
+      "y": 620,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "file": "pages/screens/settings-window.html",
+      "props": {
+        "section": "general"
+      },
+      "title": "设置外壳 · General · 绘制稿",
+      "fit": false
+    },
+    "screen-settings-general-actual": {
+      "x": 15020,
+      "y": 620,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "type": "image",
+      "src": "pages/captures/ref-settings-general.png",
+      "title": "设置外壳 · General · 实机截图"
+    },
+    "screen-settings-appearance-design": {
+      "x": 13020,
+      "y": 2252,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "file": "pages/screens/settings-window.html",
+      "props": {
+        "section": "appearance"
+      },
+      "title": "Appearance · 主题与颜色 · 绘制稿",
+      "fit": false
+    },
+    "screen-settings-appearance-actual": {
+      "x": 15020,
+      "y": 2252,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "type": "image",
+      "src": "pages/captures/ref-settings-appearance-1.png",
+      "title": "Appearance · 主题与颜色 · 实机截图"
+    },
+    "screen-settings-appearance-end-design": {
+      "x": 13020,
+      "y": 3884,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "file": "pages/screens/settings-window.html",
+      "props": {
+        "section": "appearance",
+        "scroll": "end"
+      },
+      "title": "Appearance · 布局与背景 · 绘制稿",
+      "fit": false
+    },
+    "screen-settings-appearance-end-actual": {
+      "x": 15020,
+      "y": 3884,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "type": "image",
+      "src": "pages/captures/ref-settings-appearance-2.png",
+      "title": "Appearance · 布局与背景 · 实机截图"
+    },
+    "screen-settings-appearance-light-design": {
+      "x": 13020,
+      "y": 5516,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "file": "pages/screens/settings-window.html",
+      "props": {
+        "section": "appearance",
+        "mode": "light"
+      },
+      "title": "Appearance · 浅色 · 绘制稿",
+      "fit": false
+    },
+    "screen-settings-appearance-light-actual": {
+      "x": 15020,
+      "y": 5516,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "type": "image",
+      "src": "pages/captures/ref-light-settings-appearance.png",
+      "title": "Appearance · 浅色 · 实机截图"
+    },
+    "screen-settings-chat-design": {
+      "x": 13020,
+      "y": 7148,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "file": "pages/screens/settings-window.html",
+      "props": {
+        "section": "chat"
+      },
+      "title": "Chat · 对话与输入框 · 绘制稿",
+      "fit": false
+    },
+    "screen-settings-chat-actual": {
+      "x": 15020,
+      "y": 7148,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "type": "image",
+      "src": "pages/captures/ref-settings-chat-1.png",
+      "title": "Chat · 对话与输入框 · 实机截图"
+    },
+    "screen-settings-chat-end-design": {
+      "x": 13020,
+      "y": 8780,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "file": "pages/screens/settings-window.html",
+      "props": {
+        "section": "chat",
+        "scroll": "end"
+      },
+      "title": "Chat · 编辑器与附加项 · 绘制稿",
+      "fit": false
+    },
+    "screen-settings-chat-end-actual": {
+      "x": 15020,
+      "y": 8780,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "type": "image",
+      "src": "pages/captures/ref-settings-chat-2.png",
+      "title": "Chat · 编辑器与附加项 · 实机截图"
+    },
+    "screen-settings-providers-design": {
+      "x": 13020,
+      "y": 10412,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "file": "pages/screens/settings-window.html",
+      "props": {
+        "section": "providers"
+      },
+      "title": "Providers · 账号与权限 · 绘制稿",
+      "fit": false
+    },
+    "screen-settings-providers-actual": {
+      "x": 15020,
+      "y": 10412,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "type": "image",
+      "src": "pages/captures/ref-settings-providers-1.png",
+      "title": "Providers · 账号与权限 · 实机截图"
+    },
+    "screen-settings-providers-end-design": {
+      "x": 13020,
+      "y": 12044,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "file": "pages/screens/settings-window.html",
+      "props": {
+        "section": "providers",
+        "scroll": "end"
+      },
+      "title": "Providers · 后台任务与高级选项 · 绘制稿",
+      "fit": false
+    },
+    "screen-settings-providers-end-actual": {
+      "x": 15020,
+      "y": 12044,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "type": "image",
+      "src": "pages/captures/ref-settings-providers-3.png",
+      "title": "Providers · 后台任务与高级选项 · 实机截图"
+    },
+    "screen-transcript-special-design": {
+      "x": 4340,
+      "y": 16396,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "file": "pages/screens/chat.html",
+      "props": {
+        "scene": "special-rows"
+      },
+      "title": "工具结果、子代理与目标等消息行 · 按源码绘制",
+      "fit": false
+    },
+    "screen-mono-date-design": {
+      "x": 6340,
+      "y": 16396,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "file": "pages/screens/chat.html",
+      "props": {
+        "scene": "mono-date"
+      },
+      "title": "Mono 对话的日期分隔行 · 按源码绘制",
+      "fit": false
+    },
+    "screen-workspace-menu-design": {
+      "x": 8680,
+      "y": 12044,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "file": "pages/screens/overlays-window.html",
+      "props": {
+        "state": "workspace"
+      },
+      "title": "输入框工作区菜单 · 绘制稿",
+      "fit": false
+    },
+    "screen-workspace-menu-actual": {
+      "x": 10680,
+      "y": 12044,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "type": "image",
+      "src": "pages/captures/ref-composer-workspace-menu.png",
+      "title": "输入框工作区菜单 · 实机截图"
+    },
+    "screen-branch-menu-design": {
+      "x": 8680,
+      "y": 13676,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "file": "pages/screens/overlays-window.html",
+      "props": {
+        "state": "branch"
+      },
+      "title": "输入框分支选择器 · 绘制稿",
+      "fit": false
+    },
+    "screen-branch-menu-actual": {
+      "x": 10680,
+      "y": 13676,
+      "w": 1920,
+      "h": 1200,
+      "page": "screens",
+      "type": "image",
+      "src": "pages/captures/ref-composer-branch-menu.png",
+      "title": "输入框分支选择器 · 实机截图"
+    }
+  },
+  "groups": {
+    "tokens-color": {
+      "title": "Colour and glass",
+      "boards": [
+        "tok-colors",
+        "tok-glass"
+      ]
+    },
+    "tokens-layout": {
+      "title": "Type, size and motion",
+      "boards": [
+        "tok-type",
+        "tok-space",
+        "tok-motion"
+      ]
+    },
+    "tokens-assets": {
+      "title": "Icons and sprites",
+      "boards": [
+        "tok-icons",
+        "tok-sprites"
+      ]
+    },
+    "components-shell": {
+      "title": "外壳与导航",
+      "boards": [
+        "shell-window",
+        "shell-sidebar",
+        "shell-primitives",
+        "shell-footer",
+        "shell-right-panel"
+      ],
+      "columns": 2
+    },
+    "components-chat": {
+      "title": "对话与输入框",
+      "boards": [
+        "chat-bubbles",
+        "chat-markdown",
+        "chat-activity",
+        "chat-transcript",
+        "chat-composer",
+        "chat-docks",
+        "chat-takeover"
+      ],
+      "columns": 2
+    },
+    "components-overlays": {
+      "title": "浮层与设置",
+      "boards": [
+        "overlay-menus",
+        "overlay-pickers",
+        "overlay-dialogs",
+        "overlay-notices",
+        "overlay-settings-widgets",
+        "overlay-settings-pages",
+        "overlay-settings-providers"
+      ],
+      "columns": 2
+    },
+    "screen-focused-explorer": {
+      "title": "Focused 布局与 Explorer",
+      "boards": [
+        "screen-focused-explorer-design",
+        "screen-focused-explorer-actual"
+      ],
+      "columns": 2,
+      "verify": true,
+      "from": "Monoptah Native 0.61.0 · Windows · 100% · 隔离实例",
+      "capturedAt": "2026-12-04T03:24:04.7032965Z"
+    },
+    "screen-tree-boxy": {
+      "title": "Tree 布局与 Boxy 工作区",
+      "boards": [
+        "screen-tree-boxy-design",
+        "screen-tree-boxy-actual"
+      ],
+      "columns": 2,
+      "verify": true,
+      "from": "Monoptah Native 0.61.0 · Windows · 100% · 隔离实例",
+      "capturedAt": "2026-12-04T03:32:47.7998443Z"
+    },
+    "screen-tree-rounded": {
+      "title": "Tree 布局与 Rounded 工作区",
+      "boards": [
+        "screen-tree-rounded-design",
+        "screen-tree-rounded-actual"
+      ],
+      "columns": 2,
+      "verify": true,
+      "from": "Monoptah Native 0.61.0 · Windows · 100% · 隔离实例",
+      "capturedAt": "2026-12-04T03:33:32.5627146Z"
+    },
+    "screen-history": {
+      "title": "History 提交列表",
+      "boards": [
+        "screen-history-design",
+        "screen-history-actual"
+      ],
+      "columns": 2,
+      "verify": true,
+      "from": "Monoptah Native 0.61.0 · Windows · 100% · 隔离实例",
+      "capturedAt": "2026-12-04T03:24:17.6268760Z"
+    },
+    "screen-changes": {
+      "title": "Changes 变更列表",
+      "boards": [
+        "screen-changes-design",
+        "screen-changes-actual"
+      ],
+      "columns": 2,
+      "verify": true,
+      "from": "Monoptah Native 0.61.0 · Windows · 100% · 隔离实例",
+      "capturedAt": "2026-12-04T03:24:30.9490551Z"
+    },
+    "screen-terminal": {
+      "title": "底部终端",
+      "boards": [
+        "screen-terminal-design",
+        "screen-terminal-actual"
+      ],
+      "columns": 2,
+      "verify": true,
+      "from": "Monoptah Native 0.61.0 · Windows · 100% · 隔离实例",
+      "capturedAt": "2026-12-04T03:24:59.6751211Z"
+    },
+    "screens-source-workspace": {
+      "title": "窗口与项目工具 · 按源码绘制",
+      "boards": [
+        "screen-terminal-side-design"
+      ],
+      "columns": 2
+    },
+    "screen-empty": {
+      "title": "空会话 · 深色",
+      "boards": [
+        "screen-empty-design",
+        "screen-empty-actual"
+      ],
+      "columns": 2,
+      "verify": true,
+      "from": "Monoptah Native 0.61.0 · Windows · 100% · 隔离实例",
+      "capturedAt": "2026-12-04T03:17:08.0639649Z"
+    },
+    "screen-empty-light": {
+      "title": "空会话 · 浅色",
+      "boards": [
+        "screen-empty-light-design",
+        "screen-empty-light-actual"
+      ],
+      "columns": 2,
+      "verify": true,
+      "from": "Monoptah Native 0.61.0 · Windows · 100% · 隔离实例",
+      "capturedAt": "2026-12-04T03:35:53.0789631Z"
+    },
+    "screen-draft": {
+      "title": "输入框草稿",
+      "boards": [
+        "screen-draft-design",
+        "screen-draft-actual"
+      ],
+      "columns": 2,
+      "verify": true,
+      "from": "Monoptah Native 0.61.0 · Windows · 100% · 隔离实例",
+      "capturedAt": "2026-12-04T03:25:23.7164254Z"
+    },
+    "screen-slash": {
+      "title": "斜杠命令补全",
+      "boards": [
+        "screen-slash-design",
+        "screen-slash-actual"
+      ],
+      "columns": 2,
+      "verify": true,
+      "from": "Monoptah Native 0.61.0 · Windows · 100% · 隔离实例",
+      "capturedAt": "2026-12-04T03:25:42.6279949Z"
+    },
+    "screen-mention": {
+      "title": "文件与笔记补全",
+      "boards": [
+        "screen-mention-design",
+        "screen-mention-actual"
+      ],
+      "columns": 2,
+      "verify": true,
+      "from": "Monoptah Native 0.61.0 · Windows · 100% · 隔离实例",
+      "capturedAt": "2026-12-04T03:25:53.8554463Z"
+    },
+    "screen-transcript-top": {
+      "title": "对话开头与折叠行",
+      "boards": [
+        "screen-transcript-top-design",
+        "screen-transcript-top-actual"
+      ],
+      "columns": 2,
+      "verify": true,
+      "from": "Monoptah Native 0.61.0 · Windows · 100% · 隔离实例",
+      "capturedAt": "2026-12-04T03:17:32.1274845Z"
+    },
+    "screen-transcript-expanded": {
+      "title": "展开工具组",
+      "boards": [
+        "screen-transcript-expanded-design",
+        "screen-transcript-expanded-actual"
+      ],
+      "columns": 2,
+      "verify": true,
+      "from": "Monoptah Native 0.61.0 · Windows · 100% · 隔离实例",
+      "capturedAt": "2026-12-04T03:17:49.3469790Z"
+    },
+    "screen-transcript-bottom": {
+      "title": "对话末尾 · 浅色",
+      "boards": [
+        "screen-transcript-bottom-design",
+        "screen-transcript-bottom-actual"
+      ],
+      "columns": 2,
+      "verify": true,
+      "from": "Monoptah Native 0.61.0 · Windows · 100% · 隔离实例",
+      "capturedAt": "2026-12-04T03:35:49.9201878Z"
+    },
+    "screens-source-chat": {
+      "title": "对话与输入框 · 按源码绘制",
+      "boards": [
+        "screen-running-design",
+        "screen-extended-design",
+        "screen-approval-design",
+        "screen-question-design",
+        "screen-transcript-special-design",
+        "screen-mono-date-design"
+      ],
+      "columns": 2
+    },
+    "screen-search": {
+      "title": "搜索面板 · 会话结果",
+      "boards": [
+        "screen-search-design",
+        "screen-search-actual"
+      ],
+      "columns": 2,
+      "verify": true,
+      "from": "Monoptah Native 0.61.0 · Windows · 100% · 隔离实例",
+      "capturedAt": "2026-12-04T03:31:18.2061801Z"
+    },
+    "screen-search-empty": {
+      "title": "搜索面板 · 最近会话",
+      "boards": [
+        "screen-search-empty-design",
+        "screen-search-empty-actual"
+      ],
+      "columns": 2,
+      "verify": true,
+      "from": "Monoptah Native 0.61.0 · Windows · 100% · 隔离实例",
+      "capturedAt": "2026-12-04T03:31:28.8939235Z"
+    },
+    "screen-model": {
+      "title": "模型菜单",
+      "boards": [
+        "screen-model-design",
+        "screen-model-actual"
+      ],
+      "columns": 2,
+      "verify": true,
+      "from": "Monoptah Native 0.61.0 · Windows · 100% · 隔离实例",
+      "capturedAt": "2026-12-04T03:26:17.5465702Z"
+    },
+    "screen-model-list": {
+      "title": "模型列表 · 深色",
+      "boards": [
+        "screen-model-list-design",
+        "screen-model-list-actual"
+      ],
+      "columns": 2,
+      "verify": true,
+      "from": "Monoptah Native 0.61.0 · Windows · 100% · 隔离实例",
+      "capturedAt": "2026-12-04T03:26:44.7664652Z"
+    },
+    "screen-model-list-light": {
+      "title": "模型列表 · 浅色",
+      "boards": [
+        "screen-model-list-light-design",
+        "screen-model-list-light-actual"
+      ],
+      "columns": 2,
+      "verify": true,
+      "from": "Monoptah Native 0.61.0 · Windows · 100% · 隔离实例",
+      "capturedAt": "2026-12-04T03:36:27.6019067Z"
+    },
+    "screen-add": {
+      "title": "输入框添加菜单",
+      "boards": [
+        "screen-add-design",
+        "screen-add-actual"
+      ],
+      "columns": 2,
+      "verify": true,
+      "from": "Monoptah Native 0.61.0 · Windows · 100% · 隔离实例",
+      "capturedAt": "2026-12-04T03:26:05.0310444Z"
+    },
+    "screen-access": {
+      "title": "输入框权限菜单",
+      "boards": [
+        "screen-access-design",
+        "screen-access-actual"
+      ],
+      "columns": 2,
+      "verify": true,
+      "from": "Monoptah Native 0.61.0 · Windows · 100% · 隔离实例",
+      "capturedAt": "2026-12-04T03:27:59.7067273Z"
+    },
+    "screen-delete": {
+      "title": "删除会话确认框",
+      "boards": [
+        "screen-delete-design",
+        "screen-delete-actual"
+      ],
+      "columns": 2,
+      "verify": true,
+      "from": "Monoptah Native 0.61.0 · Windows · 100% · 隔离实例",
+      "capturedAt": "2026-12-04T03:23:32.3777527Z"
+    },
+    "screens-source-overlays": {
+      "title": "浮层 · 按源码绘制",
+      "boards": [
+        "screen-prompt-design",
+        "screen-notifications-design"
+      ],
+      "columns": 2
+    },
+    "screen-settings-general": {
+      "title": "设置外壳 · General",
+      "boards": [
+        "screen-settings-general-design",
+        "screen-settings-general-actual"
+      ],
+      "columns": 2,
+      "verify": true,
+      "from": "Monoptah Native 0.61.0 · Windows · 100% · 隔离实例",
+      "capturedAt": "2026-12-04T03:31:51.1967292Z"
+    },
+    "screen-settings-appearance": {
+      "title": "Appearance · 主题与颜色",
+      "boards": [
+        "screen-settings-appearance-design",
+        "screen-settings-appearance-actual"
+      ],
+      "columns": 2,
+      "verify": true,
+      "from": "Monoptah Native 0.61.0 · Windows · 100% · 隔离实例",
+      "capturedAt": "2026-12-04T03:31:55.5911076Z"
+    },
+    "screen-settings-appearance-end": {
+      "title": "Appearance · 布局与背景",
+      "boards": [
+        "screen-settings-appearance-end-design",
+        "screen-settings-appearance-end-actual"
+      ],
+      "columns": 2,
+      "verify": true,
+      "from": "Monoptah Native 0.61.0 · Windows · 100% · 隔离实例",
+      "capturedAt": "2026-12-04T03:32:04.3372622Z"
+    },
+    "screen-settings-appearance-light": {
+      "title": "Appearance · 浅色",
+      "boards": [
+        "screen-settings-appearance-light-design",
+        "screen-settings-appearance-light-actual"
+      ],
+      "columns": 2,
+      "verify": true,
+      "from": "Monoptah Native 0.61.0 · Windows · 100% · 隔离实例",
+      "capturedAt": "2026-12-04T03:35:36.7384452Z"
+    },
+    "screen-settings-chat": {
+      "title": "Chat · 对话与输入框",
+      "boards": [
+        "screen-settings-chat-design",
+        "screen-settings-chat-actual"
+      ],
+      "columns": 2,
+      "verify": true,
+      "from": "Monoptah Native 0.61.0 · Windows · 100% · 隔离实例",
+      "capturedAt": "2026-12-04T03:34:14.9552055Z"
+    },
+    "screen-settings-chat-end": {
+      "title": "Chat · 编辑器与附加项",
+      "boards": [
+        "screen-settings-chat-end-design",
+        "screen-settings-chat-end-actual"
+      ],
+      "columns": 2,
+      "verify": true,
+      "from": "Monoptah Native 0.61.0 · Windows · 100% · 隔离实例",
+      "capturedAt": "2026-12-04T03:34:22.6659875Z"
+    },
+    "screen-settings-providers": {
+      "title": "Providers · 账号与权限",
+      "boards": [
+        "screen-settings-providers-design",
+        "screen-settings-providers-actual"
+      ],
+      "columns": 2,
+      "verify": true,
+      "from": "Monoptah Native 0.61.0 · Windows · 100% · 隔离实例",
+      "capturedAt": "2026-12-04T03:34:35.7686354Z"
+    },
+    "screen-settings-providers-end": {
+      "title": "Providers · 后台任务与高级选项",
+      "boards": [
+        "screen-settings-providers-end-design",
+        "screen-settings-providers-end-actual"
+      ],
+      "columns": 2,
+      "verify": true,
+      "from": "Monoptah Native 0.61.0 · Windows · 100% · 隔离实例",
+      "capturedAt": "2026-12-04T03:34:52.0776798Z"
+    },
+    "screen-workspace-menu": {
+      "title": "输入框工作区菜单",
+      "boards": [
+        "screen-workspace-menu-design",
+        "screen-workspace-menu-actual"
+      ],
+      "columns": 2,
+      "verify": true,
+      "from": "Monoptah Native 0.61.0 · Windows · 100% · 隔离实例",
+      "capturedAt": "2026-12-04T03:28:09.6023200Z"
+    },
+    "screen-branch-menu": {
+      "title": "输入框分支选择器",
+      "boards": [
+        "screen-branch-menu-design",
+        "screen-branch-menu-actual"
+      ],
+      "columns": 2,
+      "verify": true,
+      "from": "Monoptah Native 0.61.0 · Windows · 100% · 隔离实例",
+      "capturedAt": "2026-12-04T03:28:19.4224980Z"
+    }
+  },
+  "notes": {
+    "tokens-title": {
+      "kind": "title",
+      "page": "tokens",
+      "text": "Monoptah Native UI · Tokens",
+      "description": "数值全部取自 crates/monocode-gpui（theme.rs、settings/palettes.rs、fonts.rs 等），每项标注来源。参数面板可切换明暗、配色、强调色、色相、亮度和玻璃；玻璃效果按 Native Dev 实机截图校准。",
+      "x": 0,
+      "y": 0
+    },
+    "components-title": {
+      "kind": "title",
+      "page": "components",
+      "text": "Monoptah Native UI · Components",
+      "description": "按 Native 默认的 Focused + Boxy 布局绘制，外壳同时展示 Tree 与 Rounded。各画板标出参考截图、源码和缺少实机截图的状态。可用参数切换明暗主题，查看尺寸标注和源码位置。",
+      "x": 0,
+      "y": 0
+    },
+    "screens-title": {
+      "kind": "title",
+      "page": "screens",
+      "text": "Monoptah Native UI · Screens",
+      "description": "左侧是组件库绘制稿，右侧是隔离实例的同状态截图。可对照窗格、对话和浮层的位置与尺寸。截图已遮盖账号、用量和本地路径。标注「按源码绘制」的状态暂无实机截图。字体栅格与毛玻璃存在细微差异，图表与 3D 场景为静态对照。",
+      "x": 0,
+      "y": 0
+    }
+  },
+  "focus": {
+    "target": "screen-empty"
+  }
+}

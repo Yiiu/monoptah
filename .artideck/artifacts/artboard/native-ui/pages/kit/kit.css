@@ -1,0 +1,203 @@
+/*
+ * kit.css: base styles shared by every native-ui board. Component sections are added below the
+ * base, one per component family, each citing its source file. Paths are relative to
+ * crates/monocode-gpui/src unless stated.
+ *
+ * Colour rule: the app's content(a) is rgba(var(--ink), a) (theme.rs:226). Never write a hex for
+ * ink; every token comes from tokens.css / kit/theme.js.
+ */
+
+/* ---------- fonts ----------
+ * UI: GPUI's ".SystemUIFont" (fonts.rs:5). On Windows it resolves to the icon-title font
+ * (vendor/gpui-pre-windows/src/direct_write.rs:1898, SPI_GETICONTITLELOGFONT), which is
+ * "Segoe UI" on Windows 10/11; "Segoe UI" is also its fallback (:1913). Segoe UI Variable is
+ * listed after it only for machines without the classic face.
+ * Mono: fonts.rs:10 MONO_CANDIDATES, first installed wins, weight 400.
+ * Notes: Chinese captions on boards (not app text). */
+:root {
+  --font-ui: "Segoe UI", "Segoe UI Variable Text", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrainsMono NFM", "JetBrainsMono Nerd Font Mono", "JetBrainsMono NF", "MesloLGS NF",
+    "JetBrains Mono", "Cascadia Mono", Consolas, "DejaVu Sans Mono", "Courier New", monospace;
+  --font-note: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Segoe UI", sans-serif;
+  --redline: #ff2d8a;
+  --source-chip: #0ea5e9;
+}
+
+/* ---------- reset ---------- */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+html,
+body {
+  margin: 0;
+  padding: 0;
+}
+body {
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 1.4;
+  color: rgb(var(--ink));
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+button {
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+code,
+kbd,
+pre,
+.mono {
+  font-family: var(--font-mono);
+  font-weight: 400;
+}
+
+/* ---------- surfaces ----------
+ * .kit-desktop  what the compositor shows behind a glass window (--desktop, calibrated in
+ *               kit/theme.js). Boards that draw a window paint it behind the window.
+ * .kit-window   the window root: shell_fill() (shell.rs:10054) over the blurred desktop. With
+ *               glass off --shell is opaque and --window-blur is 0.
+ * .kit-surface  a board background that looks like the window: shell over the desktop, flattened
+ *               into one element (no backdrop needed).
+ *
+ * The blur sits on an underlay (::before), not on .kit-window itself: backdrop-filter on the element
+ * that holds the content isolates its children, and Chromium then lands nested translucent fills
+ * 1-2 levels darker than plain alpha blending (measured: boxy main pane #141414 instead of #151515,
+ * selected tab #292929 instead of #2a2a2a). With the underlay those pixels equal the computed
+ * composites and the live capture (tokens/glass.html). One residual: a 3% fill such as
+ * --composer-fill still lands at #1a1a1a instead of #1c1c1c under glass, a Chromium compositing
+ * rounding of very low alphas; glass off is exact. So a .kit-window must sit inside a .kit-desktop (the isolation
+ * root the underlay's z-index and blur resolve against) and must not create a stacking context
+ * itself (no opacity, transform, filter or z-index on it). */
+.kit-desktop {
+  background: var(--desktop);
+  isolation: isolate;
+}
+.kit-window {
+  position: relative;
+}
+.kit-window::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--shell);
+  -webkit-backdrop-filter: blur(var(--window-blur));
+  backdrop-filter: blur(var(--window-blur));
+  pointer-events: none;
+}
+.kit-surface {
+  background: linear-gradient(var(--shell), var(--shell)), var(--desktop);
+}
+
+/* ---------- icons ---------- */
+kit-icon {
+  display: inline-flex;
+  flex: none;
+  line-height: 0;
+  color: inherit;
+  vertical-align: middle;
+}
+kit-icon svg,
+kit-icon img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+kit-icon.kit-icon-missing {
+  outline: 1px dashed rgba(var(--ink), 0.35);
+  outline-offset: -1px;
+  border-radius: 3px;
+  background: repeating-linear-gradient(45deg, transparent 0 3px, rgba(var(--ink), 0.12) 3px 4px);
+}
+
+/* ---------- annotations (kit.js annotate) ---------- */
+.kit-annot {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  z-index: 2147483000;
+}
+.kit-rl-box {
+  position: absolute;
+  outline: 1px solid var(--redline);
+  outline-offset: 0;
+  background: color-mix(in srgb, var(--redline) 6%, transparent);
+}
+.kit-rl-label,
+.kit-src-chip {
+  position: absolute;
+  font: 500 10px/14px var(--font-mono);
+  color: #fff;
+  padding: 0 4px;
+  border-radius: 3px;
+  white-space: nowrap;
+}
+.kit-rl-label {
+  background: var(--redline);
+}
+.kit-src-chip {
+  background: var(--source-chip);
+}
+
+/* ---------- board chrome (sheets, not app UI) ---------- */
+.kit-sheet {
+  padding: 40px 48px 36px;
+}
+.kit-sheet-head {
+  display: flex;
+  align-items: baseline;
+  gap: 16px;
+  margin-bottom: 24px;
+}
+.kit-h1 {
+  margin: 0;
+  font-size: 22px;
+  line-height: 30px;
+  font-weight: 600;
+}
+.kit-h2 {
+  margin: 0 0 10px;
+  font-size: 12px;
+  line-height: 20px;
+  font-weight: 600;
+  color: rgba(var(--ink), 0.5);
+  letter-spacing: 0.02em;
+}
+.kit-meta {
+  font-size: 12px;
+  color: rgba(var(--ink), 0.5);
+}
+.kit-src {
+  font: 400 10.5px/14px var(--font-mono);
+  color: rgba(var(--ink), 0.45);
+}
+.kit-caption {
+  margin: 28px 0 0;
+  padding-top: 14px;
+  border-top: 1px solid rgba(var(--ink), 0.1);
+  font-family: var(--font-note);
+  font-size: 13px;
+  line-height: 21px;
+  color: rgba(var(--ink), 0.62);
+  max-width: 900px;
+}
+.kit-caption b {
+  color: rgba(var(--ink), 0.85);
+  font-weight: 600;
+}

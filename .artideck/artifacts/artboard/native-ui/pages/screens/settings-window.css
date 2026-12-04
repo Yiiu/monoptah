@@ -1,0 +1,47 @@
+/* Settings uses the app title bar in Focused layout, with no workspace tabs or tools. */
+.ss-window {
+  display: grid;
+  grid-template-columns: 260px minmax(0, 1fr);
+  grid-template-rows: 40px minmax(0, 1fr) 28px;
+  width: 1904px;
+  height: 1192px;
+}
+.ss-navigation {
+  grid-column: 1;
+  display: flex;
+  align-items: center;
+  box-shadow: inset -1px 0 rgba(var(--ink), .04);
+}
+.ss-sidebar {
+  grid-column: 1;
+  grid-row: 2 / 4;
+  min-height: 0;
+  box-shadow: inset -1px 0 rgba(var(--ink), .04);
+}
+.ss-titlebar {
+  grid-column: 2;
+  display: flex;
+  align-items: center;
+  box-shadow: inset 0 -1px 0 rgba(var(--ink), .1);
+}
+.ss-titlebar > .st-titlebar { flex: 1; border-bottom: 0; }
+.ss-titlebar > .ss-controls { flex: none; display: flex; }
+.ss-viewport {
+  grid-column: 2;
+  grid-row: 2;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+.ss-footer {
+  grid-column: 2;
+  grid-row: 3;
+}
+
+/* GPUI paints the row's one-point divider within its layout bounds. */
+.ss-window .st-row + .st-row {
+  border-top: 0;
+  box-shadow: inset 0 1px rgba(var(--ink), .05);
+}
+.ss-window .st-acct-head { min-height: 70px; }
+.ss-window .st-acct-row { min-height: 49px; }

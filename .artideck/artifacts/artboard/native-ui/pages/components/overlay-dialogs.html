@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en" data-appearance="dark">
+<head>
+<meta charset="utf-8">
+<title>Components · dialogs</title>
+<script type="application/json" data-ryugi-tweaks>
+{"version":1,"controls":{"mode":{"type":"enum","label":"Mode","section":"Theme","default":"dark","options":["dark","light"]},"palette":{"type":"enum","label":"Palette","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"harbor","label":"Harbor"},{"value":"moss","label":"Moss"},{"value":"ember","label":"Ember"},{"value":"orchid","label":"Orchid"},{"value":"tidepool","label":"Tidepool"},{"value":"dune","label":"Dune"},{"value":"rosewood","label":"Rosewood"},{"value":"glacier","label":"Glacier"},{"value":"arcade","label":"Arcade"},{"value":"ink","label":"Ink"}]},"accent":{"type":"enum","label":"Accent","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"blue","label":"Blue"},{"value":"violet","label":"Violet"},{"value":"pink","label":"Pink"},{"value":"red","label":"Red"},{"value":"orange","label":"Orange"},{"value":"green","label":"Green"},{"value":"custom","label":"Custom"}]},"accentCustom":{"type":"color","label":"Custom accent","section":"Theme","default":"#e47fa6","options":["#4da3f5","#8b5cf6","#ec4899","#ef4444","#f59e0b","#10b981","#e47fa6"]},"hue":{"type":"range","label":"Hue","section":"Theme","default":240,"min":0,"max":360,"step":1},"saturation":{"type":"range","label":"Saturation","section":"Theme","default":0,"min":0,"max":100,"step":1},"darkLightness":{"type":"range","label":"Dark lightness","section":"Theme","default":9,"min":0,"max":30,"step":1},"glass":{"type":"boolean","label":"Glass","section":"Glass","default":true},"sidebarOpacity":{"type":"range","label":"Sidebar opacity","section":"Glass","default":85,"min":15,"max":100,"step":1},"desktop":{"type":"color","label":"Desktop behind glass","section":"Glass","default":"#080808"},"redlines":{"type":"boolean","label":"Redlines","section":"Annotations","default":false},"sources":{"type":"boolean","label":"Sources","section":"Annotations","default":false}}}
+</script>
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="../kit/kit.css">
+<link rel="stylesheet" href="../kit/c/overlay.css">
+<script src="../kit/theme.js"></script>
+<script src="../kit/sprites.js"></script>
+<script src="../kit/kit.js"></script>
+<script src="../kit/c/overlay.js"></script>
+</head>
+<body class="kit-surface">
+<main id="board" class="kit-sheet"></main>
+<script>
+const O = kit.c.overlay;
+const { sample, section, heading } = O.sheet;
+const backdrop = (content) => `<div class="ovb-scrim-stage"><div class="ov-scrim"></div>${content}</div>`;
+const buttons = [
+  ["ghost", "Cancel"], ["danger-ghost", "Remove"], ["primary", "Continue"], ["danger", "Delete"],
+];
+const buttonStates = (state) => `<div class="ovb-control-strip ovb-settings-stage">
+  ${buttons.map(([kind, title]) => O.btn(kind, title, state)).join("")}</div>`;
+const cloudDrawer = () => `<div class="ov-stage ovb-drawer-stage">
+  <div class="ovb-drawer-app">monoptah</div>
+  ${O.drawer(`
+    <div class="ovb-cloud-head" data-src="cloud_workspaces_dialog.rs:1088" data-spec="px 16 · pt 12 · gap 8">
+      <div><div class="ovb-cloud-title">Cloud workspaces</div><div class="ovb-cloud-muted">monoptah</div></div>
+      ${O.st.btn("Refreshing…", { disabled: true })}${O.st.iconAction("close", { side: 28 })}
+    </div>
+    <div class="ovb-cloud-body" data-src="cloud_workspaces_dialog.rs:1125" data-spec="p 16 · scroll">
+      <div class="ovb-cloud-muted" style="margin:0">Reading your codespaces and sandboxes…</div>
+    </div>`, 560)}
+</div>`;
+kit.mount("#board", () => `
+  ${heading("Dialogs and prompts", "modal.rs · drawer.rs · shell/project_removal.rs · input.rs")}
+  ${section("Delete session · 400 px modal popover", [
+    sample("Default", backdrop(O.deleteDialog({ title: "Restore checkpoints from nested worktrees" })), "ref-modal-delete-session-crop"),
+    sample("Cancel hover", backdrop(O.deleteDialog({ title: "Restore checkpoints from nested worktrees", hover: "cancel" })), "ref-modal-delete-session-cancel-hover-crop"),
+    sample("Multiple sessions", backdrop(O.deleteDialog({ count: 3, hover: "delete" }))),
+  ])}
+  ${section("Window prompts · 360 px card", [
+    sample("Information · primary default", backdrop(O.card({
+      title: "Reload settings?", body: "Monoptah will reload its settings.",
+      actions: [O.btn("ghost", "Cancel"), O.btn("primary", "Reload")],
+    }))),
+    sample("Warning · destructive default", backdrop(O.card({
+      title: "Remove MCP server?", body: "The server configuration will be removed.",
+      actions: [O.btn("ghost", "Cancel"), O.btn("danger", "Remove")],
+    }))),
+    sample("Multiple answers · Cancel first", backdrop(O.card({
+      title: "Save changes?", body: "There are unsaved changes in checkpoint.md.",
+      actions: [O.btn("ghost", "Cancel"), O.btn("ghost", "Discard"), O.btn("primary", "Save")],
+    }))),
+  ])}
+  ${section("Button variants", [
+    sample("Idle", buttonStates("")), sample("Hover", buttonStates("hover")), sample("Disabled", buttonStates("disabled")),
+  ])}
+  ${section("Options and text inputs", [
+    sample("Checkbox, radio, disabled, notes", backdrop(O.card({
+      title: "Archive sessions?",
+      extra: `<div class="ovb-settings-field-stack" style="margin-top:12px">
+        ${O.opt("check", true, false, "Keep local files", ["The files stay in the worktree."])}
+        ${O.opt("check", false, false, "Also archive related sessions")}
+        ${O.opt("check", false, true, "Remove a remote worktree")}
+        ${O.opt("radio", true, false, "Current project")}
+        ${O.opt("radio", false, false, "All projects")}
+      </div>`,
+      actions: [O.btn("ghost", "Cancel"), O.btn("primary", "Archive")],
+    }))),
+    sample("Rename input · selection and disabled action", backdrop(O.card({
+      title: "Rename session", extra: `<div style="margin-top:12px">${O.st.textBox({ value: "Checkpoint tests", focused: true, sel: [0, 16] })}</div>`,
+      actions: [O.btn("ghost", "Cancel"), O.btn("primary", "Rename", "disabled")],
+    }))),
+  ])}
+  ${section("Side drawer", [
+    sample("Cloud workspaces · loading", cloudDrawer()),
+  ])}
+  <p class="kit-caption" lang="zh-CN"><b>确认层、通用提示卡与侧滑抽屉。</b>删除会话使用 400 px 浮层，通用提示使用 360 px 卡片。Cloud workspaces 抽屉宽 560 px，距上下与右边各 8 px，复用对话框和遮罩。示例展示静态状态。</p>
+`);
+</script>
+</body>
+</html>

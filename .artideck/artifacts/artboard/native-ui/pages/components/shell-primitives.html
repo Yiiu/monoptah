@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en" data-appearance="dark">
+<head>
+<meta charset="utf-8">
+<title>Components · Shell · Primitives</title>
+<script type="application/json" data-ryugi-tweaks>
+{"version":1,"controls":{"mode":{"type":"enum","label":"Mode","section":"Theme","default":"dark","options":["dark","light"]},"palette":{"type":"enum","label":"Palette","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"harbor","label":"Harbor"},{"value":"moss","label":"Moss"},{"value":"ember","label":"Ember"},{"value":"orchid","label":"Orchid"},{"value":"tidepool","label":"Tidepool"},{"value":"dune","label":"Dune"},{"value":"rosewood","label":"Rosewood"},{"value":"glacier","label":"Glacier"},{"value":"arcade","label":"Arcade"},{"value":"ink","label":"Ink"}]},"accent":{"type":"enum","label":"Accent","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"blue","label":"Blue"},{"value":"violet","label":"Violet"},{"value":"pink","label":"Pink"},{"value":"red","label":"Red"},{"value":"orange","label":"Orange"},{"value":"green","label":"Green"},{"value":"custom","label":"Custom"}]},"accentCustom":{"type":"color","label":"Custom accent","section":"Theme","default":"#e47fa6","options":["#4da3f5","#8b5cf6","#ec4899","#ef4444","#f59e0b","#10b981","#e47fa6"]},"hue":{"type":"range","label":"Hue","section":"Theme","default":240,"min":0,"max":360,"step":1},"saturation":{"type":"range","label":"Saturation","section":"Theme","default":0,"min":0,"max":100,"step":1},"darkLightness":{"type":"range","label":"Dark lightness","section":"Theme","default":9,"min":0,"max":30,"step":1},"glass":{"type":"boolean","label":"Glass","section":"Glass","default":true},"sidebarOpacity":{"type":"range","label":"Sidebar opacity","section":"Glass","default":85,"min":15,"max":100,"step":1},"desktop":{"type":"color","label":"Desktop behind glass","section":"Glass","default":"#080808"},"redlines":{"type":"boolean","label":"Redlines","section":"Annotations","default":false},"sources":{"type":"boolean","label":"Sources","section":"Annotations","default":false}}}
+</script>
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="../kit/kit.css">
+<link rel="stylesheet" href="../kit/c/shell.css">
+<script src="../kit/theme.js"></script>
+<script src="../kit/sprites.js"></script>
+<script src="../kit/kit.js"></script>
+<script src="../kit/c/shell.js"></script>
+</head>
+<body class="kit-surface">
+<main id="board" class="kit-sheet"></main>
+<script>
+const sh = kit.c.shell;
+const cell = (html, state, where) => `<div class="sh-cell">${html}<span class="sh-state"><b>${state}</b>${where ? `<span class="kit-src">${where}</span>` : ""}</span></div>`;
+const stage = (html, cls) => `<div class="sh-stage pad ${cls || "pane"}">${html}</div>`;
+const nocap = '<span class="sh-nocap">from code, no capture yet</span>';
+
+kit.mount("#board", () => {
+  const cb = [
+    cell(stage(sh.chromeButton({ icon: "search" })), "normal", "ink .5"),
+    cell(stage(sh.chromeButton({ icon: "search", st: "hover" })), "hover", "fill .1 · ink 1"),
+    cell(stage(sh.chromeButton({ icon: "filter", on: true })), "on (menu open / filter active)", "fill .1"),
+    cell(stage(sh.chromeButton({ icon: "chevron-right", disabled: true })), "disabled", "ink .25, no hover"),
+    cell(stage(sh.chromeButton({ icon: "inbox", size: 28, dot: true })), "28 · badge dot", "sidebar_list.rs:771"),
+    cell(stage(sh.chromeButton({ icon: "chevron-left", size: 20 })), "20 · project spaces", "shell.rs:8138"),
+    cell(stage(sh.panelToggle({})), "panel toggle", "layout.rs:109"),
+    cell(stage(sh.panelToggle({ dot: true })), "panel toggle · changes dot", "accent 6px at −2,−2"),
+    cell(stage(sh.panelToggle({ active: true, dot: true })), "rounded · panel open", "shell.rs:5899 ink 1"),
+    cell(stage(sh.panelToggle({ st: "hover" })), "panel toggle · hover", ""),
+  ].join("");
+
+  const wc = [
+    cell(stage(sh.windowControls({}), "pane"), "Windows · normal", "minus-sign · window-maximize · cancel-01"),
+    cell(stage(sh.windowControls({ st: { min: "hover" } }), "pane"), "Windows · hover", "fill .1 · ink 1"),
+    cell(stage(sh.windowControls({ maximized: true, st: { close: "hover" } }), "pane"), "Windows · maximized · close hover", "window-restore"),
+    cell(stage(sh.windowControls({ platform: "linux" }), "pane"), "Linux client decorations", "minus · square · close"),
+    cell(stage(sh.windowControls({ platform: "macos" }), "pane"), "macOS traffic lights " + nocap, "traffic_lights.rs:16 · AppKit colours"),
+    cell(stage(sh.windowControls({ platform: "macos", inactive: true }), "pane"), "macOS · window inactive " + nocap, ""),
+  ].join("");
+
+  const keys = ["Esc", "Ctrl", "K", "↵", "↑", "Tab"].map((k) => sh.keycap(k)).join(" ");
+  const tips = [
+    cell(`<div class="sh-stage pad pane" style="padding:14px">${sh.tooltip("Copy response")}</div>`, "tooltip", "ref-chat-response-actions-hover"),
+    cell(`<div class="sh-stage pad pane" style="padding:14px">${sh.tooltip("Search · Ctrl+K", true)}</div>`, "small tip (CloudTip) " + nocap, "cloud_mark.rs:98"),
+  ].join("");
+
+  const scroll = [
+    cell(stage(sh.scrollbar({ height: 160, top: 20, thumb: 48 })), "idle", ".3 × .72"),
+    cell(stage(sh.scrollbar({ height: 160, top: 40, thumb: 48, active: true })), "hover / drag", ".38 × .88"),
+    cell(stage(sh.scrollbar({ height: 160, top: 70, thumb: 32, marks: [[30, "add"], [64, "add"], [96, "del"], [130, "add"]] })), "with change marks " + nocap, "diff colours"),
+    cell(stage(sh.scrollbar({ height: 160, thumb: false })), "not scrollable", "rule only"),
+  ].join("");
+
+  const rings = [0, 0.3, 0.8, 0.95].map((r) => cell(stage(sh.contextRing(r)), `${Math.round(r * 100)}%`, r >= 0.9 ? "#f87171" : r >= 0.75 ? "#fbbf24" : "ink .45")).join("");
+
+  const providers = ["claude", "codex", "omp", "cursor", "opencode", "hermes", "antigravity"];
+  const tiles = providers.map((p) => cell(stage(sh.tile({ provider: p })), p, p === "antigravity" ? "Neutral (multicolour logo)" : "Fill")).join("")
+    + cell(stage(sh.tile({ face: "neutral", mark: kit.icon("search", 14) })), "Neutral · Search tab", "tile_ink")
+    + cell(stage(sh.tile({ provider: "claude", flat: true })), "FlatFill", "no lift")
+    + cell(stage(sh.tile({ face: "neutral", flat: true, mark: kit.icon("terminal", 14) })), "FlatNeutral", "");
+  const running = [0, 0.33, 0.66].map((ph) => cell(stage(sh.tile({ provider: "codex", running: ph }), "pane"), `running · phase ${ph}`, "1.6 s loop")).join("")
+    + cell(stage(sh.tile({ provider: "claude", badge: { color: "var(--warning)" }, edge: "var(--background-base)" })), "needs you", "badge 8 + 2 ring")
+    + cell(stage(sh.tile({ provider: "codex", badge: { color: "var(--running)", hollow: true } })), "waiting", "hollow badge")
+    + cell(stage(sh.tile({ provider: "codex", badge: { color: "var(--unread)" } })), "done · unread", "teal badge");
+  const small = ["claude", "codex", "omp"].map((p) => cell(stage(sh.tile({ size: "sidebar", provider: p })), p + " 16×14", "SIDEBAR_TILE")).join("")
+    + cell(stage(sh.tile({ size: "sidebar", provider: "claude", running: 0.2 }), "pane"), "running", "ring 1.25")
+    + cell(stage(sh.tile({ size: "sidebar", provider: "codex", badge: { color: "var(--warning)" } })), "needs you", "badge 7")
+    + cell(stage(sh.tile({ size: "sidebar", provider: "codex", badge: { color: "var(--unread)" } })), "unread", "")
+    + cell(stage(sh.tileStack([{ provider: "claude" }, { provider: "codex" }])), "split tab · 2 panes", "tile_stack")
+    + cell(stage(sh.tileStack([{ provider: "codex" }, { provider: "claude" }, { face: "neutral", mark: kit.icon("file-script", 14) }])), "3 panes", "STACK_MAX 3");
+
+  const marks = [
+    ["idle · claude", sh.sessionMark("claude", "idle", 16)],
+    ["idle · codex", sh.sessionMark("codex", "idle", 16)],
+    ["working · 0", sh.spinner(0)],
+    ["working · ¼", sh.spinner(0.25)],
+    ["working · ½", sh.spinner(0.5)],
+    ["working · ¾", sh.spinner(0.75)],
+    ["waiting", sh.sessionMark("codex", "waiting", 16)],
+    ["stale", sh.sessionMark("codex", "stale", 16)],
+    ["done", sh.sessionMark("codex", "done", 16)],
+    ["attention", sh.sessionMark("codex", "attention", 16)],
+  ].map(([s, h]) => cell(stage(`<span style="display:flex;width:16px;height:16px;align-items:center;justify-content:center">${h}</span>`, "chrome"), s, "")).join("");
+
+  return `
+  <header class="kit-sheet-head"><h1 class="kit-h1">Shell · primitives</h1><span class="kit-meta">chrome buttons, window controls, keycaps, tooltips, scrollbar, context ring, tiles, session marks</span></header>
+  <section class="sh-section"><h2 class="kit-h2">Chrome icon button · theme.rs:615 (24px, r 6, icon 14)</h2><div class="sh-grid">${cb}</div></section>
+  <section class="sh-section"><h2 class="kit-h2">Window controls · shell/window_chrome.rs:26 (106 × 40, 30 × 24 buttons) · traffic_lights.rs</h2><div class="sh-grid">${wc}</div></section>
+  <section class="sh-section"><h2 class="kit-h2">Keycap · search.rs:516</h2><div class="sh-grid">${cell(stage(`<span style="display:flex;gap:6px">${keys}</span>`, "floating"), "keys", "h 18 · min-w 18 · r 5 · fill .06 · border .08")}</div></section>
+  <section class="sh-section"><h2 class="kit-h2">Tooltips</h2><p class="sh-note">Chrome and Explorer toolbar buttons show no tooltip (captures.md); the only one captured is the response action's “Copy response”.</p><div class="sh-grid">${tips}</div></section>
+  <section class="sh-section"><h2 class="kit-h2">Overview scrollbar · editor_scrollbar.rs:2, diff_view.rs:682 (18px, thumb inset 3, min 32, r 2)</h2><div class="sh-grid">${scroll}</div></section>
+  <section class="sh-section"><h2 class="kit-h2">Context ring · context_meter.rs:6 (14px, 2px stroke, 25% track)</h2><div class="sh-grid">${rings}</div></section>
+  <section class="sh-section"><h2 class="kit-h2">Tab tile · tab_tile.rs (24 × 20, r 5): faces</h2><p class="sh-note">Every tile is a solid gradient (brand colour or neutral grey in the ink's hue) with a 16% sheen, a 1px rim (white .14 on colour, ink .1 on neutral) and, at the front of a stack, a 1px drop of black .3 (dark) / .1 (light). Flat faces drop the lift so the running outline keeps an even gap.</p><div class="sh-grid">${tiles}</div></section>
+  <section class="sh-section"><h2 class="kit-h2">Tab tile: activity · session_mark.rs:198 (running outline, corner badges) ${nocap}</h2><div class="sh-grid">${running}</div></section>
+  <section class="sh-section"><h2 class="kit-h2">Sidebar tile (16 × 14, r 4) and split-tab stacks</h2><div class="sh-grid">${small}</div></section>
+  <section class="sh-section"><h2 class="kit-h2">Session marks · session_mark.rs:390 (Focused sidebar) and the 3 × 3 wave spinner (:25)</h2><p class="sh-note">Working, waiting, stale and attention ${nocap}; the spinner is shown at four points of its 1.2 s wave (rows slate #6f84a3, peach #e8b583, pink #e47fa6, session_mark.rs:15).</p><div class="sh-grid">${marks}</div></section>
+  <p class="kit-caption" lang="zh-CN"><b>外壳基础件。</b>标题栏和侧栏上反复出现的小件：24px 图标按钮（悬停 10% 底色、图标变全亮；禁用 25%）、Windows 窗口按钮（minus-sign / window-maximize / cancel-01，每个 30×24）、macOS 红绿灯（14pt、间距 6、左距 12，由系统绘制，颜色为系统默认）、键帽、提示气泡、概览滚动条、上下文圆环、标签图块（品牌色/中性色、平面、运行描边、角标）和会话状态标记（含 3×3 波浪转圈）。源码：theme.rs、shell/window_chrome.rs、traffic_lights.rs、search.rs、editor_scrollbar.rs、context_meter.rs、tab_tile.rs、session_mark.rs。对照截图：ref-chrome-button-hover、ref-title-bar-crop、ref-chat-response-actions-hover。</p>`;
+});
+</script>
+</body>
+</html>

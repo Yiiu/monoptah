@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en" data-appearance="dark">
+<head>
+<meta charset="utf-8">
+<title>Components · notices</title>
+<script type="application/json" data-ryugi-tweaks>
+{"version":1,"controls":{"mode":{"type":"enum","label":"Mode","section":"Theme","default":"dark","options":["dark","light"]},"palette":{"type":"enum","label":"Palette","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"harbor","label":"Harbor"},{"value":"moss","label":"Moss"},{"value":"ember","label":"Ember"},{"value":"orchid","label":"Orchid"},{"value":"tidepool","label":"Tidepool"},{"value":"dune","label":"Dune"},{"value":"rosewood","label":"Rosewood"},{"value":"glacier","label":"Glacier"},{"value":"arcade","label":"Arcade"},{"value":"ink","label":"Ink"}]},"accent":{"type":"enum","label":"Accent","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"blue","label":"Blue"},{"value":"violet","label":"Violet"},{"value":"pink","label":"Pink"},{"value":"red","label":"Red"},{"value":"orange","label":"Orange"},{"value":"green","label":"Green"},{"value":"custom","label":"Custom"}]},"accentCustom":{"type":"color","label":"Custom accent","section":"Theme","default":"#e47fa6","options":["#4da3f5","#8b5cf6","#ec4899","#ef4444","#f59e0b","#10b981","#e47fa6"]},"hue":{"type":"range","label":"Hue","section":"Theme","default":240,"min":0,"max":360,"step":1},"saturation":{"type":"range","label":"Saturation","section":"Theme","default":0,"min":0,"max":100,"step":1},"darkLightness":{"type":"range","label":"Dark lightness","section":"Theme","default":9,"min":0,"max":30,"step":1},"glass":{"type":"boolean","label":"Glass","section":"Glass","default":true},"sidebarOpacity":{"type":"range","label":"Sidebar opacity","section":"Glass","default":85,"min":15,"max":100,"step":1},"desktop":{"type":"color","label":"Desktop behind glass","section":"Glass","default":"#080808"},"redlines":{"type":"boolean","label":"Redlines","section":"Annotations","default":false},"sources":{"type":"boolean","label":"Sources","section":"Annotations","default":false}}}
+</script>
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="../kit/kit.css">
+<link rel="stylesheet" href="../kit/c/overlay.css">
+<script src="../kit/theme.js"></script>
+<script src="../kit/sprites.js"></script>
+<script src="../kit/kit.js"></script>
+<script src="../kit/c/overlay.js"></script>
+</head>
+<body class="kit-surface">
+<main id="board" class="kit-sheet"></main>
+<script>
+const O = kit.c.overlay;
+const { sample, section, heading } = O.sheet;
+const updates = [
+  { provider: "claude", name: "Claude Code", installed: "2.1.332", latest: "2.1.333" },
+  { provider: "codex", name: "Codex", installed: "0.171.0", latest: "0.172.0" },
+];
+kit.mount("#board", () => `
+  ${heading("Notifications and reminders", "notifications/*.rs · shell/quit_gate.rs · settings/widgets.rs")}
+  ${section("Notification surfaces", [
+    sample("Error", O.severity("error", "Could not open the checkpoint transcript.")),
+    sample("Warning · close hover", O.severity("warning", "The project folder is unavailable.", { hoverClose: true })),
+    sample("Settings toast", O.settingsToast({ text: "Codex reset to its defaults.", action: "Undo" })),
+    sample("Layout notice", O.layoutNotice()),
+    sample("Quit notice", O.quitNotice()),
+    sample("Sidebar · installed app update", `<div style="width:260px">${O.installedUpdate({ hover: true })}</div>`),
+    sample("Due reminders", O.reminders({ rows: [
+      { title: "Fix Windows checkpoint tests", project: "monoptah", time: "Today, 14:00" },
+      { title: "Tune the dash cooldown", project: "dino-rogue", time: "Today, 15:30" },
+    ] })),
+  ])}
+  ${section("Harness updates", [
+    sample("Multiple updates available", O.harness({ updates })),
+    sample("Updating", O.harness({ updates: [{ ...updates[0], state: "updating" }] })),
+    sample("Failed · Retry", O.harness({ updates: [{ ...updates[0], state: "failed", error: "The package manager exited with code 1." }] })),
+    sample("Updated", O.harness({ updates: [{ ...updates[0], state: "updated" }] })),
+  ])}
+  ${section("Tooltips and release notes", [
+    sample("Response action tooltip", O.tooltip("Copy response"), "ref-chat-response-actions-hover-crop"),
+    sample("Project rail tooltip", O.tooltipPlain("monoptah")),
+    sample("What's new · release panel", O.whatsNew({ h: 280, body: "<p>Manage follow-ups from the composer queue.</p><p>Session state stays visible in the sidebar while other chats are open.</p>" })),
+  ])}
+  <p class="kit-caption" lang="zh-CN"><b>通知与提示。</b>错误、警告、更新、提醒和设置反馈按各自的 GPUI 渲染分支展示。当前采集只包含「Copy response」工具提示，其他状态均按源码绘制。</p>
+`);
+</script>
+</body>
+</html>

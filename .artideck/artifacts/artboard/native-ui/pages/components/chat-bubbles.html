@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en" data-appearance="dark">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="../kit/icons/monocode.png">
+<title>Chat · User bubbles</title>
+<script type="application/json" data-ryugi-tweaks>
+{"version":1,"controls":{"mode":{"type":"enum","label":"Mode","section":"Theme","default":"dark","options":["dark","light"]},"palette":{"type":"enum","label":"Palette","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"harbor","label":"Harbor"},{"value":"moss","label":"Moss"},{"value":"ember","label":"Ember"},{"value":"orchid","label":"Orchid"},{"value":"tidepool","label":"Tidepool"},{"value":"dune","label":"Dune"},{"value":"rosewood","label":"Rosewood"},{"value":"glacier","label":"Glacier"},{"value":"arcade","label":"Arcade"},{"value":"ink","label":"Ink"}]},"accent":{"type":"enum","label":"Accent","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"blue","label":"Blue"},{"value":"violet","label":"Violet"},{"value":"pink","label":"Pink"},{"value":"red","label":"Red"},{"value":"orange","label":"Orange"},{"value":"green","label":"Green"},{"value":"custom","label":"Custom"}]},"accentCustom":{"type":"color","label":"Custom accent","section":"Theme","default":"#e47fa6","options":["#4da3f5","#8b5cf6","#ec4899","#ef4444","#f59e0b","#10b981","#e47fa6"]},"hue":{"type":"range","label":"Hue","section":"Theme","default":240,"min":0,"max":360,"step":1},"saturation":{"type":"range","label":"Saturation","section":"Theme","default":0,"min":0,"max":100,"step":1},"darkLightness":{"type":"range","label":"Dark lightness","section":"Theme","default":9,"min":0,"max":30,"step":1},"glass":{"type":"boolean","label":"Glass","section":"Glass","default":true},"sidebarOpacity":{"type":"range","label":"Sidebar opacity","section":"Glass","default":85,"min":15,"max":100,"step":1},"desktop":{"type":"color","label":"Desktop behind glass","section":"Glass","default":"#080808"},"redlines":{"type":"boolean","label":"Redlines","section":"Annotations","default":false},"sources":{"type":"boolean","label":"Sources","section":"Annotations","default":false}}}
+</script>
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="../kit/kit.css">
+<link rel="stylesheet" href="../kit/c/chat.css">
+<script src="../kit/theme.js"></script>
+<script src="../kit/sprites.js"></script>
+<script src="../kit/kit.js"></script>
+<script src="../kit/c/chat.js"></script>
+<style>
+  .two { grid-template-columns: repeat(2, 1fr); }
+  .three { grid-template-columns: repeat(3, 1fr); }
+  .one { grid-template-columns: 1fr; }
+  .tall .cc-stage { min-height: 96px; }
+  .hov .cc-stage { padding-bottom: 40px; }
+</style>
+</head>
+<body class="kit-surface">
+<main id="board" class="kit-sheet"></main>
+<script>
+const C = kit.c.chat;
+const long = "Fix the Windows checkpoint tests: the git checkpoint helper builds paths with forward slashes, so the restore step misses files on NTFS. Normalise with dunce before comparing, keep the Linux runner green, and add a regression test that creates a nested worktree under a path with spaces. While you are there, drop the sleep in the watcher test and wait on the event instead, and make sure the snapshot fixtures still load from the vendored data directory. Finally, update the spec index so the new test is listed under checkpoints.";
+kit.mount("#board", () => `
+  <header class="kit-sheet-head"><h1 class="kit-h1">Chat · User bubbles</h1><span class="kit-meta">transcript.rs:5890 bubble · :1598 prompt actions · :6264 delivery status · transcript/drafts.rs:75 saved draft</span></header>
+
+  ${C.section("Single line · the pill", "One line (≤ 37px tall) paints as a pill: radius = height / 2 = 18. px 12 · py 8 · 14/20 · --user-bubble (ink .1, or the picked accent at .24). Row pl 56, right-aligned in the 832 column. Hovering shows Copy (and Edit on the last local prompt) and the send time under the right edge.",
+    `<div class="cc-grid one hov">
+      ${C.cell(C.column(C.userBubble({ text: "How did deploys go this quarter? Anything I should worry about?", hover: true, time: "02:49" })), "hover · copy + time", { cap: "matches ref-chat-user-bubble-hover-crop" })}
+    </div>
+    <div class="cc-grid three hov" style="margin-top:22px">
+      ${C.cell(C.userBubble({ text: "Run the checkpoint tests" }), "rest")}
+      ${C.cell(C.userBubble({ text: "Run the checkpoint tests", hover: true, canEdit: true, time: "14:07" }), "hover · last prompt (Edit)", { nocap: true })}
+      ${C.cell(C.userBubble({ text: "Run the checkpoint tests", hover: true, copied: true, time: "14:07" }), "copied", { nocap: true })}
+    </div>`)}
+
+  ${C.section("Multi-line, clamp and Show more", "Wrapped text keeps radius 12. More than four wrapped lines clamps to four with an ellipsis and a Show more button (mt 4 · px 4 · py 2 · r 4 · 12/16 · ink .6; hover ink .08 fill, ink 1). Expanded reads Show less.",
+    `<div class="cc-grid two tall">
+      ${C.cell(C.userBubble({ text: "Spec index refresh: move the testing guide above the state guide and add the queue rules.", multiline: true }), "multi-line", { nocap: true })}
+      ${C.cell(C.userBubble({ text: long, clamp: true }), "clamped · 4 lines + Show more", { nocap: true })}
+      ${C.cell(C.userBubble({ text: long, expanded: true, moreHover: true }), "expanded · Show less (hover)", { nocap: true })}
+      ${C.cell(C.userBubble({ text: "The dino-rogue boss fight", attachments: [{ name: "boss-phase-2.png", image: true, fill: "linear-gradient(135deg,#355c3a,#c48a3a)" }, { name: "combat.gd" }, { name: "enemies.json" }] }), "attachments · image 36 + file chips", { nocap: true })}
+    </div>`)}
+
+  ${C.section("Attachments only, git-action prompt", "Files ride inside the bubble (gap 6, mb 8 before text). A prompt sent from a git action leads with that action's icon at ink .6 (git_actions.rs:76: Stage plus, Commit git-commit, Push cloud-upload).",
+    `<div class="cc-grid two">
+      ${C.cell(C.userBubble({ attachments: [{ name: "native.log" }, { name: "crash-dump.txt" }] }), "files only", { nocap: true })}
+      ${C.cell(C.userBubble({ text: "Commit your changes", git: "commit" }), "git action · Commit", { nocap: true })}
+      ${C.cell(C.userBubble({ text: "Commit and push your changes", git: "commit-push" }), "git action · Commit & push", { nocap: true })}
+    </div>`)}
+
+  ${C.section("Delivery status", "Under the last prompt while the provider takes it (runtime/turn_progress.rs:47 message_status): pt 4 · pr 6 · gap 6 · 12/16 · ink .55, a turning loader while pending, a check once written. A Mono message that never left shows Not sent with Retry and Discard (transcript.rs:2349).",
+    `<div class="cc-grid two">
+      ${C.cell(C.userBubble({ text: "Fix the checkpoint tests", status: { label: "Preparing…", pending: true } }), "Preparing… (pending)", { nocap: true })}
+      ${C.cell(C.userBubble({ text: "Fix the checkpoint tests", status: { label: "Sending…", pending: true } }), "Sending…", { nocap: true })}
+      ${C.cell(C.userBubble({ text: "Fix the checkpoint tests", status: { label: "Waiting for Codex confirmation…", pending: true } }), "Waiting for Codex confirmation…", { nocap: true })}
+      ${C.cell(C.userBubble({ text: "Fix the checkpoint tests", status: { label: "Written to Claude" } }), "Written to Claude", { nocap: true })}
+      ${C.cell(C.userBubble({ text: "Fix the checkpoint tests", status: { label: "Accepted by Codex" } }), "Accepted by Codex", { nocap: true })}
+      ${C.cell(C.pendingFailed({ text: "Feed the slime before bed", error: "Connection lost" }), "Mono · Not sent · Retry / Discard", { nocap: true })}
+    </div>
+    <p class="cc-note" style="margin-top:10px">Delivery unconfirmed (monocode-core follow_up.rs:10) is a queued message's error line in the composer queue, drawn on the Composer docks board.</p>`)}
+
+  ${C.section("Saved draft", "A draft saved with /draft sits where the next prompt will go: row px 32 · pt 12 · pb 20; bubble max 576 · r 12 · --draft-bubble (ink .04) inside a dashed 3/3 --draft-bubble-edge (ink .3). Footer: dashed ink .2 rule, Draft label, Remove and a white Send (drafts.rs:178 hardcodes white with black ink in both themes).",
+    `<div class="cc-grid two">
+      ${C.cell(C.draftBubble({ text: "Next: split the checkpoint helper into its own module and port the Linux path tests." }), "draft", { nocap: true })}
+      ${C.cell(C.draftBubble({ text: "Send this with the crash log", attachments: ["native.log"] }), "draft · with a file", { nocap: true })}
+    </div>`)}
+
+  ${C.section("Picked accent", "With an accent picked in Settings the bubble is that accent at .24 and the draft wash at .08 inside a .38 edge (theme.rs:265-273). Shown with Pink; the board's Accent parameter changes every cell.",
+    `<div class="cc-grid two" data-kit-theme='{"accent":"pink"}'>
+      ${C.cell(C.userBubble({ text: "Make the boss telegraph its charge" }), "accent · pill", { nocap: true })}
+      ${C.cell(C.userBubble({ text: "Make the boss telegraph its charge two beats earlier and add a dust puff where it will land.", multiline: true }), "accent · multi-line", { nocap: true })}
+      ${C.cell(C.draftBubble({ text: "Tune the dash cooldown next" }), "accent · draft", { nocap: true })}
+    </div>`)}
+
+  <p class="kit-caption" lang="zh-CN">一行时是胶囊，换行后半径为 12。超过 4 行时折叠并显示 Show more。悬停时在气泡右下显示复制、编辑（仅最后一条本地消息）和发送时间。投递状态见 turn_progress.rs，草稿气泡用虚线边框。单行与悬停参考 Native 截图，其余状态按源码绘制并标注。</p>
+`);
+</script>
+</body>
+</html>

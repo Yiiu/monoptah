@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en" data-appearance="dark">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="../kit/icons/monocode.png">
+<title>Chat · Composer controls</title>
+<script type="application/json" data-ryugi-tweaks>
+{"version":1,"controls":{"mode":{"type":"enum","label":"Mode","section":"Theme","default":"dark","options":["dark","light"]},"palette":{"type":"enum","label":"Palette","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"harbor","label":"Harbor"},{"value":"moss","label":"Moss"},{"value":"ember","label":"Ember"},{"value":"orchid","label":"Orchid"},{"value":"tidepool","label":"Tidepool"},{"value":"dune","label":"Dune"},{"value":"rosewood","label":"Rosewood"},{"value":"glacier","label":"Glacier"},{"value":"arcade","label":"Arcade"},{"value":"ink","label":"Ink"}]},"accent":{"type":"enum","label":"Accent","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"blue","label":"Blue"},{"value":"violet","label":"Violet"},{"value":"pink","label":"Pink"},{"value":"red","label":"Red"},{"value":"orange","label":"Orange"},{"value":"green","label":"Green"},{"value":"custom","label":"Custom"}]},"accentCustom":{"type":"color","label":"Custom accent","section":"Theme","default":"#e47fa6","options":["#4da3f5","#8b5cf6","#ec4899","#ef4444","#f59e0b","#10b981","#e47fa6"]},"hue":{"type":"range","label":"Hue","section":"Theme","default":240,"min":0,"max":360,"step":1},"saturation":{"type":"range","label":"Saturation","section":"Theme","default":0,"min":0,"max":100,"step":1},"darkLightness":{"type":"range","label":"Dark lightness","section":"Theme","default":9,"min":0,"max":30,"step":1},"glass":{"type":"boolean","label":"Glass","section":"Glass","default":true},"sidebarOpacity":{"type":"range","label":"Sidebar opacity","section":"Glass","default":85,"min":15,"max":100,"step":1},"desktop":{"type":"color","label":"Desktop behind glass","section":"Glass","default":"#080808"},"redlines":{"type":"boolean","label":"Redlines","section":"Annotations","default":false},"sources":{"type":"boolean","label":"Sources","section":"Annotations","default":false}}}
+</script>
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="../kit/kit.css">
+<link rel="stylesheet" href="../kit/c/chat.css">
+<script src="../kit/theme.js"></script>
+<script src="../kit/sprites.js"></script>
+<script src="../kit/kit.js"></script>
+<script src="../kit/c/chat.js"></script>
+<style>
+  .two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .wide { max-width: 832px; }
+  .at-capture-width { max-width: 844px; }
+  .at-capture-width.new-session { max-width: 864px; }
+  .completion-example { display:flex; flex-direction:column; gap:6px; }
+</style>
+</head>
+<body class="kit-surface">
+<main id="board" class="kit-sheet"></main>
+<script>
+const C = kit.c.chat;
+const fromSource = { nocap: true };
+
+const workingModel = { provider: "codex", providerLabel: "Codex", model: "GPT-6.2-Sol", effort: "Low" };
+const draft = "Fix the Windows checkpoint tests and keep the Linux runner green";
+const commandRows = [
+  { command: "draft", label: "Draft", detail: "Save this message without starting the agent" },
+  { command: "orchestrator", label: "Orchestrator", detail: "Plan and coordinate agent work" },
+  { command: "operator", label: "Operator", detail: "Give this thread access to Monoptah" },
+  { command: "plan", label: "Plan mode", detail: "Review a plan before building" },
+  { command: "btw", label: "Side question", detail: "Ask a read-only side question about the current turn" },
+  { command: "compact", label: "Compact context", detail: "Summarize older conversation context to free space" },
+  { command: "stage", label: "Add to staging", detail: "Stage changes in the current checkout" },
+];
+const fileRows = [
+  { label: "SKILL.md", detail: ".agents/skills/trellis-before-dev/SKILL.md", file: true },
+  { label: "SKILL.md", detail: ".agents/skills/trellis-brainstorm/SKILL.md", file: true },
+  { label: "SKILL.md", detail: ".agents/skills/trellis-break-loop/SKILL.md", file: true },
+  { label: "SKILL.md", detail: ".agents/skills/trellis-channel/SKILL.md", file: true },
+  { label: "command-reference.md", detail: ".agents/skills/trellis-channel/references/command-reference.md", file: true },
+  { label: "forum.md", detail: ".agents/skills/trellis-channel/references/forum.md", file: true },
+  { label: "README.md", detail: "README.md", file: true },
+];
+const capture = (cap, isNew = false) => ({ cls: isNew ? "at-capture-width new-session" : "at-capture-width", cap });
+
+kit.mount("#board", () => `
+  <header class="kit-sheet-head"><h1 class="kit-h1">Chat · Composer controls</h1><span class="kit-meta">conversation.rs · send_morph.rs · input/command.rs · composer_completion.rs</span></header>
+
+  ${C.section("New and existing conversations", "", `<div class="cc-grid">
+    ${C.cell(C.emptyState({ ...workingModel, focused: true, caret: true }), "New session · empty and focused", capture("ref-composer-focused-crop", true))}
+    ${C.cell(C.composer({ focused: true, caret: true, under: { started: true } }), "Existing session · focused", capture("ref-composer-session-crop"))}
+    ${C.cell(C.emptyState({ ...workingModel, text: draft, caret: true, focused: true, send: { expanded: true, hover: true } }), "Draft ready to send · hover", capture("ref-composer-draft-send-hover-crop", true))}
+  </div>`)}
+
+  ${C.section("Send, Stop and alternative actions", "", `<div class="cc-grid two">
+    ${C.cell(C.composer({ under: false }), "Empty · disabled Send", { cap: "ref-composer-session-crop · send control" })}
+    ${C.cell(C.composer({ send: { face: "stop" }, under: false }), "Running without a draft · Stop", fromSource)}
+    ${C.cell(C.composer({ ...workingModel, text: "Check the nested workspace too", send: { label: "Steer", glyph: "queue-steer", expanded: true }, hint: "Queue", under: false }), "Draft during a turn · Steer / Ctrl Enter queue", fromSource)}
+    ${C.cell(C.composer({ ...workingModel, text: "Check the nested workspace too", send: { label: "Queue", glyph: "queue-list", expanded: true }, hint: "Steer", under: false }), "Draft during a turn · Queue / Ctrl Enter steer", fromSource)}
+    ${C.cell(C.composer({ send: { label: "Resume", face: "resume", expanded: true }, under: { started: true, workspace: "Codespace" } }), "Stopped cloud workspace · Resume", fromSource)}
+    ${C.cell(C.composer({ text: draft, focused: true, caret: true, under: { started: true, cancelEdit: true, context: 0.81 } }), "Editing the last prompt · Cancel edit", fromSource)}
+    ${C.cell(C.composer({ width: 348, text: "Run the checkpoint tests", under: false, send: { label: "Queue", glyph: "queue-list", expanded: true } }), "Compact toolbar · shortcut hint hidden", fromSource)}
+    ${C.cell(C.composer({ width: 300, text: "Run the checkpoint tests", under: false, iconsOnly: true, send: { label: "Queue", glyph: "queue-list", expanded: true } }), "Narrow toolbar · icon-only access", fromSource)}
+  </div>`)}
+
+  ${C.section("Inline modes", "The command name is rendered inside the input and wraps with the prompt.", `<div class="cc-grid two">
+    ${C.cell(C.composer({ command: "plan", text: "Map the restore paths before editing.", under: false }), "Plan", fromSource)}
+    ${C.cell(C.composer({ command: "operator", text: "Find the running session.", under: false }), "Operator", fromSource)}
+    ${C.cell(C.composer({ command: "orchestrator", text: "Split checkpoint and watcher work.", under: false }), "Orchestrator", fromSource)}
+    ${C.cell(C.composer({ command: "draft", text: "Verify a nested worktree.", send: { label: "Save draft", expanded: true }, under: false }), "Draft", fromSource)}
+    ${C.cell(C.composer({ ...workingModel, command: "goal", text: "Keep testing until the Windows restore passes.", send: { label: "Set goal", glyph: "circle-dot", expanded: true }, under: false }), "Goal", fromSource)}
+    ${C.cell(C.composer({ ...workingModel, command: "goal", send: { label: "Set goal", glyph: "circle-dot", expanded: true, enabled: false }, focused: true, caret: true, under: false }), "Goal · waiting for a condition", fromSource)}
+  </div>`)}
+
+  ${C.section("Toolbar and attachments", "", `<div class="cc-grid two">
+    ${C.cell(`<div style="display:flex;flex-wrap:wrap;gap:6px">${Object.keys(C.ACCESS).map(access => C.accessPill({ access })).join("")}</div>`, "Access pill variants", { cap: "ref-composer-access-menu-crop · permission names and marks" })}
+    ${C.cell(`<div style="display:flex;flex-wrap:wrap;gap:6px">${C.addPill()} ${C.addPill({ hover: true })} ${C.addPill({ open: true })} ${C.modelPill({ ...workingModel, fast: true })} ${C.modelPill({ ...workingModel, open: true })}</div>`, "Add and model trigger · idle / hover / open / fast", fromSource)}
+    ${C.cell(C.composer({ tray: C.attachmentTray({ files: [{ name: "native.log" }, { name: "screenshot.png", image: true, fill: "var(--pane)" }] }), send: { expanded: true }, under: false }), "Attachments only · Send", fromSource)}
+    ${C.cell(C.composer({ tray: C.attachmentTray({ attaching: true }), send: { enabled: false }, under: false }), "Attaching · Send disabled", fromSource)}
+    ${C.cell(C.composer({ drag: true, under: false }), "Drag overlay", fromSource)}
+    ${C.cell(C.composer({ tray: C.attachmentTray({ error: "Could not attach native.log" }), under: false }), "Attachment error", fromSource)}
+  </div>`)}
+
+  ${C.section("Completion popovers", "", `<div class="cc-grid">
+    ${C.cell(`<div class="completion-example">${C.completion({ rows: commandRows })}${C.composer({ ...workingModel, text: "/", caret: true, focused: true, under: { draft: true } })}</div>`, "Slash commands", capture("ref-composer-slash-crop"))}
+    ${C.cell(`<div class="completion-example">${C.completion({ title: "FILES & NOTES", rows: fileRows })}${C.composer({ ...workingModel, text: "@", caret: true, focused: true, under: { draft: true } })}</div>`, "Files and notes", capture("ref-composer-at-crop"))}
+  </div>`)}
+  <p class="kit-caption" lang="zh-CN">空会话、已开始会话、发送草稿和补全来自现有截图。运行态、窄输入框、行内模式和附件状态来自当前源码。模型、权限、工作区与分支的独立菜单见浮层组件。</p>
+`);
+
+</script>
+</body>
+</html>

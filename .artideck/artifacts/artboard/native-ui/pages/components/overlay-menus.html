@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en" data-appearance="dark">
+<head>
+<meta charset="utf-8">
+<title>Components · Popover and menu engine</title>
+<script type="application/json" data-ryugi-tweaks>
+{"version":1,"controls":{"mode":{"type":"enum","label":"Mode","section":"Theme","default":"dark","options":["dark","light"]},"palette":{"type":"enum","label":"Palette","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"harbor","label":"Harbor"},{"value":"moss","label":"Moss"},{"value":"ember","label":"Ember"},{"value":"orchid","label":"Orchid"},{"value":"tidepool","label":"Tidepool"},{"value":"dune","label":"Dune"},{"value":"rosewood","label":"Rosewood"},{"value":"glacier","label":"Glacier"},{"value":"arcade","label":"Arcade"},{"value":"ink","label":"Ink"}]},"accent":{"type":"enum","label":"Accent","section":"Theme","default":"default","options":[{"value":"default","label":"Default"},{"value":"blue","label":"Blue"},{"value":"violet","label":"Violet"},{"value":"pink","label":"Pink"},{"value":"red","label":"Red"},{"value":"orange","label":"Orange"},{"value":"green","label":"Green"},{"value":"custom","label":"Custom"}]},"accentCustom":{"type":"color","label":"Custom accent","section":"Theme","default":"#e47fa6","options":["#4da3f5","#8b5cf6","#ec4899","#ef4444","#f59e0b","#10b981","#e47fa6"]},"hue":{"type":"range","label":"Hue","section":"Theme","default":240,"min":0,"max":360,"step":1},"saturation":{"type":"range","label":"Saturation","section":"Theme","default":0,"min":0,"max":100,"step":1},"darkLightness":{"type":"range","label":"Dark lightness","section":"Theme","default":9,"min":0,"max":30,"step":1},"glass":{"type":"boolean","label":"Glass","section":"Glass","default":true},"sidebarOpacity":{"type":"range","label":"Sidebar opacity","section":"Glass","default":85,"min":15,"max":100,"step":1},"desktop":{"type":"color","label":"Desktop behind glass","section":"Glass","default":"#080808"},"redlines":{"type":"boolean","label":"Redlines","section":"Annotations","default":false},"sources":{"type":"boolean","label":"Sources","section":"Annotations","default":false}}}
+</script>
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="../kit/kit.css">
+<link rel="stylesheet" href="../kit/c/overlay.css">
+<script src="../kit/theme.js"></script>
+<script src="../kit/sprites.js"></script>
+<script src="../kit/kit.js"></script>
+<script src="../kit/c/overlay.js"></script>
+</head>
+<body class="kit-surface">
+<main id="board" class="kit-sheet"></main>
+<script>
+const O = kit.c.overlay;
+const src = (s) => `<span class="kit-src">${s}</span>`;
+const code = `<span class="ovb-code">from code, no capture yet</span>`;
+const cell = (html, title, note, s, fromCode) => `<div class="ovb-cell">${html}<div class="ovb-cap"><b>${title}</b>${note ? ` · ${note}` : ""}${s ? src(s) : ""}${fromCode ? code : ""}</div></div>`;
+
+// One sample per MenuStyle, as the app sizes it.
+function styles() {
+  return [
+    cell(O.menu({ style: "explorer", width: 228, items: [{ label: "Pin Tab", state: "active" }, "sep", { label: "Close Tab", shortcut: "Ctrl+W" }, { label: "Close All Tabs", shortcut: "Ctrl+Shift+W" }, "sep", { label: "Delete", danger: true }] }),
+      "Explorer", "rows 28 · gap 12 · 16/16 line · pad 4 · fit 160–228 · keyboard highlight", "popover.rs:1446"),
+    cell(O.menu({ style: "group", width: 240, items: [{ label: "Theme colors", icon: "palette", state: "hover" }, { label: "Background image", icon: "image-add" }, "sep", { label: "Delete group", icon: "trash" }] }),
+      "Group", "rows ≥32 · gap 10 · icons 14 at 55% · pad 8 · hover only", "popover.rs:1460", true),
+    cell(O.menu({ style: "switcher", width: 240, items: [{ label: "Switch worktree", icon: "folder-tree", value: "main", sub: true }, "sep", { label: "Switch project", icon: "folder", sub: true, state: "open" }, { label: "Settings", icon: "settings", shortcut: "Ctrl+," }] }),
+      "Switcher", "rows 32 r6 · open row 8% · separator mx 8 at 7%", "popover.rs:1466"),
+    cell(O.menu({ style: "composer", width: 250, items: [{ head: "Add to message" }, { label: "Upload file", icon: "file-add", desc: "Attach files or images", state: "hover" }, { label: "Draft", icon: "circle-dashed-hi", desc: "Save this message without starting the agent" }] }),
+      "Composer", "icon · title 19.5 · one-line hint 45% · pad 6 · hover 10%", "popover.rs:1484"),
+    cell(O.menu({ style: "access", width: 288, items: [{ label: "Supervised", icon: "hand", iconColor: "var(--perm-ask)", desc: "Ask before commands and file changes.", checked: true }, { label: "Auto", icon: "shield-check", iconColor: "var(--perm-auto)", desc: "An AI reviewer can approve or deny actions.", detail: "--permission-mode auto" }] }),
+      "Access", "medium 20px title · wrapping hint · checked row filled, no check · detail mono", "popover.rs:1484"),
+    cell(O.menu({ style: "settings", width: 250, items: [{ label: "Reasoning", value: "Low", sub: true }, { label: "Service Tier", value: "Standard", sub: true }, { label: "Model", valueImage: "codex", value: "GPT-6.2-Sol", sub: true, state: "active" }] }),
+      "Settings", "rows 36 · value at 55% (max 112, 144 with logo) · chevron 45%", "popover.rs:1477"),
+    cell(O.menu({ style: "git", width: 220, items: [{ label: "Commit", icon: "git-commit", state: "hover" }, { label: "Commit and push", icon: "arrow-up" }, "sep", { label: "Amend last commit", icon: "pencil-line", disabled: true }] }),
+      "Git", "12px rows 28 · hover 10% · disabled dims the row to 40% · separator mx 4", "popover.rs:1474", true),
+    cell(O.menu({ style: "filter", width: 228, items: [{ label: "Archived", state: "active" }, { head: "Time" }, { label: "All time", checked: true }, { label: "Today" }, { head: "Provider" }, { label: "Claude Code", image: "claude", checked: true }] }),
+      "Filter", "fixed 228 · rows 28 · max height 480", "popover.rs:1474"),
+    cell(O.recentModels({ rows: [{ name: "Opus 5.5", harness: "Claude Code", provider: "claude" }, { name: "GPT-6.2-Sol", harness: "Codex", provider: "codex", current: true }, { name: "Sonnet 5.5", harness: "Claude Code", provider: "claude" }] }),
+      "Recent", "rows 40 · title over harness · muted check", "popover.rs:1482", true),
+  ].join("");
+}
+
+// Every MenuItem kind and MenuAction field in one Explorer menu, then the rich (Composer / Access) fields.
+function kinds() {
+  const explorer = O.menu({ style: "explorer", width: 228, items: [
+    { search: "Search branches…", focused: true },
+    { head: "Header" },
+    { label: "Plain action" },
+    { label: "With icon", icon: "folder" },
+    { label: "With provider image", image: "claude" },
+    { label: "With value", value: "main" },
+    { label: "With shortcut", shortcut: "Ctrl+Shift+C" },
+    { label: "Checked", checked: true },
+    { label: "Toggle on", toggle: true },
+    { label: "Toggle off", toggle: false },
+    { label: "Submenu", sub: true },
+    { label: "Disabled", disabled: true },
+    "sep",
+    { label: "Danger", danger: true, shortcut: "⌫" },
+    { note: "A note: a footnote paragraph, like the access menu's busy note." },
+  ] });
+  const composer = O.menu({ style: "composer", width: 250, items: [
+    { label: "Orchestrator", icon: "share", iconColor: "rgba(244, 168, 255, 0.65)", badge: "v1", desc: "Plan and coordinate agent work" },
+    { label: "Plan mode", icon: "ai-idea", iconColor: "rgba(255, 223, 32, 0.8)", desc: "Review a plan before building", checked: true },
+    { label: "Operator", icon: "cursor-magic", iconColor: "rgba(116, 212, 255, 0.8)", desc: "Give this thread access to Monoptah", disabled: true },
+  ] });
+  const access = O.menu({ style: "access", width: 288, items: [
+    { label: "Full access", icon: "shield-off", iconColor: "var(--perm-full)", desc: "Allow commands, edits, and supported MCP confirmations in non-plan turns without prompts.", detail: "--dangerously-skip-permissions" },
+    { note: "Changes apply to the next turn." },
+  ] });
+  return cell(explorer, "Item kinds", "search field (44, bleeds over the padding) · header · actions · separator · note", "popover.rs:979") +
+    cell(composer, "Badge, checked and disabled rich rows", "badge pill hsla(295,100%,83%,.1) 9px · check-2 at the icon colour · disabled dims to 40%", "popover.rs:1676") +
+    cell(access, "Detail and note", "detail: mono 11/16 at 60% · note: 11/16 at 50%", "popover.rs:1656", true);
+}
+
+// Row states per style: idle, hover, keyboard highlight, disabled, danger, danger highlighted.
+function states() {
+  const list = (style, w) => O.menu({ style, width: w, fixed: true, items: [
+    { label: "Idle", icon: style === "filter" || style === "explorer" ? undefined : "folder" },
+    { label: "Hover", icon: style === "filter" || style === "explorer" ? undefined : "folder", state: "hover" },
+    { label: "Highlighted (keyboard)", icon: style === "filter" || style === "explorer" ? undefined : "folder", state: "active" },
+    { label: "Disabled", icon: style === "filter" || style === "explorer" ? undefined : "folder", disabled: true },
+    { label: "Danger", danger: true },
+    { label: "Danger hover", danger: true, state: "hover" },
+    { label: "Danger highlighted", danger: true, state: "active" },
+  ] });
+  return [
+    cell(list("explorer", 200), "Explorer", "hover 5% · highlight 10% · danger red-300 at 90%, fills red-500 15% / 20%", "popover.rs:1372"),
+    cell(list("switcher", 200), "Switcher", "hover = open = 8%; no keyboard highlight", "popover.rs:1377"),
+    cell(list("composer", 200), "Composer", "hover 10%; no keyboard highlight; disabled dims whole row", "popover.rs:1393"),
+    cell(list("git", 200), "Git", "hover 10%; disabled dims to 40%", "popover.rs:1393"),
+  ].join("");
+}
+
+function submenus() {
+  const parent = O.menu({ style: "explorer", width: 228, items: [
+    { label: "Rename", shortcut: "F2" },
+    { label: "Copy session ID", sub: true },
+    { label: "Remind me", sub: true, state: "open" },
+    "sep",
+    { label: "Archive" },
+  ] });
+  const child = O.presets.remindSubmenu({ hover: "tonight" });
+  const flyParent = O.menu({ style: "switcher", width: 240, items: [{ label: "Switch worktree", icon: "folder-tree", value: "main", sub: true }, "sep", { label: "Switch project", icon: "folder", sub: true, state: "open" }, { label: "Settings", icon: "settings", shortcut: "Ctrl+," }] });
+  const flyout = O.pop(`<div class="ov" style="display:flex;flex-direction:column"><div class="ov-git-search" style="height:44px;gap:10px">${kit.icon("search", 16, { style: "color:rgba(var(--ink),1)" })}${O.input({ placeholder: "Search projects", focused: true, size: 13, phA: 0.35 })}</div><div style="padding:6px;display:flex;flex-direction:column">${["monoptah|~/dev/monoptah", "dino-rogue|~/dev/dino-rogue", "line-lab|~/dev/line-lab"].map((r, i) => { const [n, p] = r.split("|"); return `<div style="height:36px;padding:0 10px;display:flex;align-items:center;gap:10px;border-radius:8px;${i === 0 ? "background:rgba(var(--ink),.1);" : "color:rgba(var(--ink),.75)"}">${kit.icon("folder", 16)}<span style="flex:1;font-size:13px">${n}</span><span style="font-size:11px;color:rgba(var(--ink),.4)">${p}</span></div>`; }).join("")}</div></div>`, { w: 286, pad: 0, src: "pickers.rs:1570 ProjectPicker", spec: "flyout 286 · rows 36" });
+  return cell(`<div class="ovb-row" style="align-items:flex-start">${parent}<div style="margin-top:68px">${child}</div></div>`, "Submenu", "opens beside its row, 4px from the card edge (SUBMENU_GAP); its rows are Explorer, checks use “check”", "popover.rs:287") +
+    cell(`<div class="ovb-row" style="align-items:flex-start">${flyParent}<div style="margin-top:42px">${flyout}</div></div>`, "Flyout", "a whole view (project picker, model list, worktrees) in the submenu slot", "popover.rs:852", true);
+}
+
+function surfaces() {
+  const m = () => O.presets.titleTab({});
+  return `<div class="ovb-pair">
+    <div class="ovb-wall" style="padding:26px 30px;height:330px" data-kit-mode="dark">${cell(m(), "Dark: glass", "content 2% over a 24px backdrop blur, 10% rule, two-layer shadow 0 20 25 −5 / 0 8 10 −6 black 10%", "popover.rs:545")}</div>
+    <div class="ovb-wall" style="padding:26px 30px;height:330px" data-kit-mode="light">${cell(m(), "Light: opaque", "floating_fill() (inset pane, lightness ≥ 99.5%) instead of the blur", "theme.rs:388")}</div>
+  </div>`;
+}
+
+kit.mount("#board", () => `
+  <header class="kit-sheet-head"><h1 class="kit-h1">Popover and menu engine</h1><span class="kit-meta">popover.rs · Popover, Menu, MenuStyle, MenuItem · 1:1</span></header>
+  <section class="ovb-sec"><h2 class="kit-h2">MenuStyle: one menu per style</h2><div class="ovb-grid">${styles()}</div></section>
+  <section class="ovb-sec"><h2 class="kit-h2">MenuItem kinds and MenuAction fields</h2><div class="ovb-grid">${kinds()}</div></section>
+  <section class="ovb-sec"><h2 class="kit-h2">Row states</h2><div class="ovb-grid">${states()}</div></section>
+  <section class="ovb-sec"><h2 class="kit-h2">Submenus and flyouts</h2><div class="ovb-grid">${submenus()}</div></section>
+  <section class="ovb-sec"><h2 class="kit-h2">Surface: glass (dark) and opaque (light) over a wallpaper</h2>${surfaces()}</section>
+  <p class="kit-caption" lang="zh-CN"><b>弹出层与菜单引擎。</b>popover.rs 的 Popover 卡片（圆角 12、10% 描边、双层阴影；暗色为 2% 墨色叠 24px 背景模糊，亮色为不透明 floating_fill）和 Menu 的九种 MenuStyle：行高、间距、图标尺寸、悬停/键盘高亮/选中/禁用/危险等状态都按 Menu::row 的分支画出。菜单打开时第一项自动成为键盘高亮（Explorer、Access、Settings、Filter、Recent 才显示高亮），所以截图里右键菜单第一行总是亮的。对照截图：ref-ctx-title-tab、ref-ctx-title-tab-hover-delete、ref-composer-add-menu-hover、ref-composer-access-menu、ref-sidebar-more-menu、ref-sidebar-filter-menu、ref-sidebar-project-menu、ref-ctx-sidebar-session-remind-submenu。标“from code”的样式（Group、Git、Recent、细节行、Flyout 的项目选择器）还没有截图，只按代码绘制。实测差异：截图里暗色菜单底色约 #161616，按代码 2% 墨色叠 #151515 应为 #191919，差 3 级，Windows 模糊合成略暗所致。</p>`);
+</script>
+</body>
+</html>
