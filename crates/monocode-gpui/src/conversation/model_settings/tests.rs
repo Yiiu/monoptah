@@ -198,11 +198,34 @@ fn model_picker_effort_drag_persists_and_reset_restores_the_model_default(cx: &m
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     open_picker(window, visual, "composer-model", claude_models());
     let slider = visual.debug_bounds("model-picker-effort-slider").unwrap();
+    let label_centers = [
+        "model-picker-effort-slider-label-0",
+        "model-picker-effort-slider-label-1",
+        "model-picker-effort-slider-label-2",
+    ]
+    .map(|selector| visual.debug_bounds(selector).unwrap().center().x);
+    let stop_centers = [
+        "model-picker-effort-slider-stop-0",
+        "model-picker-effort-slider-stop-1",
+        "model-picker-effort-slider-stop-2",
+    ]
+    .map(|selector| visual.debug_bounds(selector).unwrap().center().x);
+    for (label, stop) in label_centers.into_iter().zip(stop_centers) {
+        assert!((label - stop).abs() < px(1.));
+    }
+    let thumb = visual
+        .debug_bounds("model-picker-effort-slider-thumb")
+        .unwrap();
+    assert!((thumb.center().x - stop_centers[1]).abs() < px(1.));
     let end = point(slider.right() - px(2.), slider.center().y);
     visual.simulate_mouse_down(slider.center(), MouseButton::Left, Default::default());
     visual.simulate_mouse_move(end, MouseButton::Left, Default::default());
     visual.simulate_mouse_up(end, MouseButton::Left, Default::default());
     visual.run_until_parked();
+    let thumb = visual
+        .debug_bounds("model-picker-effort-slider-thumb")
+        .unwrap();
+    assert!((thumb.center().x - stop_centers[2]).abs() < px(1.));
     let (summary, store) = window
         .update(visual, |view, _, _| {
             assert_eq!(view.settings.effort.as_deref(), Some("max"));

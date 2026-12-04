@@ -1512,9 +1512,19 @@ impl ModelList {
                         shortcut_text.filter(|_| show_shortcuts || highlighted),
                         |d, text| {
                             d.child(
-                                crate::search::keycap(text)
+                                div()
                                     .debug_selector(move || format!("model-shortcut-{index}"))
-                                    .flex_shrink_0(),
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .h(px(16.))
+                                    .px_1()
+                                    .rounded(px(4.))
+                                    .bg(content(0.055))
+                                    .text_size(px(10.))
+                                    .text_color(content(0.55))
+                                    .child(text),
                             )
                         },
                     ),

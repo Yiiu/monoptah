@@ -33,10 +33,11 @@ impl EffortSlider {
         is_default: bool,
         on_select: impl Fn(&usize, &mut Window, &mut App) + 'static,
     ) -> Div {
-        const INSET: f32 = 10.;
-        let last = labels.len().saturating_sub(1);
+        let steps = labels.len().max(1);
+        let last = steps - 1;
         let index = index.min(last);
-        let fraction = |step: usize| step as f32 / last.max(1) as f32;
+        // Labels occupy equal-width cells. The rail and pointer use those same cells.
+        let center = |step: usize| (step as f32 + 0.5) / steps as f32;
         let selected = labels.get(index).cloned().unwrap_or_default();
         let value = if is_default {
             format!("Default ({selected})").into()
@@ -47,9 +48,9 @@ impl EffortSlider {
             let track = self.track.clone();
             move |x: Pixels| {
                 let bounds = track.get()?;
-                let width = (bounds.size.width - px(INSET * 2.)).max(px(1.));
-                let ratio = ((x - bounds.origin.x - px(INSET)) / width).clamp(0., 1.);
-                Some((ratio * last as f32).round() as usize)
+                let width = bounds.size.width.max(px(1.));
+                let ratio = ((x - bounds.origin.x) / width).clamp(0., 1.);
+                Some(((ratio * steps as f32) as usize).min(last))
             }
         };
         let select = Rc::new(on_select);
@@ -110,54 +111,54 @@ impl EffortSlider {
                     .child(
                         div()
                             .absolute()
-                            .left_0()
-                            .right_0()
-                            .top(px(6.))
-                            .h(px(12.))
+                            .left(relative(center(0)))
+                            .right(relative(center(0)))
+                            .top(px(8.))
+                            .h(px(8.))
                             .rounded_full()
-                            .overflow_hidden()
-                            .bg(content(0.15))
+                            .bg(content(0.12))
                             .child(
                                 div()
                                     .h_full()
-                                    .w(relative(fraction(index)))
-                                    .bg(accent_color()),
+                                    .w(relative(index as f32 / last.max(1) as f32))
+                                    .rounded_full()
+                                    .bg(if is_default {
+                                        content(0.22)
+                                    } else {
+                                        accent_color()
+                                    }),
                             ),
                     )
+                    .child(div().absolute().left_0().right_0().top(px(12.)).children(
+                        (0..labels.len()).map(|step| {
+                            div()
+                                .absolute()
+                                .debug_selector(move || format!("{id}-stop-{step}"))
+                                .left(relative(center(step)))
+                                .ml(px(-1.5))
+                                .top(px(-1.5))
+                                .size(px(3.))
+                                .rounded_full()
+                                .bg(content(if step <= index { 0.45 } else { 0.27 }))
+                        }),
+                    ))
                     .child(
-                        div()
-                            .absolute()
-                            .left(px(INSET))
-                            .right(px(INSET))
-                            .top(px(12.))
-                            .children((0..labels.len()).map(|step| {
-                                div()
-                                    .absolute()
-                                    .left(relative(fraction(step)))
-                                    .ml(px(-2.))
-                                    .top(px(-2.))
-                                    .size(px(4.))
-                                    .rounded_full()
-                                    .bg(content(if step <= index { 0.45 } else { 0.25 }))
-                            })),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(INSET))
-                            .right(px(INSET))
-                            .top(px(2.))
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left(relative(fraction(index)))
-                                    .ml(px(-10.))
-                                    .size(px(20.))
-                                    .rounded_full()
-                                    .border_1()
-                                    .border_color(floating_fill())
-                                    .bg(content(0.95)),
-                            ),
+                        div().absolute().left_0().right_0().top(px(3.)).child(
+                            div()
+                                .absolute()
+                                .debug_selector(move || format!("{id}-thumb"))
+                                .left(relative(center(index)))
+                                .ml(px(-9.))
+                                .size(px(18.))
+                                .rounded_full()
+                                .border_2()
+                                .border_color(if is_default {
+                                    content(0.48)
+                                } else {
+                                    accent_color()
+                                })
+                                .bg(floating_fill()),
+                        ),
                     )
                     .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                         window.focus(&focus, cx);
@@ -182,9 +183,14 @@ impl EffortSlider {
                         cx.stop_propagation();
                     }),
             )
-            .child(div().flex().justify_between().text_size(px(10.)).children(
+            .child(div().flex().text_size(px(10.)).children(
                 labels.iter().cloned().enumerate().map(|(step, name)| {
                     div()
+                        .debug_selector(move || format!("{id}-label-{step}"))
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_center()
                         .text_color(if step == index {
                             content(0.9)
                         } else {
