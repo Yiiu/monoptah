@@ -1,0 +1,4 @@
+{"file": ".trellis/tasks/12-04-overhaul-agents/research/code-paths.md", "reason": "Where each requirement lands, to verify the diff covers every place"}
+{"file": ".trellis/spec/core/persistence-and-compat.md", "reason": "Check saved-session compatibility of the new fields"}
+{"file": ".trellis/spec/native/testing.md", "reason": "Check tests are Linux-portable and run with the native-dev profile"}
+{"file": ".trellis/spec/native/component-guidelines.md", "reason": "Check colours and row patterns against the app's conventions"}

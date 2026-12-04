@@ -1,0 +1,9 @@
+{"file": ".trellis/tasks/12-04-overhaul-hooks/research/hook-frames-and-code-paths.md", "reason": "Claude hook frame format and the current Native code paths with file:line"}
+{"file": ".trellis/spec/native/index.md", "reason": "GPUI crate rules, native-dev profile and quality commands"}
+{"file": ".trellis/spec/native/component-guidelines.md", "reason": "New transcript rows, tooltips, icons and the settings sub-row"}
+{"file": ".trellis/spec/native/state-and-async.md", "reason": "New preference and the live timer clock"}
+{"file": ".trellis/spec/native/testing.md", "reason": "Linux-portable GPUI tests and fixtures"}
+{"file": ".trellis/spec/core/index.md", "reason": "monocode-core ownership and checklist"}
+{"file": ".trellis/spec/core/persistence-and-compat.md", "reason": "Desktop block format must stay readable by older Native and the Tauri app"}
+{"file": ".trellis/spec/core/processes-and-platforms.md", "reason": "Probing the Claude binary for --include-hook-events"}
+{"file": ".trellis/spec/core/testing.md", "reason": "Core unit tests with recorded frames"}

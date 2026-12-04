@@ -1,0 +1,6 @@
+{"file": ".trellis/spec/native/index.md", "reason": "Native layer rules, quality-check commands, native-dev profile"}
+{"file": ".trellis/spec/native/component-guidelines.md", "reason": "Actions and keybindings: Workspace context, modifier choice, keymap command() mapping; overlays and focus"}
+{"file": ".trellis/spec/native/state-and-async.md", "reason": "Adding the collapse_hint_seen preference and view state"}
+{"file": ".trellis/spec/native/testing.md", "reason": "gpui::test patterns, reduce motion, secondary- keystrokes, Windows gotchas and filtered test commands"}
+{"file": ".trellis/tasks/12-04-overhaul-scroll/research/code-map.md", "reason": "Exact code paths: list, blocks, motion-loop anchor bug, Escape chain, keys, outline, context menu"}
+{"file": ".trellis/tasks/12-04-session-overhaul/prd.md", "reason": "Parent task map, ordering with the other overhaul children, cross-child acceptance"}

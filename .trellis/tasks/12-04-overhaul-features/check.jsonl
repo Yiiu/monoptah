@@ -1,0 +1,15 @@
+{"file": ".trellis/tasks/12-04-overhaul-features/research/code-map.md", "reason": "File and line map of every code path this task touches"}
+{"file": ".trellis/tasks/12-04-overhaul-features/prd.md", "reason": "Requirements R1-R7 and acceptance criteria"}
+{"file": ".trellis/tasks/12-04-overhaul-features/design.md", "reason": "Per-milestone design: data flow, protocol, persistence, risks"}
+{"file": ".trellis/tasks/12-04-session-overhaul/prd.md", "reason": "Parent task map, ordering and cross-child acceptance"}
+{"file": ".trellis/spec/native/index.md", "reason": "Native crate rules and which spec to read for which change"}
+{"file": ".trellis/spec/native/component-guidelines.md", "reason": "Menus, dialogs, popovers, buttons, icons, keybindings"}
+{"file": ".trellis/spec/native/state-and-async.md", "reason": "Preferences, persisted values, background work, provider calls"}
+{"file": ".trellis/spec/native/directory-structure.md", "reason": "Core vs GPUI placement of new modules"}
+{"file": ".trellis/spec/native/testing.md", "reason": "GPUI test rules, Linux portability"}
+{"file": ".trellis/spec/core/index.md", "reason": "monocode-core rules"}
+{"file": ".trellis/spec/core/persistence-and-compat.md", "reason": "Store changes: fork_session, set_session_surface, rewind snapshots, old-build compatibility"}
+{"file": ".trellis/spec/core/processes-and-platforms.md", "reason": "Provider processes, Windows/POSIX command quoting"}
+{"file": ".trellis/spec/core/error-handling.md", "reason": "Error messages and recoverable failures for fork/rewind"}
+{"file": ".trellis/spec/core/testing.md", "reason": "Core test conventions and fixtures"}
+{"file": ".trellis/tasks/12-04-overhaul-features/implement.md", "reason": "Milestone checklists, tests and validation commands to verify against"}
