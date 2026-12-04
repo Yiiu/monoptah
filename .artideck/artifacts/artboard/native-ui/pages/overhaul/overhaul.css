@@ -15,7 +15,8 @@
 .ov-marks [data-new]::after {
   content: "";
   position: absolute;
-  inset: -3px -6px;
+  /* No vertical overhang: the mark must never sit over the row above or below. */
+  inset: 0 -6px;
   border: 1.5px dashed var(--ov-new);
   border-radius: 8px;
   pointer-events: none;
@@ -23,7 +24,7 @@
 .ov-marks [data-new]:not([data-new=""])::before {
   content: attr(data-new);
   position: absolute;
-  top: -10px;
+  top: -6px;
   right: -6px;
   z-index: 2;
   padding: 0 5px;

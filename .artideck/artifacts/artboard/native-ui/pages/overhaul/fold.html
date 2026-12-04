@@ -62,11 +62,24 @@
   }
 
   const ask = "q1：只优化 Native，q4：a 应该全部处理完了，我想完善 bcd，q5：a，其他按你推荐";
-  const r1 = md.p("已记录第一轮的决定：只做 Native；hook 在对话流里显示成紧凑的一行；放开改，冲突合并时处理……", { gap: 12 });
+  const r1 = md.p("已记录第一轮的决定：只做 Native；hook 在对话流里显示成紧凑的一行；可以放开改，和上游冲突的地方合并时再处理。三个调研代理已经派出去了，回来后我再问第二轮。", { gap: 12 });
   const r2 = md.p("第二轮问题。三个调研代理都已回来，本地盘点也完成了。", { gap: 12 }) +
     md.p(`<strong>❓ Q7 — Q4 里的“可靠性已完成”和 Trellis 记录对不上</strong>`, { gap: 16 }) +
-    md.p(`下面这些任务还开着：${md.code("stop-always-recovers")}、${md.code("native-turn-lifecycle")}……`, { gap: 8 });
-  const r3 = md.p(`<strong>❓ Q13 — 核实后的剩余差异</strong>`, { gap: 12 }) + md.p("ExitPlanMode 计划卡片、复制 resume 命令、导入 App 外的会话……", { gap: 8 });
+    md.p("下面这些任务还开着：", { gap: 8 }) +
+    md.list([
+      `${md.code("stop-always-recovers")}：Stop 之后会话能否恢复，还差 Windows 上的验证`,
+      `${md.code("native-turn-lifecycle")}：代理进程退出时结束这一轮，已合并，任务还没归档`,
+      `${md.code("windows-wire-drop")}：管道断开时卡住，修复在 PR 里等 review`,
+    ]) +
+    md.p("它们算“已完成”，还是放进这次一起收尾？", { gap: 8 });
+  const r3 = md.p(`<strong>❓ Q13 — 核实后的剩余差异</strong>`, { gap: 12 }) +
+    md.p("和 t3code、Orca 对比后，Native 还缺这三项：", { gap: 8 }) +
+    md.list([
+      "ExitPlanMode 计划卡片：现在计划只是一段普通回复，没有批准按钮",
+      "复制 resume 命令：会话菜单里拿不到 <code>claude --resume</code> 命令",
+      "导入 App 外的会话：终端里跑的会话在全局搜索里找不到",
+    ]) +
+    md.p("这三项都做，还是先做前两项？", { gap: 8 });
   const r4 = md.p("还在等你回答 Q7–Q13。", { gap: 12 });
 
   const bar = (k, n, pct, c) => `<span class="k">${k}</span><span class="b"><i style="width:${pct}%;background:${c}"></i></span><span class="v">${n}</span>`;
@@ -128,7 +141,7 @@
         col(
           md.p("好，按这 10 行来做。", { gap: 4 }) + gap(16) +
           O.isNew(`<div class="fd-log">${showAll(bubble(log, { clamp: true }), 40)}</div>`) +
-          md.p("断言说明收起后块标题跑到了视口上方 412px……", { gap: 12 }),
+          md.p("断言说明收起后块标题跑到了视口上方 412px：收起时没有把滚动位置拉回到块标题。", { gap: 12 }),
           "超过时显示前 8 行 + “Show all 40 lines”；日志用等宽字体") }),
   };
 
