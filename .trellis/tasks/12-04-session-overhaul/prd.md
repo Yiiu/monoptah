@@ -16,7 +16,8 @@ what changes and which code the current behaviour comes from.
 | `12-04-overhaul-scroll` | 3 长内容收起 (`overhaul-scroll`) | scroll-sticky, -collapsed, -keys |
 | `12-04-overhaul-agents` | 4 Subagent 与 Agent Team (`overhaul-agents`) | agents-running, -settled |
 | `12-04-overhaul-features` | 5 功能补齐 (`overhaul-features`) | features-rewind-hover, -rewind-dialog, -plan, -menu, -density, -context |
-| `12-04-overhaul-panel` | 6 右侧面板整合 (`overhaul-panel`) | panel-anatomy, -agents, -agent, -team, -events, -review, -import |
+| `12-04-overhaul-panel` | 6 右侧面板整合 (`overhaul-panel`) | panel-anatomy, -agents, -agent, -team, -events, -review (not -import) |
+| `12-05-overhaul-session-import` | 6 右侧面板整合 (`overhaul-panel`) | panel-import (split from overhaul-panel M5, 2026-12-05) |
 
 Each child is planned, built, reviewed and merged on its own (its own PR).
 

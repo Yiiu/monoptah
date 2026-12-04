@@ -24,7 +24,8 @@
     "12-04-overhaul-scroll",
     "12-04-overhaul-agents",
     "12-04-overhaul-features",
-    "12-04-overhaul-panel"
+    "12-04-overhaul-panel",
+    "12-05-overhaul-session-import"
   ],
   "parent": null,
   "relatedFiles": [],

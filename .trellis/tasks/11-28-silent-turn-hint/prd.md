@@ -1,5 +1,7 @@
 # Tell the user when a turn goes silent after the reply started
 
+> **Absorbed by `12-04-overhaul-fold`** (user, 2026-12-05). Build the long-silence notice there, from its approved board `fold-silent`; archive this task in that PR.
+
 Parent: `11-28-windows-stuck-turns`. `design.md` and `implement.md` are written before
 `task.py start`.
 

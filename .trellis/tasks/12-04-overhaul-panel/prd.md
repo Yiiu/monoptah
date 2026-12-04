@@ -138,6 +138,12 @@ Requirements are recorded here so the split task starts from them:
   rollout → transcript importer, multi-account config-dir scanning and a background index, which
   is a separate body of core work with its own risks (privacy, file locking, performance).
 
+## Decisions (user, 2026-12-05: "都按你推荐")
+
+- M5 (external sessions in global search) is its own child task `12-05-overhaul-session-import`; it is out of this task.
+- Diff comments are built in the review pane's diff (`review.rs` / `diff_view.rs`), not in the right panel's Changes list (open question 3).
+- All other open questions below take their recommended default.
+
 ## Open questions (recommended default in bold)
 
 1. Where does the Events setting live? Page 1's settings board puts raw events under a

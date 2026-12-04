@@ -126,6 +126,11 @@ This requirement replaces task `11-28-silent-turn-hint` (see Open question Q1).
       fold-user (dark theme); differences listed in the PR.
 - [ ] AC13 `cargo fmt`, filtered clippy and the related tests pass in one pass; CI green.
 
+## Decisions (user, 2026-12-05: "都按你推荐")
+
+- This task absorbs `11-28-silent-turn-hint` (Q1). When the long-silence requirement lands, archive that task in the same PR.
+- All other open questions below take their recommended default.
+
 ## Open questions (default applies unless the user decides otherwise)
 
 - **Q1 Silence hint ownership.** Default: this task delivers `11-28-silent-turn-hint`'s

@@ -264,6 +264,11 @@ decision to that key so a process launched without the flag is not reused once s
 - Rollback: revert the PR; saved `nativeHook` blocks then read as plain system text (the older
   behaviour in §6).
 
+## Decisions (user, 2026-12-05: "都按你推荐")
+
+- Tool hooks attach to the latest tool call with the matching tool name (open question 3). Accepted limitation: with parallel calls of the same tool a result can land on the wrong row; note it in the PR.
+- All other open questions in §11 take their recommended default.
+
 ## 11. Open questions (recommended defaults are what this design implements)
 
 1. **Command names from settings files (R6).** Frames carry no command. Default: resolve from the

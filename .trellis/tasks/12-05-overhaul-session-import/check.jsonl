@@ -1,0 +1,5 @@
+{"file": ".trellis/tasks/12-05-overhaul-session-import/research/code-map.md", "reason": "Verify the change touches the paths the plan names"}
+{"file": ".trellis/spec/core/persistence-and-compat.md", "reason": "Imported sessions and cache files must not break older builds"}
+{"file": ".trellis/spec/core/testing.md", "reason": "Fixtures are fake, tests are portable"}
+{"file": ".trellis/spec/native/component-guidelines.md", "reason": "Theme tokens, keybindings and focus in the search panel"}
+{"file": ".trellis/spec/native/testing.md", "reason": "GPUI tests Linux-portable with secondary- keys"}

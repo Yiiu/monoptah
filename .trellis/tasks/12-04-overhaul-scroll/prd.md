@@ -94,6 +94,10 @@ Parent: `12-04-session-overhaul`. Code facts: `research/code-map.md`.
   the block-kind table in design.md §2.
 - Changing the outline rail's look.
 
+## Decisions (user, 2026-12-05: "都按你推荐")
+
+- All open questions below take their recommended default.
+
 ## Open questions (recommended defaults are what the plan builds)
 
 1. Nested open blocks (work fold containing an open tool group): show only the innermost

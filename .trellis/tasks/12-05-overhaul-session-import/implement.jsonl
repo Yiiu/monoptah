@@ -1,0 +1,11 @@
+{"file": ".trellis/tasks/12-05-overhaul-session-import/research/code-map.md", "reason": "Claude and Codex session locations, store, decoder, search and index code paths with file:line"}
+{"file": ".trellis/tasks/12-04-overhaul-features/design.md", "reason": "M2 Copy resume command: the resume_command builder this task reuses (or builds identically)"}
+{"file": ".trellis/spec/core/index.md", "reason": "monocode-core ownership and pre-change checklist"}
+{"file": ".trellis/spec/core/directory-structure.md", "reason": "Where the new external_sessions module and provider/replay go"}
+{"file": ".trellis/spec/core/processes-and-platforms.md", "reason": "Spawning codex app-server and Windows paths"}
+{"file": ".trellis/spec/core/persistence-and-compat.md", "reason": "Imported rows and the new search cache must stay readable and disposable"}
+{"file": ".trellis/spec/core/testing.md", "reason": "Core tests with recorded jsonl fixtures and fake content"}
+{"file": ".trellis/spec/native/index.md", "reason": "GPUI crate rules, native-dev profile and quality commands"}
+{"file": ".trellis/spec/native/component-guidelines.md", "reason": "Search section, running label, footer hints, keybinding"}
+{"file": ".trellis/spec/native/state-and-async.md", "reason": "Background listing, indexing and import tasks with cancellation"}
+{"file": ".trellis/spec/native/testing.md", "reason": "Linux-portable GPUI search tests"}
