@@ -572,7 +572,8 @@ impl Conversation {
                         content(opacity)
                     }
                 };
-                setting_button("model-picker-fast".into(), on)
+                setting_button_base("model-picker-fast".into())
+                    .text_color(if on { accent_color() } else { content(0.65) })
                     .bg(tint(if on { 0.18 } else { 0. }))
                     .hover(|s| s.bg(tint(if on { 0.24 } else { 0.08 })))
                     .focus_visible(|s| s.bg(tint(if on { 0.28 } else { 0.12 })))
@@ -715,6 +716,22 @@ impl Conversation {
 }
 
 fn setting_button(id: SharedString, selected: bool) -> Stateful<Div> {
+    setting_button_base(id)
+        .text_color(if selected {
+            accent_color()
+        } else {
+            content(0.65)
+        })
+        .bg(if selected {
+            accent_color().opacity(0.12)
+        } else {
+            content(0.06)
+        })
+        .hover(|s| s.bg(content(0.12)))
+        .focus_visible(|s| s.bg(content(0.12)).text_color(content(1.)))
+}
+
+fn setting_button_base(id: SharedString) -> Stateful<Div> {
     div()
         .id(id.clone())
         .debug_selector(move || id.to_string())
@@ -728,18 +745,6 @@ fn setting_button(id: SharedString, selected: bool) -> Stateful<Div> {
         .px(px(6.))
         .h(px(24.))
         .rounded_md()
-        .text_color(if selected {
-            accent_color()
-        } else {
-            content(0.65)
-        })
-        .bg(if selected {
-            accent_color().opacity(0.12)
-        } else {
-            content(0.06)
-        })
-        .hover(|s| s.bg(content(0.12)))
-        .focus_visible(|s| s.bg(content(0.12)).text_color(content(1.)))
 }
 
 fn toggled(on: bool) -> Toggled {

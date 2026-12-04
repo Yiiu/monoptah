@@ -351,7 +351,10 @@ mod tests {
         });
         let visual = &mut VisualTestContext::from_window(window.into(), cx);
         let thumb = |visual: &mut VisualTestContext| {
-            visual.refresh().unwrap();
+            visual.update(|window, cx| {
+                window.simulate_next_frame(cx);
+                window.draw(cx).clear(cx);
+            });
             visual.debug_bounds("effort-thumb").unwrap().center().x
         };
         let start = thumb(visual);
@@ -362,7 +365,11 @@ mod tests {
 
         visual.executor().advance_clock(EFFORT_TRANSITION / 4);
         let moving = thumb(visual);
-        assert!(moving > start && moving < middle.x);
+        assert!(
+            moving > start && moving < middle.x,
+            "{start} → {moving} → {}",
+            middle.x
+        );
         visual.simulate_keystrokes("right");
         assert_eq!(window.read_with(visual, |view, _| view.index).unwrap(), 2);
         assert_eq!(thumb(visual), moving);
