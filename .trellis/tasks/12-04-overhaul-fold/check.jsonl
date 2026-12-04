@@ -1,0 +1,4 @@
+{"file": ".trellis/tasks/12-04-overhaul-fold/research/code-map.md", "reason": "Code locations and wire shapes to check the change against"}
+{"file": ".trellis/spec/native/testing.md", "reason": "Test portability and one-pass validation rules"}
+{"file": ".trellis/spec/core/persistence-and-compat.md", "reason": "Old builds must still open sessions with wake rows"}
+{"file": ".trellis/spec/native/component-guidelines.md", "reason": "Visual conventions for the divider, notices and output block"}

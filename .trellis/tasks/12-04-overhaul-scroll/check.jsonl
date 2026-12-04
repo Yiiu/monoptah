@@ -1,0 +1,3 @@
+{"file": ".trellis/spec/native/component-guidelines.md", "reason": "Check bindings are scoped to Workspace, rebindable via keymap command(), overlays follow existing patterns"}
+{"file": ".trellis/spec/native/testing.md", "reason": "Check tests are Linux-portable (no cmd- keystrokes, no macOS assumptions) and use reduce motion correctly"}
+{"file": ".trellis/tasks/12-04-overhaul-scroll/research/code-map.md", "reason": "Verify the motion-loop re-anchor fix and Escape ordering against the cited code"}

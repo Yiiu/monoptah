@@ -1,0 +1,8 @@
+{"file": ".trellis/tasks/12-04-overhaul-fold/research/code-map.md", "reason": "Wire shapes of wakes, api_retry and local_command_output, and every code location this task touches"}
+{"file": ".trellis/spec/native/index.md", "reason": "Native crate rules, which spec to read for which change"}
+{"file": ".trellis/spec/native/state-and-async.md", "reason": "Provider turns, runtime updates, timers and persisted state"}
+{"file": ".trellis/spec/native/component-guidelines.md", "reason": "Theme tokens, icons, tooltip and transcript row conventions for the new rows"}
+{"file": ".trellis/spec/native/testing.md", "reason": "gpui::test patterns, clock control, Linux portability, filtered runs"}
+{"file": ".trellis/spec/core/persistence-and-compat.md", "reason": "Saved-session compatibility for the new interjection field and command-output role"}
+{"file": ".trellis/spec/core/testing.md", "reason": "Core provider tests with recorded frames"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Event flows CLI frame -> core event -> runtime row -> GPUI body"}

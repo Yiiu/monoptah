@@ -1,0 +1,7 @@
+{"file": ".trellis/spec/native/index.md", "reason": "Native app layer rules, quality commands, pre-development checklist"}
+{"file": ".trellis/spec/native/directory-structure.md", "reason": "Core vs GPUI split for raw_log, agents data and new panes"}
+{"file": ".trellis/spec/native/component-guidelines.md", "reason": "New panes, tab strip, menu item, icons, colours"}
+{"file": ".trellis/spec/native/state-and-async.md", "reason": "Per-session panel state, preference, timer-driven refresh, provider control requests"}
+{"file": ".trellis/spec/native/testing.md", "reason": "Linux-portable GPUI tests and Windows test gotchas"}
+{"file": ".trellis/tasks/12-04-overhaul-panel/research/code-map.md", "reason": "Cited code paths for the right panel, comments, search and raw frames"}
+{"file": ".trellis/tasks/12-04-session-overhaul/prd.md", "reason": "Parent task map, ordering and cross-child acceptance"}

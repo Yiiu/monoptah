@@ -1,0 +1,8 @@
+{"file": ".trellis/tasks/12-04-overhaul-agents/research/code-paths.md", "reason": "Subagent frame handling, AgentRun data, row renderer, fold pinning and status strip with file:line references"}
+{"file": ".trellis/spec/native/index.md", "reason": "Native build profile, aliases and pre-development checklist"}
+{"file": ".trellis/spec/native/component-guidelines.md", "reason": "Row, colour and icon rules for the new timer and step/report line"}
+{"file": ".trellis/spec/native/state-and-async.md", "reason": "Live timer ticking and transcript view state (live task ids, caches)"}
+{"file": ".trellis/spec/native/testing.md", "reason": "Linux-portable GPUI tests"}
+{"file": ".trellis/spec/core/index.md", "reason": "Core layer rules for the AgentRun changes"}
+{"file": ".trellis/spec/core/persistence-and-compat.md", "reason": "New AgentRun fields must stay readable by old builds and old rows"}
+{"file": ".trellis/spec/core/testing.md", "reason": "Core provider tests with recorded frames"}
