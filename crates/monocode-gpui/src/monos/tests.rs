@@ -7464,8 +7464,14 @@ fn pick_each_dropdown_value(busy: bool, cx: &mut TestAppContext) {
     // Model
     click(visual, "mono-settings-model");
     assert!(modal_state(&s, visual).1, "the model list opens");
-    let star = visual.debug_bounds("model-star-1").expect("model-b's row");
-    let press = gpui::point(star.left() - px(120.), star.center().y);
+    let row = visual
+        .debug_bounds("model-option-1")
+        .expect("model-b's row");
+    let tab = visual
+        .debug_bounds("model-tab-codex")
+        .expect("Codex provider tab");
+    assert!(tab.bottom() < row.top(), "provider tabs sit above the list");
+    let press = gpui::point(row.right() - px(140.), row.center().y);
     assert!(
         !dialog.contains(&press),
         "the model row must lie outside the dialog: {press:?} against {dialog:?}"
@@ -7505,11 +7511,10 @@ fn a_refused_model_switch_says_so_in_a_toast_above_the_settings(cx: &mut TestApp
     visual.run_until_parked();
     visual.refresh().unwrap();
     click(visual, "mono-settings-model");
-    let star = visual.debug_bounds("model-star-1").expect("model-b's row");
-    visual.simulate_click(
-        gpui::point(star.left() - px(120.), star.center().y),
-        Default::default(),
-    );
+    let row = visual
+        .debug_bounds("model-option-1")
+        .expect("model-b's row");
+    visual.simulate_click(row.center(), Default::default());
     visual.run_until_parked();
     visual.refresh().unwrap();
     let (open, _, error) = modal_state(&s, visual);

@@ -144,7 +144,7 @@ pub(crate) struct Automations {
     models: Option<Entity<ModelList>>,
     model_controls: Vec<monocode_core::catalog::ModelControl>,
     project_picker: Option<Entity<ProjectPicker>>,
-    picker_subscription: Option<Subscription>,
+    picker_subscriptions: Vec<Subscription>,
     project_anchor: AnchorSlot,
     model_anchor: AnchorSlot,
     trigger_anchor: AnchorSlot,
@@ -203,7 +203,7 @@ impl Automations {
             models: None,
             model_controls: Vec::new(),
             project_picker: None,
-            picker_subscription: None,
+            picker_subscriptions: Vec::new(),
             project_anchor: AnchorSlot::default(),
             model_anchor: AnchorSlot::default(),
             trigger_anchor: AnchorSlot::default(),
@@ -806,7 +806,7 @@ impl Automations {
                 cx,
             )
         });
-        self.picker_subscription = Some(cx.subscribe_in(
+        let picked = cx.subscribe_in(
             &picker,
             window,
             |this, _, picked: &ModelPicked, window, cx| {
@@ -833,7 +833,18 @@ impl Automations {
                 window.focus(&this.focus, cx);
                 cx.notify();
             },
-        ));
+        );
+        let dismissed = cx.subscribe_in(
+            &picker,
+            window,
+            |this, _, _: &crate::pickers::ModelListDismissed, window, cx| {
+                this.models = None;
+                this.choice = None;
+                window.focus(&this.focus, cx);
+                cx.notify();
+            },
+        );
+        self.picker_subscriptions = vec![picked, dismissed];
         window.focus(&picker.read(cx).search_focus(cx), cx);
         self.models = Some(picker);
         self.choice = None;
@@ -848,7 +859,7 @@ impl Automations {
             ProjectPicker::new(&self.projects, &editor.draft.cwd, cx)
                 .appearance(self.appearances.clone())
         });
-        self.picker_subscription = Some(cx.subscribe_in(
+        let picked = cx.subscribe_in(
             &picker,
             window,
             |this, _, picked: &ProjectPicked, window, cx| {
@@ -872,7 +883,8 @@ impl Automations {
                 window.focus(&this.focus, cx);
                 cx.notify();
             },
-        ));
+        );
+        self.picker_subscriptions = vec![picked];
         window.focus(&picker.read(cx).search_focus(cx), cx);
         self.project_picker = Some(picker);
         self.choice = None;
@@ -1204,15 +1216,16 @@ impl Render for Automations {
                     "automation-model-picker",
                     Anchor::Slot(self.model_anchor.clone()),
                 )
-                .width(340.)
-                .on_dismiss(move |_, cx| {
+                .width(ModelList::WIDTH)
+                .on_dismiss(move |window, cx| {
                     let _ = weak.update(cx, |this, cx| {
                         this.models = None;
+                        window.focus(&this.focus, cx);
                         cx.notify();
                     });
                 })
                 .child(self.render_model_settings(cx))
-                .child(div().h(px(440.)).child(picker.clone())),
+                .child(picker.clone()),
             );
         }
         if let Some(picker) = &self.project_picker {
@@ -1327,6 +1340,56 @@ mod tests {
             })
             .unwrap();
         assert!(filter(cx).3.is_empty());
+    }
+
+    #[gpui::test]
+    fn automation_model_picker_uses_top_tabs_and_closes_after_picking(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::shell::bind_keys(cx);
+            cx.set_reduce_motion(true);
+            cx.set_global(crate::settings::Preferences {
+                favorite_models: vec![crate::settings::ModelChoice {
+                    provider: "claude".into(),
+                    model: Some("sonnet".into()),
+                }],
+                ..Default::default()
+            });
+        });
+        let service = Arc::new(Mutex::new(Service::open(Path::new(":memory:")).unwrap()));
+        let window = cx
+            .update(|cx| {
+                cx.open_window(WindowOptions::default(), |_, cx| {
+                    cx.new(|cx| Automations::new(service, "/repo".into(), vec![], cx))
+                })
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |this, _, cx| {
+                this.begin(None, cx);
+                this.editor.as_mut().unwrap().draft.harness = "claude".into();
+            })
+            .unwrap();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.refresh().unwrap();
+        let trigger = visual.debug_bounds("automation-model").unwrap();
+        visual.simulate_click(trigger.center(), Default::default());
+        visual.refresh().unwrap();
+        let tab = visual.debug_bounds("model-tab-favorites").unwrap();
+        let list = visual.debug_bounds("model-list").unwrap();
+        assert!(
+            tab.bottom() < list.top(),
+            "provider tabs sit above the list"
+        );
+        visual.simulate_click(tab.center(), Default::default());
+        visual.refresh().unwrap();
+        visual.simulate_keystrokes("secondary-1");
+        window
+            .read_with(visual, |this, _| {
+                assert_eq!(this.editor.as_ref().unwrap().draft.model, "sonnet");
+                assert!(this.models.is_none());
+            })
+            .unwrap();
     }
 
     #[test]

@@ -340,6 +340,23 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("tab", FocusNext, context),
         KeyBinding::new("shift-tab", FocusPrevious, context),
     ]);
+    let model_list = Some("ModelList");
+    cx.bind_keys((1..=9).map(|row| {
+        KeyBinding::new(
+            &format!("{modifier}-{row}"),
+            crate::pickers::PickModelRow(row),
+            model_list,
+        )
+    }));
+    cx.bind_keys([
+        KeyBinding::new("ctrl-tab", crate::pickers::NextModelTab, model_list),
+        KeyBinding::new(
+            "ctrl-shift-tab",
+            crate::pickers::PreviousModelTab,
+            model_list,
+        ),
+        KeyBinding::new("escape", crate::pickers::DismissModelList, model_list),
+    ]);
     #[cfg(target_os = "macos")]
     cx.bind_keys([KeyBinding::new("cmd-l", FocusPrompt, context)]);
 }

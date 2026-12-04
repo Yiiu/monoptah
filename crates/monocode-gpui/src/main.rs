@@ -41,6 +41,7 @@ mod drawer;
 mod editor_analysis;
 mod editor_scrollbar;
 mod editor_syntax;
+mod effort_slider;
 mod emoji_library;
 mod explorer;
 mod file_editor;

@@ -3,9 +3,10 @@
 //! keeps its draft across a dismiss, and opens its pickers below the toolbar
 //! so the prompt never moves.
 use crate::{
+    effort_slider::EffortSlider,
     git_picker::{GitPicker, Mode as GitMode, Picked as GitPicked},
     input::{self, Command, Input},
-    pickers::{ModelList, ModelPicked, model_display_name, model_name},
+    pickers::{ModelList, ModelListDismissed, ModelPicked, model_display_name, model_name},
     popover::{Anchor, AnchorSlot, Side, popover},
     theme::*,
 };
@@ -26,6 +27,8 @@ pub(crate) const INITIAL_HEIGHT: f32 = 128.;
 /// Down from the top of the screen's work area, like Spotlight.
 pub(crate) const TOP_FRACTION: f32 = 0.22;
 const MAX_HEIGHT: f32 = 520.;
+// Leave room for the fixed eight-row model list and the shared effort footer.
+const MAX_MODEL_HEIGHT: f32 = 620.;
 /// Must match the window's corners so the blur and border share one outline.
 const RADIUS: f32 = 16.;
 /// Tallest the prompt grows before it scrolls.
@@ -221,10 +224,9 @@ pub(crate) struct QuickComposer {
     motion_picker: Option<Picker>,
     motion: Option<(std::time::Instant, f32)>,
     plus: AnchorSlot,
-    effort_track: AnchorSlot,
-    effort_drag: bool,
+    effort_slider: Option<EffortSlider>,
     _subscriptions: Vec<Subscription>,
-    picker_events: Option<Subscription>,
+    picker_events: Vec<Subscription>,
 }
 impl EventEmitter<Launch> for QuickComposer {}
 impl QuickComposer {
@@ -288,10 +290,9 @@ impl QuickComposer {
             motion_picker: None,
             motion: None,
             plus: AnchorSlot::default(),
-            effort_track: AnchorSlot::default(),
-            effort_drag: false,
+            effort_slider: None,
             _subscriptions: subscriptions,
-            picker_events: None,
+            picker_events: Vec::new(),
         };
         this.apply_choice(choice, cx);
         this
@@ -505,8 +506,8 @@ impl QuickComposer {
         self.picker = None;
         self.models = None;
         self.git_picker = None;
-        self.picker_events = None;
-        self.effort_drag = false;
+        self.picker_events.clear();
+        self.effort_slider = None;
     }
     fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_picker_state(cx);
@@ -536,27 +537,29 @@ impl QuickComposer {
                 let profile = crate::accounts::get(cx)
                     .map(|a| a.read(cx).selected(self.kind, &self.cwd))
                     .unwrap_or_default();
-                let hidden = cx
-                    .global::<crate::settings::Preferences>()
-                    .hidden_for(&self.cwd);
                 let list = cx.new(|cx| {
                     ModelList::new_for(self.kind, self.model.clone(), &self.cwd, profile, cx)
-                        .hide_providers(hidden)
-                        .quick(cx)
                 });
-                self.picker_events =
-                    Some(
-                        cx.subscribe_in(&list, window, |this, _, picked: &ModelPicked, _, cx| {
-                            // As Tauri's selector: picking keeps it open, so the
-                            // effort beneath can follow the new model.
+                self.picker_events = vec![
+                    cx.subscribe_in(
+                        &list,
+                        window,
+                        |this, list, picked: &ModelPicked, window, cx| {
+                            // Keep the selector open so the effort follows the new model.
                             this.set_model(picked.0, picked.1.clone(), cx);
-                            if let Some(list) = this.models.clone() {
-                                let (kind, model) = (this.kind, this.model.clone());
-                                list.update(cx, |list, cx| list.set_current(kind, model, cx));
-                            }
+                            let (kind, model) = (this.kind, this.model.clone());
+                            list.update(cx, |list, cx| list.set_current(kind, model, cx));
+                            window.focus(&list.read(cx).search_focus(cx), cx);
                             cx.notify();
-                        }),
-                    );
+                        },
+                    ),
+                    cx.subscribe_in(
+                        &list,
+                        window,
+                        |this, _, _: &ModelListDismissed, window, cx| this.close_picker(window, cx),
+                    ),
+                ];
+                self.effort_slider = Some(EffortSlider::new(cx.focus_handle()));
                 window.focus(&list.read(cx).search_focus(cx), cx);
                 self.models = Some(list);
             }
@@ -587,7 +590,7 @@ impl QuickComposer {
                         picker
                     }
                 });
-                self.picker_events = Some(cx.subscribe_in(
+                self.picker_events.push(cx.subscribe_in(
                     &picker_view,
                     window,
                     |this, _, picked: &GitPicked, window, cx| {
@@ -878,7 +881,7 @@ impl QuickComposer {
         if height <= 0. {
             return;
         }
-        let height = height.clamp(1., MAX_HEIGHT);
+        let height = height.max(1.);
         #[cfg(all(target_os = "macos", not(test)))]
         crate::traffic_lights::fit_height(window, cx, height as f64);
         #[cfg(any(not(target_os = "macos"), test))]
@@ -1244,6 +1247,7 @@ impl QuickComposer {
                     self.picker == Some(Picker::Model),
                     0.7,
                 )
+                .debug_selector(|| "quick-model".into())
                 .max_w(px(WIDTH * 0.4))
                 .px_2()
                 .py_1()
@@ -1642,7 +1646,7 @@ impl QuickComposer {
             .into_any_element()
     }
     /// QuickModelSelector.tsx's footer: fast mode, the effort, and a reset.
-    fn effort(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn effort(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let model = self
             .models
             .as_ref()?
@@ -1652,37 +1656,23 @@ impl QuickComposer {
         if model.efforts.is_empty() {
             return None;
         }
-        let count = model.efforts.len();
-        let selected = self
-            .effort
-            .clone()
-            .filter(|e| model.efforts.contains(e))
-            .or(model.default_effort.clone())
-            .unwrap_or_else(|| model.efforts[0].clone());
+        let effort = self.effort.as_ref().filter(|e| model.efforts.contains(e));
+        let selected = effort
+            .or(model.default_effort.as_ref())
+            .unwrap_or(&model.efforts[0]);
         let index = model
             .efforts
             .iter()
-            .position(|e| *e == selected)
+            .position(|e| e == selected)
             .unwrap_or(0);
-        let fraction = index as f32 / (count.max(2) - 1) as f32;
+        let labels: Vec<SharedString> = model
+            .efforts
+            .iter()
+            .map(|e| effort_name(e).into())
+            .collect();
+        let effort_label = labels[index].clone();
         let fast = self.fast;
-        let efforts = model.efforts.clone();
-        let track = self.effort_track.clone();
-        let pick = move |this: &mut Self, x: gpui::Pixels, cx: &mut Context<Self>| {
-            let Some(bounds) = track.get() else {
-                return;
-            };
-            let inset = px(10.);
-            let width = (bounds.size.width - inset * 2.).max(px(1.));
-            let ratio = ((x - bounds.origin.x - inset) / width).clamp(0., 1.);
-            let ix = (ratio * (efforts.len() - 1) as f32).round() as usize;
-            if let Some(effort) = efforts.get(ix) {
-                this.effort = Some(effort.clone());
-                cx.notify();
-            }
-        };
-        let pick_down = pick.clone();
-        let effort_label: SharedString = effort_name(&selected).into();
+        let slider = self.effort_slider.as_ref()?;
         Some(
             div()
                 .flex_shrink_0()
@@ -1703,6 +1693,7 @@ impl QuickComposer {
                             d.child(
                                 div()
                                     .id("quick-fast")
+                                    .debug_selector(|| "quick-fast".into())
                                     .role(Role::Button)
                                     .aria_label("Fast mode")
                                     .aria_toggled(if fast {
@@ -1716,10 +1707,13 @@ impl QuickComposer {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .when(fast, |d| d.bg(amber(0.2)).hover(|s| s.bg(amber(0.3))))
+                                    .when(fast, |d| {
+                                        d.bg(warning_color().opacity(0.2))
+                                            .hover(|s| s.bg(warning_color().opacity(0.3)))
+                                    })
                                     .when(!fast, |d| d.hover(|s| s.bg(content(0.08))))
                                     .child(icon("zap", 16.).text_color(if fast {
-                                        amber(1.)
+                                        warning_color()
                                     } else {
                                         content(0.4)
                                     }))
@@ -1742,6 +1736,7 @@ impl QuickComposer {
                         .child(
                             div()
                                 .id("quick-effort-reset")
+                                .debug_selector(|| "quick-effort-reset".into())
                                 .role(Role::Button)
                                 .aria_label("Reset to saved defaults")
                                 .group("quick-effort-reset")
@@ -1767,118 +1762,41 @@ impl QuickComposer {
                                 })),
                         ),
                 )
-                .child(
-                    div()
-                        .id("quick-effort")
-                        .role(Role::Slider)
-                        .aria_label(if self.kind == Kind::Codex {
-                            "Reasoning"
-                        } else {
-                            "Effort"
-                        })
-                        .aria_value(effort_label)
-                        .relative()
-                        .h(px(24.))
-                        .cursor_pointer()
-                        .child(self.effort_track.probe())
-                        .child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .right_0()
-                                .top(px(6.))
-                                .h(px(12.))
-                                .rounded_full()
-                                .overflow_hidden()
-                                .bg(content(0.15))
-                                .child(
-                                    div()
-                                        .h_full()
-                                        .w(gpui::relative(fraction))
-                                        .bg(accent_color()),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .absolute()
-                                .left(px(10.))
-                                .right(px(10.))
-                                .top(px(12.))
-                                .children((0..count).map(|ix| {
-                                    div()
-                                        .absolute()
-                                        .left(gpui::relative(ix as f32 / (count.max(2) - 1) as f32))
-                                        .ml(px(-2.))
-                                        .top(px(-2.))
-                                        .size(px(4.))
-                                        .rounded_full()
-                                        .bg(if ix <= index {
-                                            white(0.45)
-                                        } else {
-                                            content(0.25)
-                                        })
-                                })),
-                        )
-                        .child(
-                            div()
-                                .absolute()
-                                .left(px(10.))
-                                .right(px(10.))
-                                .top(px(2.))
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .left(gpui::relative(fraction))
-                                        .ml(px(-10.))
-                                        .size(px(20.))
-                                        .rounded_full()
-                                        .border_1()
-                                        .border_color(black(0.05))
-                                        .bg(white(1.))
-                                        .shadow(vec![gpui::BoxShadow {
-                                            color: black(0.2),
-                                            offset: gpui::point(px(0.), px(1.)),
-                                            blur_radius: px(4.),
-                                            spread_radius: px(0.),
-                                            inset: false,
-                                        }]),
-                                ),
-                        )
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                                this.effort_drag = true;
-                                pick_down(this, event.position.x, cx);
-                            }),
-                        ),
-                )
-                .on_mouse_move(
-                    cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
-                        if this.effort_drag {
-                            if event.pressed_button == Some(MouseButton::Left) {
-                                pick(this, event.position.x, cx);
-                            } else {
-                                this.effort_drag = false;
-                            }
-                        }
+                .child(slider.render(
+                    "quick-effort",
+                    if self.kind == Kind::Codex {
+                        "Reasoning"
+                    } else {
+                        "Effort"
+                    },
+                    &labels,
+                    index,
+                    effort.is_none(),
+                    cx.listener(move |this, index: &usize, _, cx| {
+                        this.effort = Some(model.efforts[*index].clone());
+                        cx.notify();
                     }),
-                )
-                .on_mouse_up(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, _| this.effort_drag = false),
-                )
+                ))
                 .into_any_element(),
         )
     }
 }
 impl Render for QuickComposer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let picker = self.picker;
+        let max_height = if picker == Some(Picker::Model) {
+            window.display(cx).map_or(MAX_MODEL_HEIGHT, |display| {
+                let available = display.visible_bounds().bottom() - window.bounds().top();
+                f32::from(available).clamp(INITIAL_HEIGHT, MAX_MODEL_HEIGHT)
+            })
+        } else {
+            MAX_HEIGHT
+        };
         let (height, fade, held) = self.picker_motion(window, cx);
-        self.fit(height, window, cx);
+        self.fit(height.min(max_height), window, cx);
         if !cx.has_active_drag() {
             self.dragging = false;
         }
-        let picker = self.picker;
         let warning = !self.attachments.is_empty() && !self.attachments_supported();
         let fill = if is_light() {
             floating_fill().opacity(0.8)
@@ -1958,6 +1876,7 @@ impl Render for QuickComposer {
                 // The window is exactly this card, so the native shadow and
                 // blur follow its rounded outline.
                 div()
+                    .id("quick-composer-card")
                     .relative()
                     .w_full()
                     .flex()
@@ -1969,7 +1888,10 @@ impl Render for QuickComposer {
                     .bg(fill)
                     // Mid-tween the card clips its full-height contents, so the
                     // lists are revealed rather than squeezed.
-                    .when(held, |d| d.h(px(height)))
+                    .when(held, |d| d.h(px(height.min(max_height))))
+                    .when(!held && picker == Some(Picker::Model) && height > max_height, |d| {
+                        d.h(px(max_height)).overflow_y_scroll()
+                    })
                     .child(
                 div()
                     .relative()
@@ -2082,13 +2004,15 @@ impl Render for QuickComposer {
                         Some(Picker::Model) => {
                             let effort = self.effort(cx);
                             d.children(self.models.clone().map(|list| {
-                                div()
+                                ModelList::action_scope(&list)
+                                    .flex()
+                                    .flex_col()
                                     .flex_shrink_0()
                                     .border_t_1()
                                     .border_color(content(0.08))
                                     .child(list)
+                                    .children(effort)
                             }))
-                            .children(effort)
                         }
                         _ => d,
                     })),
@@ -2270,6 +2194,101 @@ mod tests {
                 })
                 .unwrap();
         }
+    }
+
+    #[gpui::test]
+    fn model_picker_keeps_the_effort_slider_interactive_after_a_pick(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let window = open(cx);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let trigger = visual
+            .debug_bounds("quick-model")
+            .expect("quick model trigger");
+        visual.simulate_click(trigger.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |view, window, cx| {
+                let list = view.models.as_ref().expect("open model list");
+                assert!(list.read(cx).search_focus(cx).is_focused(window));
+                let model = |id: &str, default| monocode_core::catalog::Model {
+                    id: id.into(),
+                    name: id.into(),
+                    alias_target: None,
+                    efforts: vec!["low".into(), "medium".into(), "high".into()],
+                    default_effort: Some("medium".into()),
+                    fast: true,
+                    thinking: false,
+                    default,
+                    tiers: Vec::new(),
+                    controls: Vec::new(),
+                };
+                list.update(cx, |list, cx| {
+                    list.insert_test_catalog(
+                        Kind::Codex,
+                        vec![model("gpt-5.4", true), model("gpt-5.5", false)],
+                        cx,
+                    );
+                });
+            })
+            .unwrap();
+        visual.run_until_parked();
+        let tab = visual.debug_bounds("model-tab-codex").expect("Codex tab");
+        let row = visual
+            .debug_bounds("model-option-2")
+            .expect("second named Codex model");
+        assert!(tab.bottom() < row.top());
+        visual.simulate_click(row.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |view, _, _| {
+                assert_eq!(view.model.as_deref(), Some("gpt-5.5"));
+                assert!(view.picker == Some(Picker::Model));
+            })
+            .unwrap();
+
+        let track = visual.debug_bounds("quick-effort").expect("effort slider");
+        let read_effort = |visual: &mut gpui::VisualTestContext| {
+            window
+                .update(visual, |view, _, _| view.effort.clone())
+                .unwrap()
+        };
+        visual.simulate_click(track.center(), Default::default());
+        visual.run_until_parked();
+        assert_eq!(read_effort(visual).as_deref(), Some("medium"));
+        visual.simulate_keystrokes("right");
+        assert_eq!(read_effort(visual).as_deref(), Some("high"));
+        let start = gpui::point(track.left() + px(1.), track.center().y);
+        let end = gpui::point(track.right() - px(1.), track.bottom() + px(2.));
+        visual.simulate_mouse_down(start, MouseButton::Left, Default::default());
+        visual.run_until_parked();
+        assert_eq!(read_effort(visual).as_deref(), Some("low"));
+        visual.simulate_mouse_move(end, MouseButton::Left, Default::default());
+        visual.run_until_parked();
+        assert_eq!(read_effort(visual).as_deref(), Some("high"));
+        visual.simulate_mouse_up(end, MouseButton::Left, Default::default());
+        let fast = visual.debug_bounds("quick-fast").expect("Fast toggle");
+        visual.simulate_click(fast.center(), Default::default());
+        visual.run_until_parked();
+        assert!(window.update(visual, |view, _, _| view.fast).unwrap());
+        let reset = visual
+            .debug_bounds("quick-effort-reset")
+            .expect("reset effort");
+        visual.simulate_click(reset.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |view, _, _| {
+                assert!(view.effort.is_none());
+                assert!(!view.fast);
+            })
+            .unwrap();
+
+        visual.simulate_keystrokes("escape");
+        window
+            .update(visual, |view, window, cx| {
+                assert!(view.picker.is_none());
+                assert!(view.input.focus_handle(cx).is_focused(window));
+            })
+            .unwrap();
     }
 
     #[gpui::test]

@@ -25,6 +25,7 @@ mod goal_tests;
 mod history;
 mod mobile;
 mod mobile_pending_send;
+mod model_settings;
 mod mono;
 mod notifications;
 mod question_api;
@@ -139,7 +140,6 @@ enum ComposerMenu {
     /// A setting of the cloud panel above the composer.
     CloudField(cloud_target::CloudField),
     Add,
-    Model,
     /// ModelPicker's recent models, on right-click or `App: Switch Model`.
     Recent,
     Access,
@@ -488,6 +488,7 @@ impl Conversation {
     }
     pub(crate) fn archive_shortcut_blocked(&self, cx: &gpui::App) -> bool {
         self.menu.is_some()
+            || self.mono_ui.models.is_some()
             || self.response_menu.is_some()
             || self.git_picker.is_some()
             || self.cloud_picker.is_some()
@@ -2958,6 +2959,7 @@ impl Conversation {
                 "thinking" => {
                     self.settings.thinking = Some(!self.settings.thinking.unwrap_or(false))
                 }
+                "reset-model-settings" => self.reset_model_settings(),
                 "goal" if self.goal_available() => {
                     self.toggle_goal(cx);
                     return;
@@ -2979,21 +2981,21 @@ impl Conversation {
         // Session only: new sessions start from Settings → Agents.
         self.settings.effort = (!effort.is_empty()).then(|| effort.to_owned());
     }
+    fn configured_effort(&self) -> Option<&str> {
+        self.settings.effort.as_deref().or_else(|| {
+            [
+                "effort",
+                "reasoning",
+                "reasoningEffort",
+                "reasoning_effort",
+                "variant",
+            ]
+            .into_iter()
+            .find_map(|key| self.settings.model_settings.get(key).map(String::as_str))
+        })
+    }
     fn selected_effort(&self) -> Option<&str> {
-        self.settings
-            .effort
-            .as_deref()
-            .or_else(|| {
-                [
-                    "effort",
-                    "reasoning",
-                    "reasoningEffort",
-                    "reasoning_effort",
-                    "variant",
-                ]
-                .into_iter()
-                .find_map(|key| self.settings.model_settings.get(key).map(String::as_str))
-            })
+        self.configured_effort()
             .or_else(|| self.model_info().and_then(|m| m.default_effort.as_deref()))
             .or_else(|| {
                 self.model_info()
@@ -3034,18 +3036,7 @@ impl Conversation {
     /// Combined ModelPicker trigger; beside mode renders these as separate pills.
     fn trigger_effort_label(&self) -> Option<SharedString> {
         if let Some(model) = self.model_info() {
-            if let Some(control) = model.controls.iter().find(|control| {
-                !model_control_toggle(control)
-                    && matches!(
-                        control.id.as_str(),
-                        "effort"
-                            | "reasoning"
-                            | "reasoningEffort"
-                            | "reasoning_effort"
-                            | "thinking"
-                            | "variant"
-                    )
-            }) {
+            if let Some(control) = model_settings::trigger_effort_control(model) {
                 let selected = self
                     .settings
                     .model_settings
@@ -3227,7 +3218,7 @@ impl Conversation {
         match kind {
             ComposerMenu::CloudField(field) => &self.cloud_anchors[field.index()],
             ComposerMenu::Add => &self.add_anchor,
-            ComposerMenu::Model | ComposerMenu::Recent => &self.model_anchor,
+            ComposerMenu::Recent => &self.model_anchor,
             ComposerMenu::Access => &self.access_anchor,
             ComposerMenu::Account => &self.account_anchor,
             ComposerMenu::Workspace => &self.workspace_anchor,
@@ -3245,15 +3236,7 @@ impl Conversation {
         cx.notify();
     }
     fn toggle_menu(&mut self, kind: ComposerMenu, window: &mut Window, cx: &mut Context<Self>) {
-        if kind == ComposerMenu::Model
-            && cx
-                .try_global::<crate::settings::Preferences>()
-                .is_some_and(|p| p.model_controls == "beside")
-        {
-            self.toggle_mono_models(window, cx);
-            return;
-        }
-        self.mono_ui.models = None;
+        self.close_model_picker(window, cx);
         if self.menu.as_ref().is_some_and(|open| open.kind == kind) {
             self.close_menu(window, cx);
             return;
@@ -3462,61 +3445,6 @@ impl Conversation {
                 250.,
                 MenuStyle::Composer,
             ),
-            // ModelPicker: a "Model" row whose flyout lists the models.
-            ComposerMenu::Model => {
-                let list = cx.new(|cx| {
-                    let hidden = cx
-                        .try_global::<crate::settings::Preferences>()
-                        .map(|p| p.hidden_for(&self.summary.cwd))
-                        .unwrap_or_default();
-                    ModelList::new_for(
-                        provider,
-                        self.model.clone(),
-                        &self.summary.cwd,
-                        self.settings.account.clone(),
-                        cx,
-                    )
-                    .hide_providers(hidden)
-                    .allow_provider_switch(!self.is_cloud_session())
-                });
-                events.push(cx.subscribe_in(
-                    &list,
-                    window,
-                    |this, _, picked: &ModelPicked, window, cx| {
-                        if this.apply_model_pick(picked, cx) {
-                            this.close_menu(window, cx);
-                        }
-                    },
-                ));
-                let focus = list.read(cx).search_focus(cx);
-                let mut items = if cx
-                    .try_global::<crate::settings::Preferences>()
-                    .is_none_or(|p| p.model_controls != "beside")
-                {
-                    self.mono_model_options()
-                } else {
-                    Vec::new()
-                };
-                items.push(
-                    MenuAction::new("model", "Model")
-                        .value_image(provider.id())
-                        .value(self.model_info().map_or_else(
-                            || model_name(provider, self.model.as_deref()),
-                            |model| model_display_name(provider, &model.id, &model.name),
-                        ))
-                        .flyout(Flyout {
-                            view: list.into(),
-                            width: 310.,
-                            padding: 0.,
-                            height: Some(442.),
-                            max_height: None,
-                            focus: Some(focus),
-                            surface: None,
-                        })
-                        .into(),
-                );
-                ("Model and settings", items, 250., MenuStyle::Settings)
-            }
             ComposerMenu::Recent => (
                 "Recently used models",
                 self.recent_model_items(cx),
@@ -3530,19 +3458,13 @@ impl Conversation {
             ComposerMenu::Setting(ix) => self.mono_setting_menu(ix),
         }
     }
-    /// The model trigger: the composer's model menu.
     #[cfg(test)]
     pub(crate) fn toggle_model_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.mono.is_some() {
-            self.toggle_mono_models(window, cx);
-            return;
-        }
-        self.toggle_menu(ComposerMenu::Model, window, cx);
+        self.toggle_model_picker(window, cx);
     }
     /// `App: Switch Model` (Cmd+.): toggles the recent models, as ModelPicker's
     /// hotkey does.
     pub(crate) fn toggle_recent_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.mono_ui.models = None;
         self.toggle_menu(ComposerMenu::Recent, window, cx);
     }
     /// Right-clicking the model trigger opens the recent models over any menu.
@@ -3635,6 +3557,9 @@ impl Conversation {
         }
         if self.menu.is_some() {
             self.close_menu(window, cx);
+            return true;
+        }
+        if self.close_model_setting(window, cx) || self.close_model_picker(window, cx) {
             return true;
         }
         self.dismiss_visible_approval(cx)
@@ -3998,6 +3923,7 @@ impl Conversation {
                                             .gap_1()
                                             .child(
                                                 tool_pill("composer-model", "Model")
+                                                    .debug_selector(|| "composer-model".into())
                                                     .min_w_0()
                                                     .max_w(px(220.))
                                                     .flex_shrink(1.)
@@ -4014,16 +3940,11 @@ impl Conversation {
                                                     ))
                                                     .child(self.model_anchor.probe())
                                                     .aria_expanded(
-                                                        self.menu_is(ComposerMenu::Model)
-                                                            || self.menu_is(ComposerMenu::Recent)
+                                                        self.menu_is(ComposerMenu::Recent)
                                                             || self.mono_ui.models.is_some(),
                                                     )
                                                     .on_click(cx.listener(|this, _, window, cx| {
-                                                        this.toggle_menu(
-                                                            ComposerMenu::Model,
-                                                            window,
-                                                            cx,
-                                                        )
+                                                        this.toggle_model_picker(window, cx)
                                                     }))
                                                     .on_mouse_down(
                                                         MouseButton::Right,
@@ -5892,37 +5813,47 @@ mod menu_tests {
     }
 
     #[gpui::test]
-    fn model_menu_picks_by_keyboard_and_returns_focus(cx: &mut TestAppContext) {
+    fn model_picker_opens_from_the_pill_and_keeps_the_pick_until_escape(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_reduce_motion(true);
+            crate::shell::bind_keys(cx);
+        });
         let window = conversation(cx);
-        open(window, ComposerMenu::Model, cx);
-        assert!(
-            !input_focused(window, cx),
-            "the menu takes focus while open"
-        );
-        // Open the Model row's flyout, which focuses its search field with
-        // Default highlighted, then take the first catalog model.
-        cx.simulate_keystrokes(window.into(), "right down enter");
-        cx.run_until_parked();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let pill = visual.debug_bounds("composer-model").unwrap();
+        visual.simulate_click(pill.center(), Default::default());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("model-tab-claude").is_some());
+        let list = visual.debug_bounds("model-picker").unwrap();
+        assert!(list.bottom() <= pill.top());
         window
-            .update(cx, |c, _, _| {
-                assert!(c.menu.is_none());
+            .update(visual, |c, w, cx| {
+                assert!(c.model_picker_search_focused(w, cx));
+                assert!(c.menu.is_none(), "the pill opened the list directly");
+            })
+            .unwrap();
+
+        // Default is highlighted first, then the first Claude model.
+        visual.simulate_keystrokes("down enter");
+        visual.run_until_parked();
+        window
+            .update(visual, |c, w, cx| {
+                assert!(c.model_picker_search_focused(w, cx));
                 assert_eq!(c.model.as_deref(), Some("sonnet"));
-                // The pill drops the catalog's "Claude " prefix, as React's does.
                 assert_eq!(c.model_label(), "Sonnet");
             })
             .unwrap();
-        assert!(input_focused(window, cx));
 
-        open(window, ComposerMenu::Model, cx);
-        cx.simulate_keystrokes(window.into(), "escape");
-        cx.run_until_parked();
+        visual.simulate_keystrokes("escape");
+        visual.run_until_parked();
         window
-            .update(cx, |c, _, _| {
-                assert!(c.menu.is_none());
+            .update(visual, |c, w, cx| {
+                assert!(c.mono_ui.models.is_none());
+                assert!(c.input.focus_handle(cx).is_focused(w));
                 assert_eq!(c.model.as_deref(), Some("sonnet"));
             })
             .unwrap();
-        assert!(input_focused(window, cx));
+        assert!(visual.debug_bounds("model-picker").is_none());
     }
 
     #[gpui::test]

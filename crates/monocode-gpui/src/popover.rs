@@ -877,8 +877,6 @@ pub(crate) struct MenuAction {
     pub icon_artwork: Option<&'static str>,
     pub image: Option<&'static str>,
     pub icon_color: Option<Hsla>,
-    /// A provider logo shown with `value`, as the model row's harness icon.
-    pub value_image: Option<&'static str>,
     pub value: Option<SharedString>,
     pub badge: Option<SharedString>,
     pub disabled: bool,
@@ -930,10 +928,6 @@ impl MenuAction {
     }
     pub(crate) fn value(mut self, text: impl Into<SharedString>) -> Self {
         self.value = Some(text.into());
-        self
-    }
-    pub(crate) fn value_image(mut self, provider: &'static str) -> Self {
-        self.value_image = Some(provider);
         self
     }
     pub(crate) fn badge(mut self, text: impl Into<SharedString>) -> Self {
@@ -1514,18 +1508,10 @@ impl Menu {
                 d.child(match style {
                     MenuStyle::Settings => div()
                         .flex_shrink_0()
-                        .max_w(px(if action.value_image.is_some() {
-                            144.
-                        } else {
-                            112.
-                        }))
+                        .max_w(px(112.))
                         .flex()
                         .items_center()
-                        .gap_1()
                         .text_color(content(0.55))
-                        .when_some(action.value_image, |d, provider| {
-                            d.child(provider_icon(provider, 14.))
-                        })
                         .child(div().min_w_0().truncate().child(value)),
                     _ => div()
                         .flex_shrink_0()
