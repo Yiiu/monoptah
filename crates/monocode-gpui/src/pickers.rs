@@ -418,10 +418,17 @@ mod model_label_tests {
                 .debug_bounds("model-provider-switch-blocked")
                 .is_some()
         );
-        assert!(visual.debug_bounds("model-shortcut-0").is_none());
-        assert!(visual.debug_bounds("model-shortcut-1").is_some());
-        assert!(visual.debug_bounds("model-shortcut-2").is_none());
-        assert!(visual.debug_bounds("model-shortcut-3").is_none());
+        let row = visual.debug_bounds("model-option-1").unwrap();
+        visual.simulate_mouse_move(row.center(), None, Default::default());
+        visual.refresh().unwrap();
+        for selector in [
+            "model-shortcut-0",
+            "model-shortcut-1",
+            "model-shortcut-2",
+            "model-shortcut-3",
+        ] {
+            assert!(visual.debug_bounds(selector).is_none());
+        }
         visual.simulate_keystrokes("secondary-2 secondary-3 down enter up enter");
         assert_eq!(
             *picks.borrow(),
@@ -757,7 +764,6 @@ pub(crate) struct ModelList {
     tab: ModelTab,
     highlighted: usize,
     searching: bool,
-    list_hovered: bool,
     scroll: gpui::ScrollHandle,
     search: Entity<input::Input>,
     _changed: Subscription,
@@ -821,7 +827,6 @@ impl ModelList {
             tab: ModelTab::Harness(provider),
             highlighted: 0,
             searching: false,
-            list_hovered: false,
             scroll: gpui::ScrollHandle::new(),
             search,
             _changed: changed,
@@ -870,12 +875,8 @@ impl ModelList {
         let next = pick.clone();
         let previous = pick.clone();
         let dismiss = pick.clone();
-        let modifiers = pick.clone();
         div()
             .key_context("ModelList")
-            .on_modifiers_changed(move |_, _, cx| {
-                let _ = modifiers.update(cx, |_, cx| cx.notify());
-            })
             .on_action(move |action: &PickModelRow, _, cx| {
                 let _ = pick.update(cx, |list, cx| list.pick_number(action.0, cx));
             })
@@ -1388,7 +1389,6 @@ impl ModelList {
         entry: ModelEntry,
         index: usize,
         shortcut: Option<usize>,
-        show_shortcuts: bool,
         with_provider: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1407,13 +1407,6 @@ impl ModelList {
         } else {
             "This provider is unavailable."
         };
-        let shortcut_text = shortcut.map(|number| {
-            if cfg!(target_os = "macos") {
-                format!("\u{2318}{number}")
-            } else {
-                format!("Ctrl {number}")
-            }
-        });
         let row_group: SharedString = format!("model-row-{index}").into();
         let kind = entry.kind;
         let model = entry.id.clone();
@@ -1507,27 +1500,7 @@ impl ModelList {
                                 .flex_shrink_0()
                                 .child(icon("check-2", 14.).text_color(accent_color())),
                         )
-                    })
-                    .when_some(
-                        shortcut_text.filter(|_| show_shortcuts || highlighted),
-                        |d, text| {
-                            d.child(
-                                div()
-                                    .debug_selector(move || format!("model-shortcut-{index}"))
-                                    .flex_shrink_0()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .h(px(16.))
-                                    .px_1()
-                                    .rounded(px(4.))
-                                    .bg(content(0.055))
-                                    .text_size(px(10.))
-                                    .text_color(content(0.55))
-                                    .child(text),
-                            )
-                        },
-                    ),
+                    }),
             )
             .child(
                 div()
@@ -1568,7 +1541,7 @@ fn list_status(selector: &'static str, text: impl Into<SharedString>) -> gpui::D
 }
 
 impl Render for ModelList {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entries = self.entries(cx);
         let count = entries.len();
         let searching = !self.query(cx).is_empty();
@@ -1599,7 +1572,6 @@ impl Render for ModelList {
             } else {
                 "No models"
             });
-        let show_shortcuts = self.list_hovered || window.modifiers().secondary();
         let with_provider = searching || self.tab == ModelTab::Favorites;
         let mut shortcut = 0;
         let rows: Vec<_> = entries
@@ -1612,7 +1584,7 @@ impl Render for ModelList {
                 } else {
                     None
                 };
-                self.model_row(entry, index, number, show_shortcuts, with_provider, cx)
+                self.model_row(entry, index, number, with_provider, cx)
             })
             .collect();
         let tabs: Vec<_> = self.tabs().collect();
@@ -1719,10 +1691,6 @@ impl Render for ModelList {
                     .flex_shrink_0()
                     .flex()
                     .flex_col()
-                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                        this.list_hovered = *hovered;
-                        cx.notify();
-                    }))
                     .when(!self.switch_allowed && !self.provider_only, |d| {
                         d.child(
                             div()

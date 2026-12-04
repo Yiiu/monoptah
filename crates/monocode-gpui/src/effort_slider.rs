@@ -1,18 +1,48 @@
 use crate::{
     popover::AnchorSlot,
+    reveal::bezier,
     theme::{accent_color, content, floating_fill},
 };
 use gpui::{
     App, DispatchPhase, Div, FocusHandle, KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent,
     Pixels, Role, SharedString, Window, canvas, div, prelude::*, px, relative,
 };
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+const EFFORT_TRANSITION: Duration = Duration::from_millis(160);
+
+#[derive(Clone, Copy)]
+struct EffortMotion {
+    from: f32,
+    to: usize,
+    steps: usize,
+    started: Instant,
+}
+
+impl EffortMotion {
+    fn position(self, now: Instant) -> f32 {
+        let elapsed = now.saturating_duration_since(self.started);
+        let progress = bezier(
+            elapsed.as_secs_f32() / EFFORT_TRANSITION.as_secs_f32(),
+            0.2,
+            0.,
+            0.,
+            1.,
+        );
+        self.from + (self.to as f32 - self.from) * progress
+    }
+}
 
 /// The discrete effort control shared by the session and Quick Composer pickers.
 pub(crate) struct EffortSlider {
     track: AnchorSlot,
     focus: FocusHandle,
     dragging: Rc<Cell<Option<usize>>>,
+    motion: Rc<Cell<Option<EffortMotion>>>,
 }
 
 impl EffortSlider {
@@ -21,6 +51,7 @@ impl EffortSlider {
             track: AnchorSlot::default(),
             focus: focus.tab_stop(true),
             dragging: Rc::new(Cell::new(None)),
+            motion: Rc::new(Cell::new(None)),
         }
     }
 
@@ -36,8 +67,6 @@ impl EffortSlider {
         let steps = labels.len().max(1);
         let last = steps - 1;
         let index = index.min(last);
-        // Labels occupy equal-width cells. The rail and pointer use those same cells.
-        let center = |step: usize| (step as f32 + 0.5) / steps as f32;
         let selected = labels.get(index).cloned().unwrap_or_default();
         let value = if is_default {
             format!("Default ({selected})").into()
@@ -54,8 +83,29 @@ impl EffortSlider {
             }
         };
         let select = Rc::new(on_select);
+        let animate_select = {
+            let select = select.clone();
+            let motion = self.motion.clone();
+            move |next: &usize, window: &mut Window, cx: &mut App| {
+                if *next != index && !cx.reduce_motion() {
+                    let now = cx.background_executor().now();
+                    let from = motion
+                        .get()
+                        .filter(|motion| motion.to == index && motion.steps == steps)
+                        .map_or(index as f32, |motion| motion.position(now));
+                    motion.set(Some(EffortMotion {
+                        from,
+                        to: *next,
+                        steps,
+                        started: now,
+                    }));
+                }
+                select(next, window, cx);
+            }
+        };
         let pointer_events = {
             let dragging = self.dragging.clone();
+            let motion = self.motion.clone();
             let index_at = index_at.clone();
             let select = select.clone();
             canvas(
@@ -76,6 +126,7 @@ impl EffortSlider {
                         } else if let Some(next) = index_at(event.position.x)
                             && dragging.replace(Some(next)) != Some(next)
                         {
+                            motion.set(None);
                             select(&next, window, cx);
                         }
                     });
@@ -84,7 +135,7 @@ impl EffortSlider {
             .absolute()
             .size_full()
         };
-        let click = select.clone();
+        let click = animate_select.clone();
         let focus = self.focus.clone();
         let dragging = self.dragging.clone();
         div()
@@ -108,58 +159,13 @@ impl EffortSlider {
                     .cursor_pointer()
                     .child(self.track.probe())
                     .child(pointer_events)
-                    .child(
-                        div()
-                            .absolute()
-                            .left(relative(center(0)))
-                            .right(relative(center(0)))
-                            .top(px(8.))
-                            .h(px(8.))
-                            .rounded_full()
-                            .bg(content(0.12))
-                            .child(
-                                div()
-                                    .h_full()
-                                    .w(relative(index as f32 / last.max(1) as f32))
-                                    .rounded_full()
-                                    .bg(if is_default {
-                                        content(0.22)
-                                    } else {
-                                        accent_color()
-                                    }),
-                            ),
-                    )
-                    .child(div().absolute().left_0().right_0().top(px(12.)).children(
-                        (0..labels.len()).map(|step| {
-                            div()
-                                .absolute()
-                                .debug_selector(move || format!("{id}-stop-{step}"))
-                                .left(relative(center(step)))
-                                .ml(px(-1.5))
-                                .top(px(-1.5))
-                                .size(px(3.))
-                                .rounded_full()
-                                .bg(content(if step <= index { 0.45 } else { 0.27 }))
-                        }),
-                    ))
-                    .child(
-                        div().absolute().left_0().right_0().top(px(3.)).child(
-                            div()
-                                .absolute()
-                                .debug_selector(move || format!("{id}-thumb"))
-                                .left(relative(center(index)))
-                                .ml(px(-9.))
-                                .size(px(18.))
-                                .rounded_full()
-                                .border_2()
-                                .border_color(if is_default {
-                                    content(0.48)
-                                } else {
-                                    accent_color()
-                                })
-                                .bg(floating_fill()),
-                        ),
-                    )
+                    .child(EffortRail {
+                        id,
+                        steps,
+                        index,
+                        is_default,
+                        motion: self.motion.clone(),
+                    })
                     .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                         window.focus(&focus, cx);
                         if let Some(next) = index_at(event.position.x) {
@@ -178,7 +184,7 @@ impl EffortSlider {
                             _ => return,
                         };
                         if next != index {
-                            select(&next, window, cx);
+                            animate_select(&next, window, cx);
                         }
                         cx.stop_propagation();
                     }),
@@ -191,6 +197,7 @@ impl EffortSlider {
                         .min_w_0()
                         .truncate()
                         .text_center()
+                        .when(step == index, |d| d.font_weight(gpui::FontWeight::MEDIUM))
                         .text_color(if step == index {
                             content(0.9)
                         } else {
@@ -199,5 +206,173 @@ impl EffortSlider {
                         .child(name)
                 }),
             ))
+    }
+}
+
+#[derive(IntoElement)]
+struct EffortRail {
+    id: &'static str,
+    steps: usize,
+    index: usize,
+    is_default: bool,
+    motion: Rc<Cell<Option<EffortMotion>>>,
+}
+
+impl RenderOnce for EffortRail {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self {
+            id,
+            steps,
+            index,
+            is_default,
+            motion,
+        } = self;
+        let now = cx.background_executor().now();
+        let position = if let Some(transition) = motion.get()
+            && transition.to == index
+            && transition.steps == steps
+            && !cx.reduce_motion()
+            && now.saturating_duration_since(transition.started) < EFFORT_TRANSITION
+        {
+            window.request_animation_frame();
+            transition.position(now)
+        } else {
+            motion.set(None);
+            index as f32
+        };
+        // The handle and dots use the same equal-width cells as labels and hit testing.
+        let center = |step: f32| (step + 0.5) / steps as f32;
+        let handle = center(position);
+        let first = center(0.);
+        let last = center((steps - 1) as f32);
+        let selected = if is_default {
+            content(0.54)
+        } else {
+            accent_color()
+        };
+        div()
+            .absolute()
+            .size_full()
+            .when(handle > first, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left(relative(first))
+                        .right(relative(1. - handle))
+                        .top(px(10.))
+                        .ml(px(-3.))
+                        .mr(px(8.))
+                        .h(px(4.))
+                        .rounded_full()
+                        .bg(selected),
+                )
+            })
+            .when(handle < last, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left(relative(handle))
+                        .right(relative(1. - last))
+                        .top(px(10.))
+                        .ml(px(8.))
+                        .mr(px(-3.))
+                        .h(px(4.))
+                        .rounded_full()
+                        .bg(content(0.15)),
+                )
+            })
+            .children((0..steps).map(|step| {
+                let step_position = step as f32;
+                div()
+                    .absolute()
+                    .debug_selector(move || format!("{id}-stop-{step}"))
+                    .left(relative(center(step_position)))
+                    .ml(px(-1.5))
+                    .top(px(10.5))
+                    .size(px(3.))
+                    .rounded_full()
+                    .bg(if (step_position - position).abs() < 0.16 {
+                        content(0.)
+                    } else if step_position < position {
+                        floating_fill().opacity(0.85)
+                    } else {
+                        content(0.36)
+                    })
+            }))
+            .child(
+                div()
+                    .absolute()
+                    .debug_selector(move || format!("{id}-thumb"))
+                    .left(relative(handle))
+                    .ml(px(-4.))
+                    .top(px(2.))
+                    .w(px(8.))
+                    .h(px(20.))
+                    .rounded_full()
+                    .bg(selected),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Context, TestAppContext, VisualTestContext};
+
+    struct SliderHost {
+        slider: EffortSlider,
+        index: usize,
+    }
+
+    impl Render for SliderHost {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(300.)).child(self.slider.render(
+                "effort",
+                "Effort",
+                &["Low".into(), "Medium".into(), "High".into()],
+                self.index,
+                false,
+                cx.listener(|this, index, _, cx| {
+                    this.index = *index;
+                    cx.notify();
+                }),
+            ))
+        }
+    }
+
+    #[gpui::test]
+    fn effort_slider_animates_from_its_current_position_and_respects_reduced_motion(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| cx.set_reduce_motion(false));
+        let window = cx.add_window(|_, cx| SliderHost {
+            slider: EffortSlider::new(cx.focus_handle()),
+            index: 0,
+        });
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        let thumb = |visual: &mut VisualTestContext| {
+            visual.refresh().unwrap();
+            visual.debug_bounds("effort-thumb").unwrap().center().x
+        };
+        let start = thumb(visual);
+        let middle = visual.debug_bounds("effort-stop-1").unwrap().center();
+        visual.simulate_click(middle, Default::default());
+        assert_eq!(window.read_with(visual, |view, _| view.index).unwrap(), 1);
+        assert_eq!(thumb(visual), start);
+
+        visual.executor().advance_clock(EFFORT_TRANSITION / 4);
+        let moving = thumb(visual);
+        assert!(moving > start && moving < middle.x);
+        visual.simulate_keystrokes("right");
+        assert_eq!(window.read_with(visual, |view, _| view.index).unwrap(), 2);
+        assert_eq!(thumb(visual), moving);
+
+        visual.executor().advance_clock(EFFORT_TRANSITION);
+        let end = visual.debug_bounds("effort-stop-2").unwrap().center().x;
+        assert!((thumb(visual) - end).abs() < px(1.));
+
+        visual.update(|_, cx| cx.set_reduce_motion(true));
+        visual.simulate_keystrokes("left");
+        assert!((thumb(visual) - middle.x).abs() < px(1.));
     }
 }

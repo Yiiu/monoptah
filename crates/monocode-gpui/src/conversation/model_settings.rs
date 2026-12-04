@@ -565,7 +565,17 @@ impl Conversation {
                     })),
             )
             .children(fast.map(|on| {
+                let tint = |opacity| {
+                    if on {
+                        accent_color().opacity(opacity)
+                    } else {
+                        content(opacity)
+                    }
+                };
                 setting_button("model-picker-fast".into(), on)
+                    .bg(tint(if on { 0.18 } else { 0. }))
+                    .hover(|s| s.bg(tint(if on { 0.24 } else { 0.08 })))
+                    .focus_visible(|s| s.bg(tint(if on { 0.28 } else { 0.12 })))
                     .role(Role::Switch)
                     .aria_label("Fast mode")
                     .aria_toggled(toggled(on))

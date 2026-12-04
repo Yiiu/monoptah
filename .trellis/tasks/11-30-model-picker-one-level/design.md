@@ -25,7 +25,7 @@ Popover("composer-models", Anchor::Slot(model_anchor), Side::Top)
 ```
 
 - 底栏由 `Conversation` 在 `model_list_popover` 里直接渲染（`cx.listener` 调 `menu_choice`），而不是放进 `ModelList`：设置属于会话，`ModelList` 还被 6 个没有设置的地方复用。状态每帧从 `model_info()` / `self.settings` 读，自然是最新的。
-- popover 不再给固定 `height(442.)`，改为内容高度：tab 44 + 搜索 40 + 列表固定 272 + 底栏（0 到约 120）。宽度 340（mockup 的宽度；比 310 多出的空间给快捷键提示）。
+- popover 不再给固定 `height(442.)`，改为内容高度：tab 44 + 搜索 40 + 列表固定 272 + 底栏（0 到约 120）。宽度 340，与 mockup 一致。
 - `ComposerMenu::Model` 分支、旧的 `Flyout` 用法删除。`toggle_menu(ComposerMenu::Model)` 的所有调用（`conversation.rs:3281`、`:3682`，`accounts.rs:487`，`mono.rs:1228`）改为调用一级弹窗的开关（建议把 `toggle_mono_models` 改名为 `toggle_model_picker`，`mono_ui.models` 可以保留位置）。`aria_expanded`（`conversation.rs:3680`）和 `mono.rs:1155` 的 `models_open` 判断同步改。
 - `ComposerMenu::Recent`、右键、Cmd+. 不变。
 
@@ -33,8 +33,8 @@ Popover("composer-models", Anchor::Slot(model_anchor), Side::Top)
 
 数据全部来自 `mono_model_options()` 已有的逻辑。把它拆成一个返回结构化数据的函数（例如 `model_settings(&self) -> ModelSettings { effort: Option<EffortSetting>, fast: Option<bool>, chips: Vec<Chip> }`），旧的 `MenuAction` 版本若再无调用者就删除；beside 模式的 pill（`mono_setting_menu`）继续用它原来的数据，不要改坏。
 
-- **头部行**：`Effort`（Codex 为 `Reasoning`，沿用 `effort_setting_label`）+ 当前值（强调色；未设置时为 “Default” + 次要色的默认档位名）；右侧 Fast 开关（模型 `fast` 时）和重置按钮。
-- **滑杆**：从 `quick_composer.rs` 的 `effort()` 抽出共享函数（放 `pickers.rs` 或新模块 `effort_slider.rs`），参数：档位列表、当前下标、是否为默认、轨道 `AnchorSlot`、回调。quick composer 改为调用它，行为不变。档位来自 `model.efforts`；若模型用 `controls` 表示 effort（`trigger_effort_label` 里那组 id），用该 control 的 choices，回调发 `model-setting:`。键盘：滑杆获焦时 ←→ 调档。
+- **头部行**：`Effort`（Codex 为 `Reasoning`，沿用 `effort_setting_label`）+ 当前值（强调色；未设置时为 “Default” + 次要色的默认档位名）；右侧 Fast 开关（模型 `fast` 时）和重置按钮。Fast 关闭时底色透明，开启时使用主题强调色浅底。Service Tier 独立显示目录提供的服务等级。
+- **滑杆**：`effort_slider.rs` 由会话和 Quick Composer 共用。细轨道在竖形手柄两侧留空，圆点和档位文字共享中心位置。点击和方向键触发 160 ms 缓出过渡，拖动时立即跟到最近档位，减少动态效果时直接定位。档位来自 `model.efforts`；若模型用 `controls` 表示 effort（`trigger_effort_label` 里那组 id），用该 control 的 choices，回调发 `model-setting:`。
 - **chip**：Thinking（开关）、Service Tier（选择）、其余 controls（开关或选择），顺序沿用 `mono_model_options` 的 sort key。开关类点一下发对应 id；选择类在 chip 上方弹出 `popover.rs` 的 `Menu`（`menu_popover`，锚在 chip 的 `AnchorSlot`），选项与旧子菜单相同。OpenCode 的 `agent` control 照旧跳过。
 - **重置**：effort 清回默认、fast 关、tier 清空、thinking 清空、`model_settings` 中本模型 control 的键移除，然后 `save_settings`。没有改动时禁用。
 - `model_controls == "beside"` 时不渲染底栏。
@@ -45,7 +45,7 @@ Popover("composer-models", Anchor::Slot(model_anchor), Side::Top)
 2. **初始 tab**：总是 `ModelTab::Harness(provider)`。不再读写 `Preferences::model_picker_tab`（字段保留以兼容已保存的偏好；`shell/picker_preferences.rs` 里对它的同步可以删除；`pickers.rs:183` 测试改掉）。
 3. **跨 provider 搜索**：`entries()` 在 query 非空时遍历所有可见 provider，每个 provider 的条目按现有规则生成（不含 Default 行），再按 query 过滤。query 从空变非空时，对每个可见且未加载、未在加载中的 provider 调 `discover`（`discover` 自带去重；remote 一次拿全部）。加载中的 provider 在结果末尾显示一行 “Loading <Provider>…”。搜索时 tab 行降低不透明度、无选中态，右侧显示 `All providers · N`；搜索框右侧加清除按钮。
 4. **行**：`ModelEntry` 增加 `kind` 图标显示条件（收藏 tab 或搜索中）和可选的次要文字（Default 行显示目录里 `default: true` 的模型名；名称里已有的信息不要重复拼）。收藏不再拼 `"{label} · {name}"`，aria label 保留 provider 名（如 “Claude Opus 5.5”）以免读屏歧义。星标改为常显已收藏、悬停显示未收藏（沿用 `render` 的做法）。当前模型的对勾用强调色。
-5. **数字快捷键**：给 ModelList 根元素 `key_context("ModelList")`，在 `shell.rs` 注册绑定的地方加 `{modifier}-1..9` → `PickModelRow(n)`、`ctrl-tab` → `NextModelTab`、`ctrl-shift-tab` → `PreviousModelTab`，context 为 `"ModelList"`。GPUI 中更深的 context 优先，所以弹窗获焦时不会触发 `ActivateTab` / `NextTab`；在测试里验证这一点。编号只数 `enabled` 的行。提示用 `.kbd` 样式小标签（mac 显示 `⌘1`，其他 `Ctrl 1`），只在高亮行、鼠标在列表上或按住修饰键（`on_modifiers_changed`）时显示。
+5. **数字快捷键**：给 ModelList 根元素 `key_context("ModelList")`，在 `shell.rs` 注册绑定的地方加 `{modifier}-1..9` → `PickModelRow(n)`、`ctrl-tab` → `NextModelTab`、`ctrl-shift-tab` → `PreviousModelTab`，context 为 `"ModelList"`。GPUI 中更深的 context 优先，所以弹窗获焦时不会触发 `ActivateTab` / `NextTab`；在测试里验证这一点。编号只数 `enabled` 的行，快捷键通过无障碍属性提供，列表内无视觉提示。
 6. **Esc**：ModelList 发出 `ModelListDismissed`（或复用 popover 的 `on_dismiss`）让宿主关闭；composer 关闭后焦点回输入框（`close_mono_models` 已经这么做）。
 7. **选中后**：`ModelPicked` 事件不变。composer 订阅里 `apply_model_pick` 返回 true 时**不再关闭**（R1）；其他宿主保持现状。
 8. **回合进行中**：`switch_allowed == false` 时列表顶部加提示行（文案用现有的 “Wait for the current turn to finish before switching providers”），被禁的行不占编号。

@@ -36,7 +36,7 @@
 | M2 | 弹窗从上到下：provider tab 行、搜索框、模型列表、设置底栏（当前模型有设置时）。tab 行第一个是收藏（星标），然后是各 provider 图标；选中 tab 有背景和强调色下划线。 |
 | M3 | 打开时停在当前 provider 的 tab，高亮当前模型。点击 tab 切换；`ctrl-tab` / `ctrl-shift-tab` 循环切换。悬停 tab 不再切换。 |
 | M4 | 搜索框打开即获得焦点。输入不为空时搜索所有可见 provider（不只当前 tab）：结果每行带 provider 图标，tab 行变暗且无选中态，右侧显示 “All providers · N”。尚未加载目录的 provider 在输入时开始加载，加载完成后结果自动补上。清空（含清除按钮）后回到原来的 tab。 |
-| M5 | 列表行：名称（附加说明如 “1M context”、Default 实际指向的模型名以次要色显示）、当前模型的强调色对勾、数字快捷键提示、收藏星标。收藏 tab 和搜索结果的行前显示 provider 图标，不再用 “Claude · ” 前缀。快捷键提示只在高亮行、鼠标在列表上或按住修饰键时显示。 |
+| M5 | 列表行：名称（附加说明如 “1M context”、Default 实际指向的模型名以次要色显示）、当前模型的强调色对勾、收藏星标。收藏 tab 和搜索结果的行前显示 provider 图标，不再用 “Claude · ” 前缀。列表内不显示数字快捷键提示。 |
 | M6 | `secondary-1..9` 在弹窗打开时选中当前列表第 N 个**可选**行（不可选的行不占编号）；不会触发全局的同名快捷键。↑↓ 移动高亮，Enter 选中，Esc 关闭。 |
 | M7 | 选中模型后弹窗保持打开，底栏立即换成新模型的设置。换 provider 时现有的 handoff、设置重置等逻辑照旧。 |
 | M8 | 底栏只显示当前模型支持的设置：有 efforts 时显示头部行（标签 Effort，Codex 为 Reasoning；当前值用强调色，未设置时显示 “Default” + 模型默认档位）和分档滑杆（每档有刻度文字）；模型支持 Fast 时头部有 Fast 开关；Thinking、Service Tier、各模型 controls 以 chip 显示（开关类点一下切换，选择类点开一个小菜单）；重置按钮把这些设置恢复为模型默认值，没有改动时禁用。全都没有时不显示底栏。滑杆可用鼠标点击、拖动，也可以用 ←→ 键调整。 |
@@ -52,7 +52,7 @@
 - [ ] **M1** 点 Model 按钮一次就看到模型列表；右键和 Cmd+. 仍打开最近使用菜单。
 - [ ] **M2/M3** 打开时停在当前 provider tab，当前模型被高亮；悬停其他 tab 不切换；`ctrl-tab` 切到下一个 tab，且不触发窗口级的 `ctrl-tab`。
 - [ ] **M4** 在 Claude tab 输入 “gpt” 能看到 Codex 的模型（带 Codex 图标）；清空后回到 Claude tab。
-- [ ] **M5** 收藏 tab 的行显示 provider 图标和模型名，没有 “Claude · ” 前缀。
+- [ ] **M5** 收藏 tab 的行显示 provider 图标和模型名，没有 “Claude · ” 前缀。高亮行和悬停行均无数字快捷键提示。
 - [ ] **M6** 在收藏 tab 按 `secondary-2` 选中第二个收藏；弹窗打开时 `secondary-1..9` 不切换会话。
 - [ ] **M7** 选中模型后弹窗仍在，底栏显示新模型的设置；Esc 关闭并把焦点还给输入框。
 - [ ] **M8** Opus：拖滑杆到 Max，pill 显示 Max；点重置回到 Default；Haiku 这类没有设置的模型没有底栏。Codex：Reasoning 标签、Fast、Tier chip 都在。
