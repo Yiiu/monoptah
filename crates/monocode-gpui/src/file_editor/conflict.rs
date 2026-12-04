@@ -202,7 +202,7 @@ impl FileEditor {
         self.request_blame(cx);
         self.update_preview(cx);
         self.schedule_analysis(cx);
-        self.git.update(cx, |git, cx| git.changed(cx));
+        self.git_changed(cx);
         cx.emit(FileEvent::Dirty);
         cx.notify();
     }

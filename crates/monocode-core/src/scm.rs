@@ -15,8 +15,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 pub use review::{
-    commit_file_diff, commit_files, diff_files, file_diff, file_diff_versions, review_index,
-    stage_contents, FileDiff, FileDiffVersion, MAX_TEXT_FILE_BYTES,
+    commit_file_diff, commit_files, diff_files, editor_file_diff, editor_git_version, file_diff,
+    file_diff_versions, review_index, stage_contents, EditorGitVersion, FileDiff, FileDiffVersion,
+    MAX_TEXT_FILE_BYTES,
 };
 pub(crate) use shell::{expand_home, path_to_js};
 
@@ -1214,19 +1215,21 @@ fn gh_run(root: &Path, args: &[&str]) -> Result<String, String> {
 
 fn resolve_repo_path(root: &Path, relative: &str) -> Result<String, String> {
     let relative = normalize_diff_path(relative);
+    validate_repo_path(root, &relative)?;
+    Ok(relative)
+}
+
+fn validate_repo_path(root: &Path, relative: &str) -> Result<(), String> {
     if relative.is_empty()
         || relative.starts_with('/')
         || relative
             .split('/')
             .any(|part| part.is_empty() || part == "..")
+        || !root.join(relative).starts_with(root)
     {
         return Err("Invalid path".into());
     }
-    let abs = root.join(&relative);
-    if !abs.starts_with(root) {
-        return Err("Invalid path".into());
-    }
-    Ok(relative)
+    Ok(())
 }
 
 /// Any git can start a filter (git-lfs), which a Finder launch's bare PATH

@@ -1,0 +1,6 @@
+{"file": ".trellis/spec/native/state-and-async.md", "reason": "Keep view updates, task lifetimes and persistence ordering correct."}
+{"file": ".trellis/spec/native/testing.md", "reason": "Reuse the native tests and isolated replay fixture."}
+{"file": ".trellis/tasks/11-26-native-concurrent-session-cpu/research/installed-0-57-1.md", "reason": "Start from the measured installed-app symptoms and source anchors."}
+{"file": ".trellis/tasks/11-26-native-concurrent-session-cpu/research/resource-usage-handoff.md", "reason": "Reuse and revalidate the editor Git and pulse candidates and lifecycle evidence."}
+{"file": ".trellis/spec/core/testing.md", "reason": "Cover the SCM and provider process lifecycle changes in Core."}
+{"file": ".trellis/tasks/11-26-native-concurrent-session-cpu/research/verification.md", "reason": "Use the verified candidate, history sweep coverage and current sampling limits when preparing the split CPU benchmarks."}

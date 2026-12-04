@@ -148,8 +148,7 @@ impl FileEditor {
                     if let Err(error) = result {
                         this.error = Some(error);
                     } else {
-                        this.git.update(cx, |git, cx| git.changed(cx));
-                        this.refresh_git(cx);
+                        this.git_changed(cx);
                     }
                     cx.notify();
                 });

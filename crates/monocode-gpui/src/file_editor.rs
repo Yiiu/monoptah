@@ -17,7 +17,7 @@ use monocode_core::files::{
     remote_write::sha256_hex,
 };
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -120,7 +120,13 @@ pub(crate) struct FileEditor {
     git_original: Option<String>,
     git_staged: bool,
     git_line_ending: &'static str,
+    git_version: Option<monocode_core::scm::EditorGitVersion>,
     git_task: Option<Task<()>>,
+    git_generation: u64,
+    git_refresh_pending: bool,
+    git_retry: bool,
+    #[cfg(test)]
+    git_reads: Arc<AtomicU64>,
     blame_task: Option<Task<()>>,
     /// Bumped by each request, so a slow answer for an older file is ignored.
     blame_generation: u64,
@@ -194,13 +200,27 @@ impl Focusable for FileEditor {
     }
 }
 impl FileEditor {
-    pub(crate) fn new(path: String, git: Entity<ProjectGit>, cx: &mut Context<Self>) -> Self {
-        let mut this = Self::new_deferred(path, git, cx);
-        this.load(false, cx);
+    #[cfg(test)]
+    fn new(path: String, git: Entity<ProjectGit>, cx: &mut Context<Self>) -> Self {
+        let cwd = git.read(cx).project().to_owned();
+        Self::for_workspace(path, cwd, git, false, cx)
+    }
+    pub(crate) fn for_workspace(
+        path: String,
+        cwd: String,
+        git: Entity<ProjectGit>,
+        deferred: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self::new_deferred(path, cwd, git, cx);
+        if !deferred {
+            this.load(false, cx);
+        }
         this
     }
-    pub(crate) fn new_deferred(
+    fn new_deferred(
         path: String,
+        cwd: String,
         git: Entity<ProjectGit>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -255,9 +275,9 @@ impl FileEditor {
             cx.subscribe(&replacement, |this, _, _: &input::Submitted, cx| {
                 this.replace_matches(false, cx)
             }),
-            cx.subscribe(&git, |this, _, _: &GitChanged, cx| {
-                if this.visible {
-                    this.refresh_git(cx);
+            cx.subscribe(&git, |this, git, _: &GitChanged, cx| {
+                if this.visible && git.read(cx).project() == this.cwd {
+                    this.invalidate_git(cx);
                     this.request_blame(cx);
                 }
             }),
@@ -279,7 +299,11 @@ impl FileEditor {
                             if this.poll_reloads() {
                                 this.load(false, cx);
                             }
-                            this.refresh_git(cx);
+                            // The shared watch can miss a change before its first snapshot.
+                            // Skip busy polls so a slow checkout still applies its result.
+                            if this.git_task.is_none() {
+                                this.check_git(cx);
+                            }
                         }
                     })
                     .is_err()
@@ -298,12 +322,18 @@ impl FileEditor {
         .detach();
         Self {
             path,
-            cwd: git.read(cx).project().to_owned(),
+            cwd,
             git,
             git_original: None,
             git_staged: false,
             git_line_ending: "\n",
+            git_version: None,
             git_task: None,
+            git_generation: 0,
+            git_refresh_pending: false,
+            git_retry: false,
+            #[cfg(test)]
+            git_reads: Arc::default(),
             blame_task: None,
             blame_generation: 0,
             blame_loaded: false,
@@ -397,13 +427,17 @@ impl FileEditor {
         self.visible = visible;
         if !visible {
             self.selection.dismiss();
+            if was {
+                self.git_generation += 1;
+                self.git_refresh_pending = false;
+            }
         }
         if let Some(media) = &self.media {
             media.update(cx, |m, _| m.set_visible(visible));
         }
         if visible && !was {
             self.load(false, cx);
-            self.refresh_git(cx);
+            self.invalidate_git(cx);
             self.catch_up_blame(cx);
         }
     }
@@ -664,47 +698,141 @@ impl FileEditor {
         }
         cx.notify();
     }
-    fn refresh_git(&mut self, cx: &mut Context<Self>) {
-        let cwd = PathBuf::from(&self.cwd);
-        let Ok(relative) = PathBuf::from(&self.path)
-            .strip_prefix(&cwd)
-            .map(|p| p.to_string_lossy().into_owned())
-        else {
+    fn git_changed(&mut self, cx: &mut Context<Self>) {
+        if self.git.read(cx).project() == self.cwd {
+            self.git.update(cx, |git, cx| git.changed(cx));
+        } else if self.visible {
+            self.invalidate_git(cx);
+        }
+    }
+    fn invalidate_git(&mut self, cx: &mut Context<Self>) {
+        if self.git_task.is_some() {
+            self.git_generation += 1;
+            self.git_refresh_pending = true;
+        } else {
+            self.check_git(cx);
+        }
+    }
+    fn git_checkout_online(&self, cx: &App) -> bool {
+        let git = self.git.read(cx);
+        git.project() != self.cwd || !git.offline()
+    }
+    fn checkout_relative<'a>(path: &'a str, cwd: &str) -> Option<&'a Path> {
+        if cwd.is_empty() {
+            return None;
+        }
+        Path::new(path)
+            .strip_prefix(cwd)
+            .ok()
+            .filter(|relative| !relative.as_os_str().is_empty())
+    }
+
+    /// Reopening an outside file from its checkout repairs its Git context
+    /// without replacing the editor or discarding its buffer.
+    pub(crate) fn rebind_checkout(&mut self, cwd: &str, cx: &mut Context<Self>) -> bool {
+        if Self::checkout_relative(&self.path, &self.cwd).is_some()
+            || Self::checkout_relative(&self.path, cwd).is_none()
+        {
+            return false;
+        }
+        self.cwd = cwd.to_owned();
+        self.git_version = None;
+        if self.visible {
+            self.invalidate_git(cx);
+            self.request_blame(cx);
+        }
+        true
+    }
+
+    fn check_git(&mut self, cx: &mut Context<Self>) {
+        let remote = self.is_remote_path();
+        if remote && !self.git_checkout_online(cx) {
+            return;
+        }
+        let path = self.path.clone();
+        let cwd = self.cwd.clone();
+        let root = PathBuf::from(&cwd);
+        let Some(relative) = Self::checkout_relative(&path, &cwd) else {
             return;
         };
+        let relative = relative.to_string_lossy().into_owned();
+        self.git_generation += 1;
+        let generation = self.git_generation;
+        let force = remote || self.git_retry;
+        let previous = self.git_version.clone();
+        #[cfg(test)]
+        let reads = self.git_reads.clone();
         let work = cx.background_executor().spawn(async move {
-            let files = monocode_core::scm::diff_files(&cwd).ok()?;
-            let staged = files
-                .files
-                .iter()
-                .find(|f| f.relative == relative)
-                .is_some_and(|f| f.staged && !f.unstaged);
-            let diff = monocode_core::scm::file_diff(&cwd, &relative, staged).ok()?;
-            (!diff.binary && !diff.too_large).then(|| {
+            let version = if remote {
+                None
+            } else {
+                monocode_core::scm::editor_git_version(&root, &relative)
+                    .map_err(|error| error.to_string())?
+            };
+            if !force && version == previous {
+                return Ok(None);
+            }
+            if !remote && version.is_none() {
+                return Ok(Some((None, None)));
+            }
+            #[cfg(test)]
+            reads.fetch_add(1, Ordering::Relaxed);
+            let (diff, staged) = monocode_core::scm::editor_file_diff(&root, &relative)?;
+            if !remote
+                && monocode_core::scm::editor_git_version(&root, &relative)
+                    .map_err(|error| error.to_string())?
+                    != version
+            {
+                // The inputs changed during the read. Keep the prior baseline and retry.
+                return Err("Git inputs changed during the read".into());
+            }
+            let baseline = (!diff.binary && !diff.too_large).then(|| {
+                let line_ending = if diff.original.contains("\r\n") {
+                    "\r\n"
+                } else if diff.original.contains('\r') {
+                    "\r"
+                } else {
+                    "\n"
+                };
                 (
                     diff.original.replace("\r\n", "\n").replace('\r', "\n"),
                     staged,
-                    if diff.original.contains("\r\n") {
-                        "\r\n"
-                    } else if diff.original.contains('\r') {
-                        "\r"
-                    } else {
-                        "\n"
-                    },
+                    line_ending,
                 )
-            })
+            });
+            Ok::<_, String>(Some((version, baseline)))
         });
         self.git_task = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
-                let original = result.map(|(original, staged, line_ending)| {
-                    this.git_staged = staged;
-                    this.git_line_ending = line_ending;
-                    original
-                });
-                if this.git_original != original {
-                    this.git_original = original;
-                    this.schedule_analysis(cx);
+                this.git_task = None;
+                // The tab owns its workspace even when ProjectGit switches projects.
+                if generation == this.git_generation
+                    && this.path == path
+                    && this.cwd == cwd
+                    && (!remote || this.git_checkout_online(cx))
+                {
+                    this.git_retry = result.is_err();
+                    if let Ok(Some((version, baseline))) = result {
+                        this.git_version = version;
+                        let (original, staged, line_ending) = baseline
+                            .map_or((None, false, "\n"), |(text, staged, ending)| {
+                                (Some(text), staged, ending)
+                            });
+                        let staged_changed = this.git_staged != staged;
+                        this.git_staged = staged;
+                        this.git_line_ending = line_ending;
+                        if this.git_original != original {
+                            this.git_original = original;
+                            this.schedule_analysis(cx);
+                        }
+                        if staged_changed {
+                            cx.notify();
+                        }
+                    }
+                }
+                if std::mem::take(&mut this.git_refresh_pending) && this.visible {
+                    this.check_git(cx);
                 }
             });
         }));
@@ -1017,7 +1145,7 @@ impl FileEditor {
                 }
                 self.disk_changed = false;
                 self.edited(cx);
-                self.git.update(cx, |git, cx| git.changed(cx));
+                self.git_changed(cx);
                 cx.emit(FileEvent::Saved);
             }
             Err(error) if monocode_core::files::remote_write::is_host_conflict(&error) => {
@@ -1675,9 +1803,7 @@ mod tests {
             })
             .unwrap();
         git(&["add", "."]);
-        window
-            .update(cx, |view, _, cx| view.refresh_git(cx))
-            .unwrap();
+        cx.executor().advance_clock(Duration::from_secs(2));
         finish_analysis(cx);
         window
             .update(cx, |view, _, _| {
@@ -1685,13 +1811,12 @@ mod tests {
                     view.git_original.as_deref(),
                     Some(base),
                     "staged-only changes compare to HEAD"
-                )
+                );
+                assert!(view.git_staged);
             })
             .unwrap();
         std::fs::write(&path, "const value = 2;\n").unwrap();
-        window
-            .update(cx, |view, _, cx| view.refresh_git(cx))
-            .unwrap();
+        cx.executor().advance_clock(Duration::from_secs(2));
         finish_analysis(cx);
         window
             .update(cx, |view, _, cx| {
@@ -1700,7 +1825,30 @@ mod tests {
                     Some(changed),
                     "mixed staged/unstaged changes compare to the index"
                 );
+                assert!(!view.git_staged);
                 assert_eq!(view.input.read(cx).editor_analysis().changes.len(), 1);
+            })
+            .unwrap();
+
+        let head = root.join(".git/HEAD");
+        let saved_head = std::fs::read(&head).unwrap();
+        std::fs::remove_file(&head).unwrap();
+        cx.executor().advance_clock(Duration::from_secs(2));
+        finish_analysis(cx);
+        let reads = window
+            .update(cx, |view, _, _| {
+                assert!(view.git_retry);
+                assert_eq!(view.git_original.as_deref(), Some(changed));
+                view.git_reads.load(Ordering::Relaxed)
+            })
+            .unwrap();
+        std::fs::write(head, saved_head).unwrap();
+        cx.executor().advance_clock(Duration::from_secs(2));
+        finish_analysis(cx);
+        window
+            .update(cx, |view, _, _| {
+                assert!(!view.git_retry);
+                assert_eq!(view.git_reads.load(Ordering::Relaxed), reads + 1);
             })
             .unwrap();
         std::fs::remove_dir_all(root).unwrap();

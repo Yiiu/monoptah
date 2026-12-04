@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/native/testing.md", "reason": "Check behavior and release replay parity."}
+{"file": ".trellis/spec/native/state-and-async.md", "reason": "Check visibility, update ordering and side effects after the fix."}
+{"file": ".trellis/tasks/11-26-native-concurrent-session-cpu/research/resource-usage-handoff.md", "reason": "Check editor, animation and resource lifecycle acceptance against the inherited evidence."}
+{"file": ".trellis/tasks/11-26-native-concurrent-session-cpu/research/verification.md", "reason": "Check phase timing definitions, workload parity and full-snapshot regression coverage against existing evidence."}

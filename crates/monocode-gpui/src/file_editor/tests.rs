@@ -2,6 +2,91 @@ use super::*;
 use gpui::{EntityInputHandler, TestAppContext};
 
 #[gpui::test]
+fn stable_editors_do_not_poll_git(cx: &mut TestAppContext) {
+    let root = std::env::temp_dir().join(format!(
+        "monocode-editor-git-{}",
+        monocode_core::mono::new_id()
+    ));
+    std::fs::create_dir(&root).unwrap();
+    let run_git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    run_git(&["init", "-q"]);
+    let files = ["a.txt", "b.txt"].map(|name| {
+        let path = root.join(name);
+        std::fs::write(&path, name).unwrap();
+        path.to_string_lossy().into_owned()
+    });
+    let git = cx.new(|cx| ProjectGit::new(root.to_string_lossy().into_owned(), cx));
+    let editors = files.map(|path| {
+        let editor = cx.new(|cx| FileEditor::new(path, git.clone(), cx));
+        editor.update(cx, |editor, cx| editor.set_visible(true, cx));
+        editor
+    });
+    cx.run_until_parked();
+    let initial = editors
+        .each_ref()
+        .map(|editor| editor.read_with(cx, |e, _| e.git_reads.load(Ordering::Relaxed)));
+    assert!(
+        initial.iter().all(|reads| *reads > 0),
+        "each editor reads its baseline once"
+    );
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    let after = editors
+        .each_ref()
+        .map(|editor| editor.read_with(cx, |e, _| e.git_reads.load(Ordering::Relaxed)));
+    assert_eq!(
+        after, initial,
+        "a stable worktree needs no repeated baseline reads"
+    );
+    let repo_reads = git.read_with(cx, |git, _| git.reads);
+    run_git(&["add", "--", "a.txt"]);
+    // No ProjectGit watch is running, so the next poll must notice the index change.
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    assert!(editors[0].read_with(cx, |editor, _| editor.git_staged));
+    assert!(!editors[1].read_with(cx, |editor, _| editor.git_staged));
+    assert_eq!(git.read_with(cx, |git, _| git.reads), repo_reads);
+
+    run_git(&["add", "--", "b.txt"]);
+    git.update(cx, |git, cx| git.changed(cx));
+    cx.run_until_parked();
+    assert!(editors[1].read_with(cx, |editor, _| editor.git_staged));
+    assert_eq!(
+        git.read_with(cx, |git, _| git.reads),
+        repo_reads + 1,
+        "both editors share the project refresh"
+    );
+
+    run_git(&["rm", "--cached", "--", "a.txt"]);
+    editors[0].update(cx, |editor, cx| {
+        editor.set_visible(false, cx);
+        editor.set_visible(true, cx);
+        assert!(editor.git_task.is_some());
+        editor.set_visible(false, cx);
+    });
+    cx.run_until_parked();
+    assert!(
+        editors[0].read_with(cx, |editor, _| editor.git_staged),
+        "the hidden editor drops its in-flight result"
+    );
+    editors[0].update(cx, |editor, cx| editor.set_visible(true, cx));
+    cx.run_until_parked();
+    assert!(!editors[0].read_with(cx, |editor, _| editor.git_staged));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
 fn replace_is_one_undo_and_autosave_formats_with_original_encoding(cx: &mut TestAppContext) {
     let path = std::env::temp_dir().join(format!(
         "monocode-editor-parity-{}.json",
@@ -458,7 +543,8 @@ mod cloud_conflicts {
                     ProjectGit::new(std::env::temp_dir().to_string_lossy().into_owned(), cx)
                 });
                 cx.new(|cx| {
-                    let mut e = FileEditor::new_deferred(PATH.into(), git, cx);
+                    let cwd = git.read(cx).project().to_owned();
+                    let mut e = FileEditor::new_deferred(PATH.into(), cwd, git, cx);
                     let text = document.text.clone();
                     e.input.update(cx, |i, cx| i.reload_file(text, false, cx));
                     e.document = Some(document);
