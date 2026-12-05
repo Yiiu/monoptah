@@ -26,6 +26,11 @@ const args = process.argv.slice(2);
 fs.appendFileSync(process.env.FAKE_TOOL_LOG, JSON.stringify([name, ...args]) + '\\n');
 if (name === 'uname') console.log('Darwin');
 if (name === 'lipo') console.log(process.env.FAKE_ARCH || 'arm64');
+if (name === 'dmgbuild') {
+  const app = args.find(x => x.startsWith('app=')).slice(4);
+  fs.copyFileSync(path.join(app, 'Contents/Info.plist'), args.at(-1));
+  if (process.env.FAKE_DMG_FAIL) process.exit(1);
+}
 if (name === 'ditto') fs.writeFileSync(args.at(-1), 'zip bytes');
 if (name === 'tar') {
   const plist = path.join(args[3], args[4], 'Contents/Info.plist');
@@ -49,7 +54,7 @@ async function setup(t, { binaryVersion = "0.34.0" } = {}) {
     `#!/bin/sh\nprintf 'Monoptah Native ${binaryVersion}\\n'\n`,
   );
   await chmod(binary, 0o755);
-  for (const name of ["uname", "lipo", "ditto", "tar", "codesign"]) {
+  for (const name of ["uname", "lipo", "ditto", "tar", "codesign", "dmgbuild"]) {
     await writeFile(join(bin, name), fakeTool);
     await chmod(join(bin, name), 0o755);
   }
@@ -59,7 +64,7 @@ async function setup(t, { binaryVersion = "0.34.0" } = {}) {
   process.env.PATH = `${bin}${delimiter}${process.env.PATH}`;
   process.env.FAKE_TOOL_LOG = log;
   t.after(() => {
-    for (const key of ["PATH", "FAKE_TOOL_LOG", "FAKE_ARCH", "FAKE_SIGNATURE"]) {
+    for (const key of ["PATH", "FAKE_TOOL_LOG", "FAKE_ARCH", "FAKE_SIGNATURE", "FAKE_DMG_FAIL"]) {
       if (saved[key] === undefined) delete process.env[key];
       else process.env[key] = saved[key];
     }
@@ -297,4 +302,20 @@ test("output aliases into the built bundle are rejected", async (t) => {
   const caseAlias = join(release, "monoptah native.app");
   if (existsSync(caseAlias))
     assert.throws(() => assertOutsideBundle(join(caseAlias, "new-output"), binary), /must not be inside/);
+});
+
+for (const fail of [false, true]) test(`manual DMG shares the signed app, partial output is discarded (failure=${fail})`, { skip: process.platform !== "darwin" }, async (t) => {
+  const version = "0.62.0";
+  const { binary, out } = await setup(t, { binaryVersion: version });
+  const dmg = join(out, `MonoptahNative_${version}_aarch64.dmg`);
+  if (fail) {
+    process.env.FAKE_DMG_FAIL = "1";
+    await assert.rejects(packageMonoptahNative({ binary, out, version }), /dmgbuild/);
+    assert.ok(!existsSync(dmg));
+    assert.ok(!existsSync(join(out, "artifacts-macos-aarch64.json")));
+  } else {
+    await packageMonoptahNative({ binary, out, version });
+    assert.match(await readFile(dmg, "utf8"), /com\.monoptah\.native/);
+  }
+  assert.ok(!existsSync(join(binary, "../Monoptah Native.app")));
 });

@@ -1,7 +1,7 @@
 // Fork-local (Monoptah). Builds and packages the macOS arm64 app of a native
 // release on the maintainer's Mac, then hands over to CI. GitHub-hosted macOS
 // runners are not used: this script creates the tag and the release with exactly
-// the three unsigned macOS files. The workflow native-release-monoptah.yml builds
+// the unsigned macOS files. The workflow native-release-monoptah.yml builds
 // Linux, Windows and rpm, signs everything (the updater signing key exists on CI
 // only; this script never reads it), publishes the feed and bumps the Homebrew
 // cask. To save time the script dispatches that workflow early, before
@@ -51,7 +51,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { CI_RUNS_JQ, REPOSITORY, ciRunsPath, ciVerdict, describeCi, readCiRuns } from "./native-release-monoptah.mjs";
 import { generateNotes } from "./native-release-notes.mjs";
-import { PLATFORMS, releaseVersion, removeBuiltAppBundle } from "./package-native-monoptah.mjs";
+import { assetNames, PLATFORMS, releaseVersion, removeBuiltAppBundle } from "./package-native-monoptah.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 
@@ -163,7 +163,7 @@ export const packageCommand = (version, outDir) => ({
   args: ["scripts/package-native-monoptah.mjs", BINARY, outDir, version],
 });
 
-// The three macOS release files, found by the patterns of the platform table.
+// The macOS release files, found by the patterns of the platform table.
 // Exactly one match per pattern; other files in the directory (the metadata
 // json) are not release files.
 export function macosReleaseFiles(version, names) {
@@ -715,6 +715,8 @@ export async function runRelease(argv, io) {
     throw new Error(
       "The Metal compiler is missing. GPUI's shaders need it: run xcodebuild -downloadComponent MetalToolchain, then run this again.",
     );
+  if (assetNames(version).dmg && io.capture("dmgbuild", ["--help"]).status !== 0)
+    throw new Error("dmgbuild is required on the release Mac. Install dmgbuild==1.6.7 (see docs/native/release-flow.md) and add it to PATH.");
   const rustc = io.capture("rustc", ["-V"]);
   if (rustc.status !== 0) throw new Error("rustc -V failed. Install the Rust toolchain: https://rustup.rs");
   const rustcVersion = rustc.stdout.trim();

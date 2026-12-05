@@ -14,8 +14,8 @@
 //     publish different words than the PR shows. A gh failure stops the release
 //     before the long build instead.
 //   - the Conventional Commits type of the title decides the section.
-import { REPOSITORY } from "./native-release-monoptah.mjs";
-import { releaseVersion } from "./package-native-monoptah.mjs";
+import { downloadBase, REPOSITORY } from "./native-release-monoptah.mjs";
+import { assetNames, releaseVersion } from "./package-native-monoptah.mjs";
 
 export const GROUPS = [
   "Breaking changes",
@@ -39,11 +39,13 @@ export const BREAKING_FOOTER = /^BREAKING[ -]CHANGE:/m;
 
 const TAG_PATTERN = /^native-v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
-export const DOWNLOADS_SECTION = `## Downloads and updates
+export function downloadsSection(version) {
+  const { dmg } = assetNames(version);
+  return `## Downloads and updates
 
 Download packages from [Yiiu/monoptah releases](https://github.com/${REPOSITORY}/releases).
 
-- macOS Apple silicon: app archive and ZIP.
+- macOS Apple silicon: ${dmg ? `[Download the DMG](${downloadBase(version)}/${dmg}), open it and drag Monoptah Native to Applications.` : "app archive and ZIP."}
 - Linux x86_64: AppImage, DEB and RPM (built on AlmaLinux 10).
 - Windows x86_64: NSIS installer.
 - Every updater package and the shared native update feed are signed. Native releases use their own feed and do not replace the Tauri update feed.
@@ -53,6 +55,7 @@ Download packages from [Yiiu/monoptah releases](https://github.com/${REPOSITORY}
 - macOS packages are ad-hoc signed and are not Apple-notarized. The Windows installer is unsigned, so SmartScreen warns on first install.
 - Linux and Windows desktop interaction still need broader runtime testing. The in-app HTML viewer is macOS only; on Linux and Windows the viewer offers to open HTML with the default app.
 `;
+}
 
 const versionParts = (version) => version.split(".").map(Number);
 export function compareVersions(a, b) {
@@ -169,7 +172,7 @@ export function renderNotes({ version, previous, groups, highlights }) {
   if (groups.length === 0) body.push(`No user-visible changes since ${previous}.`);
   for (const { group, lines } of groups) body.push(`### ${group}\n\n${lines.join("\n")}`);
   parts.push(body.join("\n\n"));
-  parts.push(DOWNLOADS_SECTION.trimEnd());
+  parts.push(downloadsSection(version).trimEnd());
   return `${parts.join("\n\n")}\n`;
 }
 
