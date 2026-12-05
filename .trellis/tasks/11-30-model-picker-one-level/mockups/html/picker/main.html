@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en" data-appearance="dark">
+<head>
+<meta charset="utf-8">
+<meta name="ryugi-icons" content="1">
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="picker.css">
+<style>
+  body { height: 640px; position: relative; overflow: hidden; }
+  .transcript { position: absolute; inset: 24px 60px auto; color: rgba(var(--ink), .35); font-size: 13px; line-height: 1.6; }
+  .transcript p { margin: 0 0 10px; }
+  .wrap { position: absolute; left: 60px; right: 60px; bottom: 34px; }
+  .float { display: flex; gap: 6px; justify-content: flex-end; margin-bottom: 8px; }
+  .fpill { height: 24px; padding: 0 8px; border-radius: 6px; background: var(--pill); display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: rgba(var(--ink), .8); }
+  .fpill .add { color: #6cc070; } .fpill .del { color: #e0705c; }
+  .bars { display: inline-flex; gap: 1px; } .bars i { width: 5px; height: 8px; border-radius: 1px; background: #6cc070; } .bars i.d { background: #e0705c; } .bars i.n { background: rgba(var(--ink), .2); }
+  .composer { background: var(--composer); border: 1px solid var(--border); border-radius: 14px; padding: 12px 10px 10px; }
+  .composer .ph { color: rgba(var(--ink), .35); padding: 2px 4px 14px; }
+  .bar { display: flex; align-items: center; gap: 6px; }
+  .sq { width: 26px; height: 26px; border-radius: 6px; background: rgba(var(--ink), .1); display: grid; place-items: center; }
+  .pill { height: 26px; padding: 0 6px; border-radius: 6px; background: rgba(var(--ink), .1); display: inline-flex; align-items: center; gap: 5px; font-size: 13px; }
+  .pill:hover, .pill.open { background: rgba(var(--ink), .15); }
+  .pill .eff { color: rgba(var(--ink), .55); }
+  .pill .bolt { color: var(--accent); display: grid; }
+  .pill .shield { color: #e5a84b; display: grid; }
+  .bar .spacer { flex: 1; }
+  .hint { font-size: 12px; color: rgba(var(--ink), .35); margin-right: 6px; }
+  .send { height: 26px; padding: 0 10px 0 7px; border-radius: 6px; background: var(--accent); color: var(--on-accent); display: inline-flex; align-items: center; gap: 4px; font-weight: 600; font-size: 13px; }
+  .below { display: flex; gap: 14px; padding: 8px 6px 0; font-size: 12px; color: rgba(var(--ink), .4); }
+  .below span { display: inline-flex; align-items: center; gap: 5px; }
+  #pop { position: absolute; left: 96px; bottom: 140px; }
+  #pop[hidden] { display: none; }
+</style>
+</head>
+<body>
+<div class="transcript">
+  <p>Updated <code>pickers.rs</code> to render provider tabs along the top and moved the settings footer under the list.</p>
+  <p>Ran <code>cargo ntest pickers</code>: 18 passed.</p>
+</div>
+
+<div id="pop"></div>
+
+<div class="wrap">
+  <div class="float">
+    <span class="fpill">Commit <ryugi-icon name="chevron-down" size="12"></ryugi-icon></span>
+    <span class="fpill"><span class="add">+42</span><span class="del">−7</span><span class="bars"><i></i><i></i><i></i><i class="d"></i><i class="n"></i></span></span>
+  </div>
+  <div class="composer">
+    <div class="ph">Ask Claude to change something…</div>
+    <div class="bar">
+      <button class="sq" aria-label="More"><ryugi-icon name="plus" size="15"></ryugi-icon></button>
+      <button class="pill open" id="model" aria-haspopup="dialog" aria-expanded="true"></button>
+      <button class="pill"><span class="shield"><ryugi-icon name="shield" size="14"></ryugi-icon></span>Ask</button>
+      <span class="spacer"></span>
+      <span class="hint">Enter to send</span>
+      <button class="send"><ryugi-icon name="chevron-up" size="15"></ryugi-icon>Send</button>
+    </div>
+  </div>
+  <div class="below">
+    <span><ryugi-icon name="monitor" size="12"></ryugi-icon>Current checkout</span>
+    <span><ryugi-icon name="git-branch" size="12"></ryugi-icon>feat/model-picker</span>
+  </div>
+</div>
+
+<script src="picker.js"></script>
+<script>
+  const s = ModelPicker.preset("main");
+  const pill = document.getElementById("model");
+  const pop = document.getElementById("pop");
+  const paint = (st) => {
+    const m = ModelPicker.find(st.cur.p, st.cur.id);
+    const name = m.id === null ? m.sub : m.name;
+    const eff = m.eff && m.eff.length ? ModelPicker.EFF_NAME[st.effort ?? m.def] : "";
+    pill.innerHTML = `${ModelPicker.icon(st.cur.p, true)}<span>${name}</span>${eff ? `<span class="eff">${eff}</span>` : ""}${st.fast ? `<span class="bolt"><ryugi-icon name="zap" size="13"></ryugi-icon></span>` : ""}<ryugi-icon name="chevron-down" size="12" style="opacity:.5"></ryugi-icon>`;
+  };
+  ModelPicker.mount(pop, s, paint);
+  pill.addEventListener("click", () => {
+    pop.hidden = !pop.hidden;
+    pill.classList.toggle("open", !pop.hidden);
+    pill.setAttribute("aria-expanded", String(!pop.hidden));
+    if (!pop.hidden) pop.querySelector("input")?.focus();
+  });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") { pop.hidden = true; pill.classList.remove("open"); } });
+</script>
+</body>
+</html>

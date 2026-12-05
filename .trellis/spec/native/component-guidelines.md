@@ -178,6 +178,12 @@ tests verify that only supported denial replies carry a reason.
 - Handlers sit on the element that owns the key context: the `Shell` root
   (`.key_context("Workspace").track_focus(&self.focus).on_action(cx.listener(..))`).
   While a blocking modal is open, `shortcuts::block_menu_actions` disables menu actions.
+- A picker with focusable settings beside its list scopes its shortcuts to both surfaces.
+  `ModelList::action_scope(&list)` wraps the list and footer so the shortcuts still apply
+  when the slider or its menu owns focus. A numbered shortcut consumes the key even when
+  the slot is empty. `model_picker_shortcuts_are_dispatched_locally_in_the_workspace`
+  checks the resolved actions in a real `Shell` window.
+  Session pickers also participate in `Conversation::archive_shortcut_blocked`.
 
 ## Focus
 

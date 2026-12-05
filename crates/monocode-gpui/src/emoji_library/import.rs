@@ -960,7 +960,8 @@ impl EmojiLibraryView {
         };
         let (kind, model, account) = (d.model.kind, d.model.model.clone(), d.model.account.clone());
         let project = self.work_dir(cx);
-        let list = cx.new(|cx| ModelList::new_for(kind, model, &project, account, cx));
+        let list =
+            cx.new(|cx| ModelList::new_for(kind, model, &project, account, cx).let_menu_dismiss());
         #[cfg(test)]
         let list_for_test = list.clone();
         let focus = list.read(cx).search_focus(cx);

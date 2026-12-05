@@ -17,8 +17,7 @@ pub(super) struct ChatState {
     pub(super) sending: Option<String>,
     pub(super) failed: Vec<(String, String)>,
     pub(super) external: Option<(String, bool)>,
-    /// ModelPicker with `hideSettings`: the model list opens on its own.
-    pub(super) models: Option<(Entity<ModelList>, Vec<Subscription>)>,
+    pub(super) models: Option<super::model_settings::OpenModelPicker>,
     /// The setting pills' anchors, by `ComposerMenu::Setting` index.
     pub(super) setting_anchors: Vec<AnchorSlot>,
 }
@@ -597,114 +596,6 @@ impl Conversation {
     pub(crate) fn mono_take_failures(&mut self) -> Vec<(String, String)> {
         std::mem::take(&mut self.mono_ui.failed)
     }
-    pub(crate) fn mono_model_options(&self) -> Vec<MenuItem> {
-        let mut items: Vec<MenuAction> = Vec::new();
-        if self.model_info().is_some_and(|m| !m.efforts.is_empty()) {
-            items.push(
-                MenuAction::new("reasoning", self.effort_setting_label())
-                    .value(self.effort_label())
-                    .submenu(self.effort_items()),
-            );
-        }
-        if self.model_info().is_some_and(|m| m.fast) {
-            items.push(MenuAction::new("fast", "Fast").toggle(self.settings.fast));
-        }
-        if let Some(model) = self.model_info().filter(|m| !m.tiers.is_empty()) {
-            let mut tiers =
-                vec![MenuAction::new("tier:", "Standard").checked(self.selected_tier().is_none())];
-            tiers.extend(model.tiers.iter().map(|(id, name)| {
-                MenuAction::new(format!("tier:{id}"), name.clone())
-                    .checked(self.selected_tier() == Some(id.as_str()))
-            }));
-            items.push(
-                MenuAction::new("service-tier", "Service Tier")
-                    .value(
-                        self.selected_tier()
-                            .and_then(|id| model.tiers.iter().find(|(key, _)| key == id))
-                            .map(|(_, label)| label.as_str())
-                            .unwrap_or_else(|| self.selected_tier().unwrap_or("Standard"))
-                            .to_owned(),
-                    )
-                    .submenu(tiers),
-            );
-        }
-        if self.model_info().is_some_and(|m| m.thinking) {
-            items.push(
-                MenuAction::new("thinking", "Thinking")
-                    .toggle(self.settings.thinking.unwrap_or(false)),
-            );
-        }
-        if let Some(model) = self.model_info() {
-            for control in &model.controls {
-                if Kind::from_id(&self.summary.provider) == Kind::OpenCode && control.id == "agent"
-                {
-                    continue;
-                }
-                let selected = self
-                    .settings
-                    .model_settings
-                    .get(&control.id)
-                    .unwrap_or(&control.current);
-                let label = match control.id.as_str() {
-                    "effort" | "reasoning" => "Effort",
-                    _ => &control.name,
-                };
-                if model_control_toggle(control) {
-                    items.push(
-                        MenuAction::new(format!("model-toggle:{}", control.id), label.to_owned())
-                            .toggle(selected == "true"),
-                    );
-                    continue;
-                }
-                let choices = control
-                    .choices
-                    .iter()
-                    .map(|(value, name)| {
-                        let key =
-                            serde_json::to_string(&(control.id.clone(), value.clone())).unwrap();
-                        MenuAction::new(format!("model-setting:{key}"), name.clone())
-                            .checked(selected == value)
-                    })
-                    .collect();
-                items.push(
-                    MenuAction::new(format!("model-control:{}", control.id), label.to_owned())
-                        .value(
-                            control
-                                .choices
-                                .iter()
-                                .find(|(value, _)| value == selected)
-                                .map(|(_, name)| name)
-                                .unwrap_or(selected)
-                                .clone(),
-                        )
-                        .submenu(choices),
-                );
-            }
-        }
-        items.sort_by_key(|action| {
-            let key = action
-                .id
-                .strip_prefix("model-control:")
-                .or_else(|| action.id.strip_prefix("model-toggle:"))
-                .unwrap_or(&action.id);
-            match key {
-                "fast" => 0,
-                "lead" => 1,
-                "effort" => 2,
-                "sidekick" => 3,
-                "reasoning" if Kind::from_id(&self.summary.provider) == Kind::Codex => 5,
-                "reasoning" => 4,
-                "reasoningEffort" | "reasoning_effort" => 5,
-                "service-tier" | "serviceTier" => 6,
-                "thinking" => 7,
-                "variant" => 8,
-                "agent" => 9,
-                "context" => 10,
-                _ => 99,
-            }
-        });
-        items.into_iter().map(MenuItem::from).collect()
-    }
     /// Applies a setting of the current model (effort, fast mode, tier, ...). A reply that is
     /// still going keeps the settings it started with: the next turn reads the new ones, as in
     /// the composer's menus.
@@ -1011,67 +902,6 @@ impl Conversation {
     pub(crate) fn mono_menus_open(&self) -> (bool, bool) {
         (self.mono_ui.models.is_some(), self.menu.is_some())
     }
-    /// `ModelPicker` with `hideSettings`: its trigger opens the model list.
-    pub(super) fn toggle_mono_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.mono_ui.models.is_some() {
-            self.close_mono_models(window, cx);
-            return;
-        }
-        self.menu = None;
-        self.completion
-            .update(cx, |completion, cx| completion.dismiss(cx));
-        self.git_picker = None;
-        self.git_events = None;
-        let provider = Kind::from_id(&self.summary.provider);
-        let list = cx.new(|cx| {
-            let hidden = cx
-                .try_global::<crate::settings::Preferences>()
-                .map(|p| p.hidden_for(&self.summary.cwd))
-                .unwrap_or_default();
-            ModelList::new_for(
-                provider,
-                self.model.clone(),
-                &self.summary.cwd,
-                self.settings.account.clone(),
-                cx,
-            )
-            .hide_providers(hidden)
-            .allow_provider_switch(true)
-        });
-        let events = vec![cx.subscribe_in(
-            &list,
-            window,
-            |this, _, picked: &ModelPicked, window, cx| {
-                if this.apply_model_pick(picked, cx) {
-                    this.close_mono_models(window, cx);
-                }
-            },
-        )];
-        window.focus(&list.read(cx).search_focus(cx), cx);
-        self.mono_ui.models = Some((list, events));
-        cx.notify();
-    }
-    pub(super) fn model_list_popover(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (list, _) = self.mono_ui.models.as_ref()?;
-        let this = cx.entity().downgrade();
-        Some(
-            popover("composer-models", Anchor::Slot(self.model_anchor.clone()))
-                .side(Side::Top)
-                .align(Align::End)
-                .width(310.)
-                .height(442.)
-                .on_dismiss(move |window, cx| {
-                    let _ = this.update(cx, |this, cx| this.close_mono_models(window, cx));
-                })
-                .child(list.clone())
-                .into_any_element(),
-        )
-    }
-    fn close_mono_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.mono_ui.models = None;
-        window.focus(&self.input.focus_handle(cx), cx);
-        cx.notify();
-    }
     /// ModelControlPills' select menus: effort (with fast and service tier
     /// grouped under it), then each provider control.
     pub(super) fn mono_setting_menu(
@@ -1104,14 +934,7 @@ impl Conversation {
                 );
             }
             if !model.tiers.is_empty() {
-                let mut tiers = vec![
-                    MenuAction::new("tier:", "Standard").checked(self.selected_tier().is_none()),
-                ];
-                tiers.extend(model.tiers.iter().map(|(id, name)| {
-                    MenuAction::new(format!("tier:{id}"), name.clone())
-                        .checked(self.selected_tier() == Some(id.as_str()))
-                }));
-                group(&mut items, "Service Tier", tiers);
+                group(&mut items, "Service Tier", self.tier_items(model));
             }
             if items
                 .iter()
@@ -1124,18 +947,11 @@ impl Conversation {
             return ("Effort", items, 210., MenuStyle::Explorer);
         }
         if let Some(control) = model.controls.get(ix - 1) {
-            let selected = self
-                .settings
-                .model_settings
-                .get(&control.id)
-                .unwrap_or(&control.current);
-            items.extend(control.choices.iter().map(|(value, name)| {
-                let key = serde_json::to_string(&(control.id.clone(), value.clone())).unwrap();
-                MenuItem::from(
-                    MenuAction::new(format!("model-setting:{key}"), name.clone())
-                        .checked(selected == value),
-                )
-            }));
+            items.extend(
+                self.model_control_items(control)
+                    .into_iter()
+                    .map(MenuItem::from),
+            );
         }
         ("Model setting", items, 210., MenuStyle::Explorer)
     }
@@ -1156,9 +972,7 @@ impl Conversation {
         } else {
             Vec::new()
         };
-        let models_open = self.menu_is(ComposerMenu::Model)
-            || self.menu_is(ComposerMenu::Recent)
-            || self.mono_ui.models.is_some();
+        let models_open = self.menu_is(ComposerMenu::Recent) || self.mono_ui.models.is_some();
         let kind = Kind::from_id(&self.summary.provider);
         div()
             .id("mono-composer")
@@ -1228,8 +1042,7 @@ impl Conversation {
                                     .aria_expanded(models_open)
                                     .child(self.model_anchor.probe())
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        this.mono_ui.models = None;
-                                        this.toggle_menu(ComposerMenu::Model, window, cx)
+                                        this.toggle_model_picker(window, cx)
                                     }))
                                     .on_mouse_down(
                                         MouseButton::Right,

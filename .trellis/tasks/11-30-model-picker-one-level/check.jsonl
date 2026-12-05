@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/native/index.md", "reason": "Quality check commands and rules"}
+{"file": ".trellis/spec/native/component-guidelines.md", "reason": "Check shared component reuse, theme colors, aria labels, keybinding contexts"}
+{"file": ".trellis/spec/native/testing.md", "reason": "Check tests are Linux-portable and assertions not weakened"}
+{"file": ".trellis/tasks/11-30-model-picker-one-level/mockups/README.md", "reason": "Compare the built UI against the approved mockups"}

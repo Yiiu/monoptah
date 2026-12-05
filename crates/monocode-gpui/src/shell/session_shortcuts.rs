@@ -178,6 +178,116 @@ mod tests {
     }
 
     #[gpui::test]
+    fn model_picker_shortcuts_are_dispatched_locally_in_the_workspace(cx: &mut TestAppContext) {
+        use crate::pickers::{NextModelTab, PickModelRow, PreviousModelTab};
+        use gpui::Action;
+        use std::{cell::RefCell, rc::Rc};
+
+        setup(cx);
+        let (window, _, active) = super::super::tests::window(cx);
+        let dispatched = Rc::new(RefCell::new(Vec::new()));
+        let _observer = cx.update(|cx| {
+            let dispatched = dispatched.clone();
+            cx.observe_keystrokes(move |event, _, _| {
+                if let Some(action) = &event.action {
+                    dispatched.borrow_mut().push(action.name());
+                }
+            })
+        });
+        window
+            .update(cx, |shell, window, cx| shell.focus_active(window, cx))
+            .unwrap();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.refresh().unwrap();
+        visual.simulate_keystrokes("secondary-1 ctrl-tab");
+        assert_eq!(
+            dispatched.take(),
+            [ActivateTab::name_for_type(), NextTab::name_for_type()],
+            "the same keystrokes reach the workspace before opening the picker",
+        );
+
+        window
+            .update(visual, |shell, window, cx| {
+                shell.open(active, window, cx);
+                let mut prefs = shell.workspace.preferences.clone();
+                prefs.favorite_models = ["haiku", "opus"]
+                    .into_iter()
+                    .map(|model| crate::settings::ModelChoice {
+                        provider: "claude".into(),
+                        model: Some(model.into()),
+                    })
+                    .collect();
+                cx.set_global(prefs);
+                shell.sessions[&active]
+                    .update(cx, |session, cx| session.toggle_model_menu(window, cx));
+            })
+            .unwrap();
+        visual.refresh().unwrap();
+        let favorites = visual.debug_bounds("model-tab-favorites").unwrap();
+        visual.simulate_click(favorites.center(), Default::default());
+        visual.refresh().unwrap();
+        visual.simulate_keystrokes("ctrl-shift-tab ctrl-tab secondary-2");
+        assert_eq!(
+            dispatched.take(),
+            [
+                PreviousModelTab::name_for_type(),
+                NextModelTab::name_for_type(),
+                PickModelRow::name_for_type(),
+            ],
+        );
+        window
+            .read_with(visual, |shell, cx| {
+                assert_eq!(shell.workspace.active, Some(active));
+                assert_eq!(
+                    shell.sessions[&active].read(cx).mono_model().as_deref(),
+                    Some("opus")
+                );
+            })
+            .unwrap();
+
+        // Empty shortcut slots must still consume the key, including the
+        // workspace's special case for activating its last tab.
+        visual.simulate_keystrokes(
+            "secondary-1 secondary-2 secondary-3 secondary-4 secondary-5 secondary-6 secondary-7 secondary-8 secondary-9",
+        );
+        assert_eq!(dispatched.take(), [PickModelRow::name_for_type(); 9]);
+        window
+            .read_with(visual, |shell, cx| {
+                assert_eq!(shell.workspace.active, Some(active));
+                assert_eq!(
+                    shell.sessions[&active].read(cx).mono_model().as_deref(),
+                    Some("opus")
+                );
+            })
+            .unwrap();
+        assert!(visual.debug_bounds("model-tab-favorites").is_some());
+    }
+
+    #[gpui::test]
+    fn switch_model_shortcut_still_opens_the_recent_models_menu(cx: &mut TestAppContext) {
+        setup(cx);
+        let (window, _, active) = super::super::tests::window(cx);
+        window
+            .update(cx, |shell, window, cx| shell.focus_active(window, cx))
+            .unwrap();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.refresh().unwrap();
+        visual.simulate_keystrokes("secondary-.");
+        visual.refresh().unwrap();
+        assert!(
+            visual
+                .debug_bounds(r#"menu-action-recent-model:["claude",null]"#)
+                .is_some()
+        );
+        assert!(visual.debug_bounds("model-tab-favorites").is_none());
+        window
+            .read_with(visual, |shell, _| {
+                assert_eq!(shell.workspace.active, Some(active))
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
     fn archive_shortcut_does_not_archive_behind_a_picker_or_composer_menu(cx: &mut TestAppContext) {
         setup(cx);
         let (window, _, active) = super::super::tests::window(cx);

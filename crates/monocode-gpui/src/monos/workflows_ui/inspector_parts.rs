@@ -202,7 +202,9 @@ impl Monos {
         let state = self.board_model_state(&step, cx);
         let view = chat.read(cx);
         let (project, account) = (view.summary.cwd.clone(), view.settings.account.clone());
-        let list = cx.new(|cx| ModelList::new_for(state.kind, state.native, &project, account, cx));
+        let list = cx.new(|cx| {
+            ModelList::new_for(state.kind, state.native, &project, account, cx).let_menu_dismiss()
+        });
         let focus = list.read(cx).search_focus(cx);
         let id = node.to_string();
         let picked = cx.subscribe(&list, move |this, _, picked: &ModelPicked, cx| {

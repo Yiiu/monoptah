@@ -497,9 +497,9 @@ impl Conversation {
                     .child("Choose another model")
                     .child(icon("chevron-down", 11.).text_color(content(0.5)))
                     .when(!switching, |d| {
-                        d.on_click(cx.listener(|this, _, window, cx| {
-                            this.toggle_menu(ComposerMenu::Model, window, cx)
-                        }))
+                        d.on_click(
+                            cx.listener(|this, _, window, cx| this.toggle_model_picker(window, cx)),
+                        )
                     }),
                 )
             });

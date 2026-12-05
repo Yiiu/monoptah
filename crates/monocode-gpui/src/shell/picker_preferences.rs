@@ -7,14 +7,12 @@ impl Shell {
         let observer = cx.observe_global::<crate::settings::Preferences>(|this, cx| {
             let prefs = cx.global::<crate::settings::Preferences>();
             let saved = &mut this.workspace.preferences;
-            if saved.model_picker_tab == prefs.model_picker_tab
-                && saved.favorite_models == prefs.favorite_models
+            if saved.favorite_models == prefs.favorite_models
                 && saved.recent_models == prefs.recent_models
                 && saved.file_view_mode == prefs.file_view_mode
             {
                 return;
             }
-            saved.model_picker_tab = prefs.model_picker_tab.clone();
             saved.favorite_models = prefs.favorite_models.clone();
             saved.recent_models = prefs.recent_models.clone();
             saved.file_view_mode = prefs.file_view_mode.clone();

@@ -884,6 +884,7 @@ impl Automations {
             .child(
                 div()
                     .id("automation-model")
+                    .debug_selector(|| "automation-model".into())
                     .relative()
                     .role(Role::Button)
                     .aria_label("Choose automation model")

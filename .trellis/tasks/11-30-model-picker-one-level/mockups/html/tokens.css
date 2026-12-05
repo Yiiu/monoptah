@@ -1,0 +1,15 @@
+/* Monoptah Native, the user's custom theme (warm brown + pink accent). Dark only. */
+:root,
+[data-appearance="dark"] {
+  --page: #161208;
+  --composer: #1d180e;
+  --border: #413b31;
+  --pill: #312c22;
+  --popover: #201a11;
+  --accent: #f06eae;
+  --on-accent: #000000;
+  --ink: 250, 244, 234; /* content(alpha) = rgba(var(--ink), alpha) */
+  --claude: #d97757;
+  --font: -apple-system, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --mono: "SF Mono", "Cascadia Mono", Consolas, monospace;
+}

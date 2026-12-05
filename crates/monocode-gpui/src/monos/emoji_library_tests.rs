@@ -1027,6 +1027,12 @@ fn picking_another_model_sorts_the_open_zip_again_with_it(cx: &mut TestAppContex
     // The shared model list opens under the dialog's model button.
     click(&mut visual, "emoji-lib-import-model");
     visual.refresh().unwrap();
+    let tab = visual.debug_bounds("model-tab-favorites").unwrap();
+    let list_bounds = visual.debug_bounds("model-list").unwrap();
+    assert!(
+        tab.bottom() < list_bounds.top(),
+        "provider tabs sit above the list"
+    );
     let list = view(&s, &visual)
         .read_with(&visual, |v, _| v.model_list())
         .expect("the shared model list opens");
