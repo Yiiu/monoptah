@@ -1,9 +1,11 @@
 // Fork-local (Monoptah). Packaging runs against fake macOS tools; nothing is
 // signed for real and no app is launched.
 import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, symlinkSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, rmdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
@@ -339,4 +341,38 @@ test("do not publish a DMG that contains an incomplete signed bundle", { skip: p
   await assert.rejects(packageMonoptahNative({ binary, out, version }), /codesign/);
   assert.ok((await calls(log)).some(([n, arg]) => n === "hdiutil" && arg === "detach"));
   assert.ok(!existsSync(join(out, `MonoptahNative_${version}_aarch64.dmg`)));
+});
+
+// The fake tools above cannot detect Finder flags applied to an otherwise valid signed app.
+// The release Mac requires dmgbuild on PATH, so release-time native:check runs this test.
+test("the actual Finder layout preserves a signed app inside the DMG", {
+  skip: process.platform !== "darwin" || spawnSync("dmgbuild", ["--help"]).status !== 0,
+}, async () => {
+  const dir = await mkdtemp(join(tmpdir(), "monoptah-real-dmg-"));
+  const mount = await mkdtemp(join(tmpdir(), "monoptah-readonly-"));
+  try {
+    const app = join(dir, "Monoptah Native.app");
+    await mkdir(join(app, "Contents/MacOS"), { recursive: true });
+    await copyFile("/usr/bin/true", join(app, "Contents/MacOS/fixture"));
+    await writeFile(join(app, "Contents/Info.plist"), `<?xml version="1.0"?><plist version="1.0"><dict>
+      <key>CFBundleIdentifier</key><string>test.monoptah.fixture</string>
+      <key>CFBundleExecutable</key><string>fixture</string>
+      <key>CFBundlePackageType</key><string>APPL</string></dict></plist>`);
+    execFileSync("codesign", ["--force", "--sign", "-", app]);
+    const verify = path => execFileSync("codesign", ["--verify", "--deep", "--strict", path]);
+    verify(app);
+    const assets = fileURLToPath(new URL("./native-dmg/", import.meta.url));
+    const image = join(dir, "fixture.dmg");
+    execFileSync("dmgbuild", ["-s", join(assets, "settings.py"), "-D", `app=${app}`,
+      "-D", `background=${join(assets, "background.png")}`, "Monoptah Fixture", image]);
+    execFileSync("hdiutil", ["attach", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mount, image]);
+    try {
+      verify(join(mount, "Monoptah Native.app"));
+    } finally {
+      execFileSync("hdiutil", ["detach", mount]);
+    }
+  } finally {
+    await rmdir(mount);
+    await rm(dir, { recursive: true, force: true });
+  }
 });
