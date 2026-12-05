@@ -8,4 +8,5 @@ window_rect = ((160, 140), (568, 320))
 icon_locations = {"Monoptah Native.app": (138, 148), "Applications": (430, 148)}
 icon_size = 92
 text_size = 12
-hide_extensions = ["Monoptah Native.app"]
+# Leave extension visibility to Finder. Setting it on the bundle writes FinderInfo
+# after signing, which makes codesign --verify --strict reject the installed app.
