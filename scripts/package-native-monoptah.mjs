@@ -16,7 +16,8 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readlink, rename, rm, rmdir, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -36,10 +37,13 @@ export function releaseVersion(version) {
 }
 
 export function assetNames(version) {
-  releaseVersion(version);
+  const [major, minor, patch] = releaseVersion(version).split(".").map(Number);
+  // Keep tag-only recovery compatible with all previously published assets.
+  const hasDmg = major > 0 || minor > 61 || (minor === 61 && patch > 1);
   const stem = `MonoptahNative_${version}_aarch64`;
   return {
     updater: `${stem}.app.tar.gz`,
+    ...(hasDmg ? { dmg: `${stem}.dmg` } : {}),
     zip: `${stem}.zip`,
     sha256: `${stem}.zip.sha256`,
   };
@@ -53,6 +57,7 @@ export function artifactRecords(version) {
     { filename: names.updater, target: "darwin-aarch64-app" },
     { filename: names.zip, target: null },
     { filename: names.sha256, target: null },
+    ...(names.dmg ? [{ filename: names.dmg, target: null }] : []),
   ];
 }
 
@@ -80,14 +85,9 @@ export const PLATFORMS = [
     os: "macos-latest",
     rust: "aarch64-apple-darwin",
     arch: "aarch64",
-    assets: (version) => {
-      const names = assetNames(version);
-      return [
-        { pattern: exact(names.updater), target: "darwin-aarch64-app" },
-        { pattern: exact(names.zip), target: null },
-        { pattern: exact(names.sha256), target: null },
-      ];
-    },
+    assets: (version) => artifactRecords(version).map(({ filename, target }) => ({
+      pattern: exact(filename), target,
+    })),
   },
   {
     kind: "linux",
@@ -139,7 +139,8 @@ export const recordsFileName = (platform) =>
 
 // Every file a release carries: each platform's assets plus a .sig next to each
 // updater package. Used to check the published file list.
-export const RELEASE_FILE_COUNT = 12;
+export const releaseFileCount = (version) => PLATFORMS.flatMap(p => p.assets(version))
+  .reduce((total, asset) => total + (asset.target ? 2 : 1), 0);
 
 function run(command, args, options = {}) {
   const result = spawnSync(command, args, {
@@ -280,6 +281,34 @@ export async function packageMonoptahNative({ binary, out, version }) {
       .update(await readFile(join(out, names.zip)))
       .digest("hex");
     await writeFile(join(out, names.sha256), `${digest}  ${names.zip}\n`);
+    if (names.dmg) {
+      // Publish only a complete image. Keep the build on the same filesystem for rename.
+      const stage = await mkdtemp(join(out, ".dmg-"));
+      try {
+        const image = join(stage, names.dmg);
+        run("dmgbuild", ["-s", join(root, "scripts/native-dmg/settings.py"),
+          "-D", `app=${app}`, "-D", `background=${join(root, "scripts/native-dmg/background.png")}`,
+          "Monoptah Native", image]);
+        // A successful image conversion does not prove that the payload was copied intact.
+        // Never recursively remove a mount point, even after a failed detach.
+        const mount = await mkdtemp(join(tmpdir(), "monoptah-dmg-check-"));
+        try {
+          run("hdiutil", ["attach", "-readonly", "-noautoopen", "-nobrowse", "-mountpoint", mount, image]);
+          try {
+            run("codesign", ["--verify", "--deep", "--strict", join(mount, APP_NAME)]);
+            if (await readlink(join(mount, "Applications")) !== "/Applications")
+              throw new Error("Wrong Applications shortcut in the installer");
+          } finally {
+            run("hdiutil", ["detach", mount]);
+          }
+        } finally {
+          await rmdir(mount);
+        }
+        await rename(image, join(out, names.dmg));
+      } finally {
+        await rm(stage, { recursive: true, force: true });
+      }
+    }
     // Same metadata shape as upstream's artifacts-*.json.
     const artifacts = artifactRecords(version);
     await writeFile(

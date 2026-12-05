@@ -30,7 +30,7 @@ import {
 } from "./native-release-monoptah.mjs";
 import {
   PLATFORMS,
-  RELEASE_FILE_COUNT,
+  releaseFileCount,
   TARGETS,
   artifactRecords,
   assetNames,
@@ -126,7 +126,7 @@ test("the platform table covers exactly the feed targets and the release file co
   assert.deepEqual([...targets].sort(), [...TARGETS].sort());
   // Each updater package plus its .sig, plus the files that are not signed.
   const unsigned = PLATFORMS.flatMap((p) => p.assets("0.34.0")).filter((a) => !a.target).length;
-  assert.equal(targets.length * 2 + unsigned, RELEASE_FILE_COUNT);
+  assert.equal(targets.length * 2 + unsigned, releaseFileCount("0.34.0"));
   // The sample records above name every asset the patterns expect.
   for (const platform of PLATFORMS) {
     const file = `artifacts-${platform.kind}-${platform.arch}.json`;
@@ -170,7 +170,7 @@ test("the build plan skips platforms whose files are all published", () => {
   // A platform with only some of its files published is refused, naming it.
   assert.throws(
     () => planBuilds("0.34.0", ["MonoptahNative_0.34.0_aarch64.zip"]),
-    /macos files on release native-v0\.34\.0 are incomplete.*Delete every published macos asset/s,
+    /macos files on release native-v0\.34\.0 are incomplete.*Upload only the missing macOS files/s,
   );
   assert.throws(
     () => planBuilds("0.34.0", ["MonoptahNative_0.34.0_amd64.AppImage", ...done.reuse.filter((n) => n.endsWith(".exe") || n.endsWith(".rpm") || n.startsWith("MonoptahNative_0.34.0_aarch64"))]),
@@ -316,7 +316,7 @@ test("the plan command prints step output lines", async (t) => {
   const bad = run(["plan", published]);
   assert.notEqual(bad.status, 0);
   assert.match(bad.stderr, /incomplete or ambiguous/);
-  assert.equal(run(["file-count"]).stdout.trim(), String(RELEASE_FILE_COUNT));
+  assert.equal(run(["file-count"]).stdout.trim(), String(releaseFileCount("0.34.0")));
 });
 
 test("the records command writes metadata only for reused platforms", async (t) => {
@@ -393,7 +393,7 @@ signingTest("signing produces a feed and package signature that verify with the 
     TAURI_SIGNING_PRIVATE_KEY_PASSWORD: "",
   };
   const files = await prepareMonoptahRelease(dist, notes, env);
-  assert.equal(files.length, RELEASE_FILE_COUNT);
+  assert.equal(files.length, releaseFileCount("0.34.0"));
   assert.deepEqual(files, [
     "monoptah-native_0.34.0_amd64.deb",
     "monoptah-native_0.34.0_amd64.deb.sig",
@@ -669,4 +669,19 @@ test("ciGate fails at once, naming the runs, when every run finished without suc
   await assert.rejects(ciGate(io, SHA40, { attempts: 6, sleepMs: 1 }), /run 7 \(failure\) https:\/\/example\.test\/runs\/7/);
   assert.equal(calls.reads.length, 1);
   assert.equal(calls.sleeps, 0);
+});
+
+test("DMG is required for new releases only, and never becomes an updater target", () => {
+  for (const [v, count] of [["0.61.1", 3], ["0.61.2", 4], ["0.62.0", 4], ["1.0.0", 4]]) {
+    const rows = artifactRecords(v);
+    assert.equal(rows.length, count);
+    assert.equal(releaseFileCount(v), count + 9);
+    const assets = rows.map(r => ({name: r.filename, state: "uploaded"}));
+    assert.equal(macosFilesReady(v, assets), true);
+    if (count === 4) {
+      assert.deepEqual(rows.at(-1), {filename: `MonoptahNative_${v}_aarch64.dmg`, target: null});
+      assert.equal(macosFilesReady(v, assets.slice(0, 3)), false);
+      assert.equal(macosFilesReady(v, [...assets.slice(0, 3), {...assets[3], state: "starter"}]), false);
+    }
+  }
 });

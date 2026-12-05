@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="568" height="292" viewBox="0 0 568 292">
+  <title>Monoptah Native · 拖拽安装背景</title>
+  <defs>
+    <linearGradient id="paper" x1="0" y1="1" x2="1" y2="0"><stop stop-color="#F2EFFA"/><stop offset=".54" stop-color="#F6F5FA"/><stop offset="1" stop-color="#E9F3FA"/></linearGradient>
+    <linearGradient id="pixels" x1="0" y1="1" x2="1" y2="0"><stop stop-color="#C8BDE6"/><stop offset=".63" stop-color="#D8D3EE"/><stop offset="1" stop-color="#D8E6F3"/></linearGradient>
+  </defs>
+  <path fill="url(#paper)" d="M0 0h568v292H0z"/>
+  <!-- One oversized, cropped version of the app's eight-pixel mark. Keep the Finder interaction row open. -->
+  <path fill="url(#pixels)" d="M-38 98h64v64h-64z M49 98h64v64H49z M-102 162h64v64h-64z M113 162h64v64h-64z M-102 249h64v64h-64z M113 249h64v64h-64z M-38 313h64v64h-64z M49 313h64v64H49z M6 207h64v64H6z" transform="translate(-49 46)"/>
+  <text x="284" y="55" text-anchor="middle" font-family="Helvetica Neue,Helvetica,sans-serif" font-size="25" font-weight="600" letter-spacing="-.85" fill="#252741">Monoptah<tspan font-weight="400" fill="#676980"> Native</tspan></text>
+  <path d="M254 148h59m-8-8 8 8-8 8" fill="none" stroke="#4B4F78" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="284" y="258" text-anchor="middle" font-family="PingFang SC,Helvetica Neue,sans-serif" font-size="13" fill="#555772" letter-spacing=".6">拖到右侧安装</text>
+</svg>

@@ -2,14 +2,14 @@
 # normally by `npm run native:release:mac -- X.Y.Z`. That script builds and
 # packages the macOS app on the maintainer's Mac (GitHub-hosted macOS runners are
 # not used at all), pushes the tag native-vX.Y.Z and creates the release with the
-# three macOS files. This workflow builds the Linux x86_64, Windows x86_64 and rpm
+# required macOS files. This workflow builds the Linux x86_64, Windows x86_64 and rpm
 # apps on CI and publishes:
 #   - a GitHub Release native-vX.Y.Z with, per platform, the updater package and
 #     its signature (what the in-app updater downloads):
-#       macOS arm64    MonoptahNative_X.Y.Z_aarch64.app.tar.gz (+ .sig), plus the
-#                      .zip and .zip.sha256 that the monoptah-native Homebrew
+#       macOS arm64    MonoptahNative_X.Y.Z_aarch64.app.tar.gz (+ .sig), plus the manual .dmg (after 0.61.1), plus
+#                      the .zip and .zip.sha256 that the monoptah-native Homebrew
 #                      cask pins (ad-hoc signed, not notarized: no Apple account).
-#                      The three unsigned files are uploaded by the local script;
+#                      The unsigned files are uploaded by the local script;
 #                      this workflow only adds the .sig.
 #       Linux x86_64   MonoptahNative_X.Y.Z_amd64.AppImage (+ .sig),
 #                      monoptah-native_X.Y.Z_amd64.deb (+ .sig) and
@@ -33,7 +33,7 @@
 #     dispatches it before native:check, so Linux, Windows and rpm build from the
 #     commit while the Mac checks and builds. The tag and the release do not exist
 #     yet. The await-release job waits (up to 120 minutes) for the tag, which must
-#     point at the same commit, for the release and for all three macOS files in
+#     point at the same commit, for the release and for all required macOS files in
 #     state "uploaded", then requires a green native.yml push run on main for the
 #     commit, then plans again. publish runs only after that, so nothing is
 #     published before the local script has tagged. If the local script fails or
@@ -460,7 +460,7 @@ jobs:
           if-no-files-found: error
 
   # Runs in parallel with the builds. It waits until the local script has pushed
-  # the tag and created the release with all three macOS files (state
+  # the tag and created the release with all required macOS files (state
   # "uploaded"), then requires a successful native.yml push run on main for the
   # commit, then plans again with the final list of published files. It has no
   # secret but the workflow token and cannot write. It fails at once when the tag
@@ -556,7 +556,7 @@ jobs:
                   echo "The tag and the release with all macOS files are there."
                   break
                 fi
-                STATE="the release does not hold all three uploaded macOS files yet"
+                STATE="the release does not hold all required uploaded macOS files yet"
               elif (( RC != 44 )); then
                 cat "$RUNNER_TEMP/release.err" >&2
                 exit 1

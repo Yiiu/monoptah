@@ -79,6 +79,7 @@ jobs:
               - 'public/monocode.png'
               - '.gitattributes'
               - 'scripts/*native*'
+              - 'scripts/native-dmg/**'
               - 'scripts/native-editor/**'
               - 'scripts/native-settings/**'
               - 'scripts/pin-host-release*'

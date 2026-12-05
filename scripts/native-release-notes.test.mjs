@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  DOWNLOADS_SECTION,
+  downloadsSection,
   chooseHighlights,
   classify,
   compareVersions,
@@ -170,7 +170,7 @@ test("the rendered notes keep the heading checkNotes needs and the constant sect
   assert.equal(text.split("\n", 1)[0], "# Monoptah Native 0.54.0");
   assert.equal(checkNotes(text, "0.54.0"), text);
   assert.match(text, /\n\nBig news\n\n## Changes since 0\.53\.4\n\n### Features\n\n- Split view \(#2\)\n\n## Downloads and updates/);
-  assert.ok(text.includes(DOWNLOADS_SECTION.trimEnd()));
+  assert.ok(text.includes(downloadsSection("0.54.0").trimEnd()));
   assert.ok(text.endsWith("\n"));
   const empty = renderNotes({ version: "0.54.0", previous: "0.53.4", groups: [], highlights: "" });
   assert.match(empty, /## Changes since 0\.53\.4\n\nNo user-visible changes since 0\.53\.4\.\n\n## Downloads/);
@@ -254,4 +254,10 @@ test("a gh or git failure is a clear error, never a silent fallback", () => {
   assert.throws(() => firstParentCommits(log.run, "v1"), /git log v1\.\.HEAD failed: bad revision/);
   const noTags = runnerFor({ "git tag --list native-v*": { status: 0, stdout: "" } });
   assert.throws(() => generateNotes({ run: noTags.run, version: "0.54.0" }), /--since REF/);
+});
+
+test("new manual Mac downloads use the release-specific DMG URL", () => {
+  const notes = renderNotes({ version: "0.62.0", previous: "0.61.1", groups: [], highlights: "" });
+  assert.ok(notes.includes("https://github.com/Yiiu/monoptah/releases/download/native-v0.62.0/MonoptahNative_0.62.0_aarch64.dmg"));
+  assert.match(notes, /drag .*Applications/i);
 });

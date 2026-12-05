@@ -45,7 +45,7 @@ import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   PLATFORMS,
-  RELEASE_FILE_COUNT,
+  releaseFileCount,
   TARGETS,
   recordsFileName,
   releaseVersion,
@@ -55,7 +55,7 @@ export const REPOSITORY = "Yiiu/monoptah";
 export const APP_ID = "com.monoptah.native";
 // Must equal CHANNEL in crates/monocode-core/src/app_update/mod.rs.
 export const CHANNEL = "native-preview";
-export { RELEASE_FILE_COUNT, TARGETS };
+export { releaseFileCount, TARGETS };
 
 export function downloadBase(version) {
   releaseVersion(version);
@@ -172,9 +172,10 @@ export async function prepareMonoptahRelease(
       files.push(`${record.filename}.sig`);
     }
   }
-  if (files.length !== RELEASE_FILE_COUNT)
+  const count = releaseFileCount(version);
+  if (files.length !== count)
     throw new Error(
-      `Expected ${RELEASE_FILE_COUNT} release files, found ${files.length}`,
+      `Expected ${count} release files, found ${files.length}`,
     );
   const notes = checkNotes(await readFile(notesFile, "utf8"), version);
   const manifest = monoptahManifest({
@@ -225,7 +226,9 @@ export function planBuilds(version, published = [], { deferMacos = false } = {})
       const present = found.flat();
       throw new Error(
         `The ${platform.kind} files on release native-v${version} are incomplete or ambiguous (found: ${present.join(", ") || "none"}). ` +
-          `Delete every published ${platform.kind} asset of this release (the files and their .sig files) by hand, then re-run the workflow so the platform is rebuilt as a whole.`,
+          (platform.kind === "macos"
+            ? "Upload only the missing macOS files from the original packaging directory, then redispatch. Do not replace uploaded files. CI cannot rebuild macOS."
+            : `Delete every published ${platform.kind} asset of this release (the files and their .sig files) by hand, then re-run the workflow so the platform is rebuilt as a whole.`),
       );
     }
     if (platform.kind === "rpm") rpm = true;
@@ -432,7 +435,7 @@ if (
   } else if (command === "records" && first) {
     await writeMissingRecords(first, process.env.MONOCODE_NATIVE_VERSION);
   } else if (command === "file-count") {
-    console.log(String(RELEASE_FILE_COUNT));
+    console.log(String(releaseFileCount(process.env.MONOCODE_NATIVE_VERSION)));
   } else if (command === "feed-supersedes" && first) {
     const existing =
       second && existsSync(second) ? await readFile(second, "utf8") : null;

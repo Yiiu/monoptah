@@ -52,6 +52,12 @@ Install a Yiiu release manually once to join this update channel. Subsequent upd
 Yiiu feed and its independent key.
 
 
+## Manual macOS installer
+
+On the release Mac put `dmgbuild` on PATH (tested with `pipx install --python python3.12 dmgbuild==1.6.7`, or install it in a Python 3.10+ virtualenv). Install it once, not in Actions. Packaging runs without Finder automation and uses the signed app and the checked-in 1x/2x background in `scripts/native-dmg/`. Regenerate the PNGs from `background.svg` with `rsvg-convert` at zoom 1 and 2 after editing the design.
+
+For versions after 0.61.1 the Mac also uploads `MonoptahNative_X.Y.Z_aarch64.dmg`. Open it and drag the app to Applications. The DMG is not an updater target; the cask still pins the ZIP. Tag-only recovery for versions through 0.61.1 expects the original three files.
+
 ## Timeline
 
 ```text
@@ -61,7 +67,7 @@ preconditions, notes generated, toolchain
 dispatch the early run  ------------------->   plan (commit from the sha input)
 npm run native:check (about 20 min)            package linux, windows, rpm (about 20 min)
 cargo build, package                           await-release: waits for the tag, the release
-recheck HEAD and tree                            and the 3 macOS files, then needs a green
+recheck HEAD and tree                            and the required macOS files, then needs a green
 wait for native.yml green for HEAD               native.yml run for the commit
 tag, push the tag, gh release create  ----->   await-release sees them and plans again
 watch that the run started                     publish: sign, verify, upload, feed
@@ -120,7 +126,7 @@ The workflow has two modes.
   script can find its run). The tag and the release may not exist yet. `plan` builds the commit
   and leaves macOS out of the matrix (`plan --defer-macos`). `await-release` polls every 30
   seconds, up to 120 minutes, until the tag exists and points at the sha (another commit fails
-  at once), the release exists (only HTTP 404 means absent) and has all three macOS files in
+  at once), the release exists (only HTTP 404 means absent) and has all required macOS files in
   state `uploaded` (a partial set is waited for). Then it requires a successful native.yml push
   run on main for the sha (see "The native.yml check" below), plans again with the published
   files and fails if that plan builds different platforms than the first one. `publish` needs it, checks that the tag is the built
@@ -177,7 +183,8 @@ version (a feed never goes back to an older version).
 | Ctrl-C or SIGTERM while the script waits (CI wait, run watching) | Before the tag the early run is cancelled and "Nothing was tagged" is printed; after the push the recovery is printed. Exit 130 | Run the script again (before the tag) or follow the printed commands. |
 | Ctrl-C between two child processes | Nothing is cleaned up | Before the tag: the early run fails by itself at its 120 minute wait and nothing is published; cancel it to save the minutes. After the tag: check `gh release view native-vX.Y.Z` and continue as above. |
 | `plan` or `await-release` fails with "The native.yml check ... failed" while native.yml is green (or a rerun of it has finished) | Nothing published | Dispatch again: `gh workflow run native-release-monoptah.yml --ref main -f tag=native-vX.Y.Z` (safe to repeat). |
-| A platform has only some of its files published | The plan job fails | Delete that platform's published assets (files and `.sig`) by hand, then re-run. |
+| Some macOS uploads are missing | The plan job fails | Upload only the missing files from the original packaging directory and redispatch. Never delete or replace a completed Mac upload. |
+| A Linux or Windows platform has only some of its files published | The plan job fails | Delete that platform's published assets (files and `.sig`) by hand, then re-run. |
 
 Never re-run `native:release:mac` for an existing tag: it refuses.
 

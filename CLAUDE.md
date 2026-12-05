@@ -285,7 +285,7 @@ How to release (timeline, notes rules, recovery and stuck runs: [`docs/native/re
    green `native.yml` on main for HEAD only right before tagging (default 60 minutes). Any
    failure before the tag leaves nothing tagged or published and cancels the early run: fix it
    and run the script again.
-4. **Publishing.** The script tags, pushes `native-vX.Y.Z` and creates the release with the three
+4. **Publishing.** The script tags, pushes `native-vX.Y.Z` and creates the release with the required
    macOS files and the notes as body. The early run (or a fresh one) then signs every updater
    package in one `publish` job on Ubuntu (the signing key exists on CI only, the local script
    never reads it), verifies, publishes, and bumps the cask.
@@ -296,13 +296,14 @@ How to release (timeline, notes rules, recovery and stuck runs: [`docs/native/re
    `native:release:mac` for an existing tag: it refuses. A run queued with no job for 10 minutes
    is cancelled and replaced by the script.
 
-The release page and the macOS zip are public as soon as the script creates the release, and
+The release page and the macOS downloads are public as soon as the script creates the release, and
 they stay macOS-only if the workflow fails. The in-app feed and the cask change only at the
 end, when `publish` and `homebrew` succeed. The workflow publishes:
 
 - Release `native-vX.Y.Z` (never "latest": Tauri's updater reads `releases/latest`) with, for
   each updater package, the file and its `.sig`:
-  - macOS arm64: `MonoptahNative_X.Y.Z_aarch64.app.tar.gz`, plus the `.zip` and `.zip.sha256`
+  - macOS arm64: the drag-to-install `.dmg` (after 0.61.1; requires `dmgbuild` on the release Mac),
+    `MonoptahNative_X.Y.Z_aarch64.app.tar.gz`, plus the `.zip` and `.zip.sha256`
     the cask pins.
   - Linux x86_64: `MonoptahNative_X.Y.Z_amd64.AppImage`, `monoptah-native_X.Y.Z_amd64.deb`
     and `monoptah-native-X.Y.Z-0.preview.0.el10.x86_64.rpm` (the release string comes from
@@ -316,7 +317,7 @@ Every platform is required: if a CI package job fails, nothing more is published
 failed jobs or dispatch the workflow again with the tag only. Published assets are never
 replaced: a platform whose files are all on the release is not rebuilt (its files are
 downloaded and signed again) and one with no files is built, but never macOS. A platform with
-only some files published fails the `plan` job: delete that platform's published assets (files
+only some files published fails the `plan` job: for macOS upload only the missing files from the original packaging directory, never replacing completed uploads; for Linux or Windows delete that platform's published assets (files
 and `.sig`) by hand, then re-run. The signed files and feed are also kept as a workflow
 artifact. The Linux and Windows packages use upstream's `scripts/package-native.mjs`.
 
