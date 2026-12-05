@@ -226,7 +226,9 @@ export function planBuilds(version, published = [], { deferMacos = false } = {})
       const present = found.flat();
       throw new Error(
         `The ${platform.kind} files on release native-v${version} are incomplete or ambiguous (found: ${present.join(", ") || "none"}). ` +
-          `Delete every published ${platform.kind} asset of this release (the files and their .sig files) by hand, then re-run the workflow so the platform is rebuilt as a whole.`,
+          (platform.kind === "macos"
+            ? "Upload only the missing macOS files from the original packaging directory, then redispatch. Do not replace uploaded files. CI cannot rebuild macOS."
+            : `Delete every published ${platform.kind} asset of this release (the files and their .sig files) by hand, then re-run the workflow so the platform is rebuilt as a whole.`),
       );
     }
     if (platform.kind === "rpm") rpm = true;

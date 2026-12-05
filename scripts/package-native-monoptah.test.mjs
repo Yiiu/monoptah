@@ -26,6 +26,18 @@ const args = process.argv.slice(2);
 fs.appendFileSync(process.env.FAKE_TOOL_LOG, JSON.stringify([name, ...args]) + '\\n');
 if (name === 'uname') console.log('Darwin');
 if (name === 'lipo') console.log(process.env.FAKE_ARCH || 'arm64');
+if (name === 'hdiutil' && args[0] === 'attach') {
+  const mount = args[args.indexOf('-mountpoint') + 1];
+  const app = path.join(mount, 'Monoptah Native.app');
+  fs.mkdirSync(app);
+  fs.symlinkSync('/Applications', path.join(mount, 'Applications'));
+  if (process.env.FAKE_DMG_CORRUPT) fs.writeFileSync(path.join(app, 'corrupt'), '');
+}
+if (name === 'hdiutil' && args[0] === 'detach') {
+  fs.rmSync(path.join(args.at(-1), 'Monoptah Native.app'), {recursive:true});
+  fs.unlinkSync(path.join(args.at(-1), 'Applications'));
+}
+if (name === 'codesign' && args[0] === '--verify' && fs.existsSync(path.join(args.at(-1), 'corrupt'))) process.exit(1);
 if (name === 'dmgbuild') {
   const app = args.find(x => x.startsWith('app=')).slice(4);
   fs.copyFileSync(path.join(app, 'Contents/Info.plist'), args.at(-1));
@@ -54,7 +66,7 @@ async function setup(t, { binaryVersion = "0.34.0" } = {}) {
     `#!/bin/sh\nprintf 'Monoptah Native ${binaryVersion}\\n'\n`,
   );
   await chmod(binary, 0o755);
-  for (const name of ["uname", "lipo", "ditto", "tar", "codesign", "dmgbuild"]) {
+  for (const name of ["uname", "lipo", "ditto", "tar", "codesign", "dmgbuild", "hdiutil"]) {
     await writeFile(join(bin, name), fakeTool);
     await chmod(join(bin, name), 0o755);
   }
@@ -64,7 +76,7 @@ async function setup(t, { binaryVersion = "0.34.0" } = {}) {
   process.env.PATH = `${bin}${delimiter}${process.env.PATH}`;
   process.env.FAKE_TOOL_LOG = log;
   t.after(() => {
-    for (const key of ["PATH", "FAKE_TOOL_LOG", "FAKE_ARCH", "FAKE_SIGNATURE", "FAKE_DMG_FAIL"]) {
+    for (const key of ["PATH", "FAKE_TOOL_LOG", "FAKE_ARCH", "FAKE_SIGNATURE", "FAKE_DMG_FAIL", "FAKE_DMG_CORRUPT"]) {
       if (saved[key] === undefined) delete process.env[key];
       else process.env[key] = saved[key];
     }
@@ -318,4 +330,13 @@ for (const fail of [false, true]) test(`manual DMG shares the signed app, partia
     assert.match(await readFile(dmg, "utf8"), /com\.monoptah\.native/);
   }
   assert.ok(!existsSync(join(binary, "../Monoptah Native.app")));
+});
+
+test("do not publish a DMG that contains an incomplete signed bundle", { skip: process.platform !== "darwin" }, async (t) => {
+  const version = "0.62.0";
+  const { binary, out, log } = await setup(t, { binaryVersion: version });
+  process.env.FAKE_DMG_CORRUPT = "1";
+  await assert.rejects(packageMonoptahNative({ binary, out, version }), /codesign/);
+  assert.ok((await calls(log)).some(([n, arg]) => n === "hdiutil" && arg === "detach"));
+  assert.ok(!existsSync(join(out, `MonoptahNative_${version}_aarch64.dmg`)));
 });

@@ -183,7 +183,8 @@ version (a feed never goes back to an older version).
 | Ctrl-C or SIGTERM while the script waits (CI wait, run watching) | Before the tag the early run is cancelled and "Nothing was tagged" is printed; after the push the recovery is printed. Exit 130 | Run the script again (before the tag) or follow the printed commands. |
 | Ctrl-C between two child processes | Nothing is cleaned up | Before the tag: the early run fails by itself at its 120 minute wait and nothing is published; cancel it to save the minutes. After the tag: check `gh release view native-vX.Y.Z` and continue as above. |
 | `plan` or `await-release` fails with "The native.yml check ... failed" while native.yml is green (or a rerun of it has finished) | Nothing published | Dispatch again: `gh workflow run native-release-monoptah.yml --ref main -f tag=native-vX.Y.Z` (safe to repeat). |
-| A platform has only some of its files published | The plan job fails | Delete that platform's published assets (files and `.sig`) by hand, then re-run. |
+| Some macOS uploads are missing | The plan job fails | Upload only the missing files from the original packaging directory and redispatch. Never delete or replace a completed Mac upload. |
+| A Linux or Windows platform has only some of its files published | The plan job fails | Delete that platform's published assets (files and `.sig`) by hand, then re-run. |
 
 Never re-run `native:release:mac` for an existing tag: it refuses.
 

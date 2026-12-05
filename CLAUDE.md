@@ -317,7 +317,7 @@ Every platform is required: if a CI package job fails, nothing more is published
 failed jobs or dispatch the workflow again with the tag only. Published assets are never
 replaced: a platform whose files are all on the release is not rebuilt (its files are
 downloaded and signed again) and one with no files is built, but never macOS. A platform with
-only some files published fails the `plan` job: delete that platform's published assets (files
+only some files published fails the `plan` job: for macOS upload only the missing files from the original packaging directory, never replacing completed uploads; for Linux or Windows delete that platform's published assets (files
 and `.sig`) by hand, then re-run. The signed files and feed are also kept as a workflow
 artifact. The Linux and Windows packages use upstream's `scripts/package-native.mjs`.
 

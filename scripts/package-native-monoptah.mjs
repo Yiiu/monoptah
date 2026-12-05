@@ -16,7 +16,8 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readlink, rename, rm, rmdir, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -288,6 +289,21 @@ export async function packageMonoptahNative({ binary, out, version }) {
         run("dmgbuild", ["-s", join(root, "scripts/native-dmg/settings.py"),
           "-D", `app=${app}`, "-D", `background=${join(root, "scripts/native-dmg/background.png")}`,
           "Monoptah Native", image]);
+        // A successful image conversion does not prove that the payload was copied intact.
+        // Never recursively remove a mount point, even after a failed detach.
+        const mount = await mkdtemp(join(tmpdir(), "monoptah-dmg-check-"));
+        try {
+          run("hdiutil", ["attach", "-readonly", "-noautoopen", "-nobrowse", "-mountpoint", mount, image]);
+          try {
+            run("codesign", ["--verify", "--deep", "--strict", join(mount, APP_NAME)]);
+            if (await readlink(join(mount, "Applications")) !== "/Applications")
+              throw new Error("Wrong Applications shortcut in the installer");
+          } finally {
+            run("hdiutil", ["detach", mount]);
+          }
+        } finally {
+          await rmdir(mount);
+        }
         await rename(image, join(out, names.dmg));
       } finally {
         await rm(stage, { recursive: true, force: true });

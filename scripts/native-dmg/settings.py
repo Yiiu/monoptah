@@ -8,4 +8,4 @@ window_rect = ((160, 140), (568, 320))
 icon_locations = {"Monoptah Native.app": (138, 148), "Applications": (430, 148)}
 icon_size = 92
 text_size = 12
-hide_extension = ["Monoptah Native.app"]
+hide_extensions = ["Monoptah Native.app"]

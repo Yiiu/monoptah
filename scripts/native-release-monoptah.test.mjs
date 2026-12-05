@@ -170,7 +170,7 @@ test("the build plan skips platforms whose files are all published", () => {
   // A platform with only some of its files published is refused, naming it.
   assert.throws(
     () => planBuilds("0.34.0", ["MonoptahNative_0.34.0_aarch64.zip"]),
-    /macos files on release native-v0\.34\.0 are incomplete.*Delete every published macos asset/s,
+    /macos files on release native-v0\.34\.0 are incomplete.*Upload only the missing macOS files/s,
   );
   assert.throws(
     () => planBuilds("0.34.0", ["MonoptahNative_0.34.0_amd64.AppImage", ...done.reuse.filter((n) => n.endsWith(".exe") || n.endsWith(".rpm") || n.startsWith("MonoptahNative_0.34.0_aarch64"))]),
